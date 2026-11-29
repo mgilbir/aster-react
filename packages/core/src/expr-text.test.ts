@@ -7,6 +7,9 @@ import { describe, expect, it } from 'vitest'
 import { lexedText } from './expr-text.js'
 import { datasetsReadIn, identifiersIn, namesIn, scalesReadIn } from './step-reuse.js'
 
+/** One macrotask turn (scripts/lib/turn.mjs, scripts/vitest-yield.setup.mjs), between measurements: never inside one. */
+const turn = (): Promise<void> => new Promise((resolve) => setImmediate(resolve))
+
 const B = String.fromCharCode(92)
 const UNITS = [`'a`, `"${B}"`, B, `${B}u12`, `${B}u{`, '/a[/', 'abc + ', '1.5e3+', String.fromCharCode(0), `${String.fromCharCode(0xd800)}x`, `${B}u0061`, `"'${B}/[(`, 'data("', 'scale(1,']
 const READERS: Array<[string, (t: string) => unknown]> = [
@@ -73,8 +76,9 @@ const show = (g: Growth): string => `${g.baseMs.toFixed(2)} ms at ${g.base}, ${g
 
 describe('the readers of expression text on any text', () => {
   for (const [name, read] of READERS) {
-    it(`${name} ends, in time linear in the length`, () => {
+    it(`${name} ends, in time linear in the length`, async () => {
       for (const unit of UNITS) {
+        await turn() // (every unit's growth, back to back: 13 s without a turn on a loaded machine)
         const g = growth(read, unit)
         const label = `${name} on ${JSON.stringify(unit)}: ${show(g)}`
         expect(g.worstMs, label).toBeLessThan(5_000)

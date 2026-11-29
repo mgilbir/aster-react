@@ -2,6 +2,7 @@ import * as vega from 'vega'
 import { renderSpec } from '@aster-charts/core'
 import { canonicalizeSvg, diffCanonical } from './normalize.js'
 import { forEngines } from './engines.js'
+import { turn } from '../../../scripts/lib/turn.mjs'
 
 type Spec = Record<string, unknown>
 type ViewLike = { runAsync(): Promise<void>; toSVG(): Promise<string>; finalize(): void }
@@ -37,6 +38,9 @@ export interface Outcome { diffs: string[]; refused?: string; svg?: string }
  * spec -- Aster is run all the same, and refusing nothing where vega refuses is a difference.
  */
 export async function compareToVega(spec: Spec): Promise<Outcome> {
+  // (a sweep calls this for every case, and vega over inline data resolves on microtasks alone: one turn of the event loop per
+  // comparison, or a 600-case sweep holds the worker for 15 s, scripts/vitest-yield.setup.mjs)
+  await turn()
   // (each engine its own copy: vega writes onto the rows it ingests)
   return forEngines(spec, (oracle, aster) => compareCopies(oracle, aster))
 }

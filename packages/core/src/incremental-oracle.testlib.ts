@@ -40,6 +40,9 @@ import { datasetsOfScene, renderSceneToSvg } from './index.js'
 import type { CompiledChart, RuntimeInput, SceneRoot } from './types.js'
 import { scopedSignalName } from './util.js'
 
+/** One macrotask turn (scripts/lib/turn.mjs): a scenario of a dozen steps held a vitest worker for 17 s (scripts/vitest-yield.setup.mjs). */
+const turn = (): Promise<void> => new Promise((resolve) => setImmediate(resolve))
+
 type Row = Record<string, unknown>
 type Rnd = () => number
 
@@ -954,7 +957,7 @@ const kindOf = (where: string): string => (where.startsWith('retained') ? 'retai
  * Run one generated scenario against one target and compare every step with the
  * fresh reference. Returns the first failure.
  */
-function run(target: 'chart' | 'session', g: GenSpec, world0: World, steps: Step[], seed: number, opts: RunOptions = {}): RunResult {
+async function run(target: 'chart' | 'session', g: GenSpec, world0: World, steps: Step[], seed: number, opts: RunOptions = {}): Promise<RunResult> {
   const fail = (step: number, op: string, where: string, detail: string): RunResult => ({ failure: { seed, target, step, op, where, kind: kindOf(where), detail }, steps: step })
   // The rows a host that keeps its rows hands over: a row that did not change is the very object it handed over before, which the
   // engine may have written to (a copy of each world row, made once, stands for it; the world's own rows stay as generated).
@@ -1050,6 +1053,7 @@ function run(target: 'chart' | 'session', g: GenSpec, world0: World, steps: Step
     const r0 = compare(-1, 'init', first, world, undefined, 0, firstData) ?? irCheck(-1, 'init')
     if (r0) return r0
     for (let i = 0; i < steps.length; i++) {
+      await turn()
       const s = steps[i]!
       const prev = world
       world = applyStep(world, s)
@@ -1108,6 +1112,7 @@ function run(target: 'chart' | 'session', g: GenSpec, world0: World, steps: Step
   const r0 = compare(-1, 'init', first, world, undefined, 0) ?? irCheck(-1, 'init')
   if (r0) return r0
   for (let i = 0; i < steps.length; i++) {
+    await turn()
     const s = steps[i]!
     const prev = world
     world = applyStep(world, s)
@@ -1324,28 +1329,28 @@ export function scenarioContainer(seed: number, nSteps: number): { g: GenSpec; w
  * Greedy delta-debugging: drop steps while the SAME kind of failure persists (a shrink that is allowed to end on any failure can end on
  * another bug than the one it was given).
  */
-function shrink(target: 'chart' | 'session', g: GenSpec, world: World, steps: Step[], seed: number, kind: string, opts: RunOptions): Step[] {
+async function shrink(target: 'chart' | 'session', g: GenSpec, world: World, steps: Step[], seed: number, kind: string, opts: RunOptions): Promise<Step[]> {
   let cur = steps
-  const fails = (s: Step[]): boolean => run(target, g, world, s, seed, opts).failure?.kind === kind
+  const fails = async (s: Step[]): Promise<boolean> => (await run(target, g, world, s, seed, opts)).failure?.kind === kind
   for (let pass = 0; pass < 2; pass++) {
     for (let i = cur.length - 1; i >= 0; i--) {
       const trial = cur.slice(0, i).concat(cur.slice(i + 1))
-      if (fails(trial)) cur = trial
+      if (await fails(trial)) cur = trial
     }
   }
   return cur
 }
 
-export function checkSeed(seed: number, nSteps: number, make: typeof scenario = scenario, opts: RunOptions = {}): string | null {
+export async function checkSeed(seed: number, nSteps: number, make: typeof scenario = scenario, opts: RunOptions = {}): Promise<string | null> {
   const { g, world, steps } = make(seed, nSteps)
   noteCoverage(g, steps, make.name)
   for (const target of ['chart', 'session'] as const) {
-    const res = run(target, g, world, steps, seed, opts)
+    const res = await run(target, g, world, steps, seed, opts)
     if (!res.failure) continue
     const f = res.failure
     // (the step that found the failure, not the step the scene came from: a retained scene is changed by a LATER step)
-    const minimal = shrink(target, g, world, steps.slice(0, Math.max(0, f.step + 1)), seed, f.kind, opts)
-    const again = run(target, g, world, minimal, seed, opts).failure
+    const minimal = await shrink(target, g, world, steps.slice(0, Math.max(0, f.step + 1)), seed, f.kind, opts)
+    const again = (await run(target, g, world, minimal, seed, opts)).failure
     const names = minimal.map((s) => `${s.op}/${s.delivery}${s.via === 'change' ? '/change' : ''}${s.keep ? '/keep' : ''}`).join(' -> ')
     return [
       `seed=${seed} target=${target} (reproduce: ASTER_ORACLE_SEED=${seed})`,

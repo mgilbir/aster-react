@@ -24,6 +24,7 @@ import { readFileSync, readdirSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 import * as vl from 'vega-lite'
+import { turn } from '../../../scripts/lib/turn.mjs'
 import { compileChart, evaluateChart, renderSceneToSvg } from '@aster-charts/core'
 import { patchSceneDom, renderSceneToDomElement } from '@aster-charts/core/dom'
 import { loadSpecData, TRUSTED_LOAD_OPTIONS } from '@aster-charts/core/load'
@@ -108,6 +109,7 @@ describe('DOM descriptor === string renderer over the conformance corpus', () =>
     const failures: string[] = []
     let checked = 0
     for (const f of files) {
+      await turn()
       const doc = JSON.parse(readFileSync(join(CORPUS_DIR, f), 'utf8'))
       // only a true wrapper doc ({ spec }) is unwrapped: a Vega-Lite repeat / facet spec carries a
       // nested `spec` child of its own and has a $schema (same rule as run-vl.ts)
@@ -145,12 +147,13 @@ describe('DOM descriptor === string renderer over the conformance corpus', () =>
 
   // A chart whose scene changes: the markup of one scene, then the patch of another (the item counts, the lines of a text, the
   // marks and the guides all change). Every scene is the "next" of another, and each pair is compared with the fresh markup of the next.
-  it('patching ANOTHER scene over a string mount equals the next scene\'s own markup, for pairs across the corpus', () => {
+  it('patching ANOTHER scene over a string mount equals the next scene\'s own markup, for pairs across the corpus', async () => {
     const scenes = [...sceneOf.entries()]
     expect(scenes.length).toBeGreaterThan(300)
     const failures: string[] = []
     let pairs = 0
     for (let i = 0; i < scenes.length; i++) {
+      await turn() // (the whole corpus in one test: 40 s without a turn on a loaded machine, scripts/vitest-yield.setup.mjs)
       // (the next scene in the list is a near twin of this one; a stride of 7 pairs unlike ones, and every scene is a next of another)
       for (const j of [(i * 7 + 3) % scenes.length]) {
         const [fa, a] = scenes[i]!

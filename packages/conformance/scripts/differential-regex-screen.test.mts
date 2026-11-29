@@ -12,6 +12,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import { RegExpParser, type AST } from '@eslint-community/regexpp'
+import { turn } from '../../../scripts/lib/turn.mjs'
 import {
   csComplement, csIntersect, csSubtract, csUnion, DIGIT, exactSet, fold, FULL, readPattern, regexHazard, SPACE, UNKNOWN_SET, WORD,
   normalize, type CharSet, type RNode,
@@ -183,10 +184,11 @@ describe('the regex screen reads a pattern as a reference parser does', () => {
     check(source, flags)
   })
 
-  it('generated patterns: same reading, prompt answer, invalid ones left to the constructor', () => {
+  it('generated patterns: same reading, prompt answer, invalid ones left to the constructor', async () => {
     const rand = rng(0xa5e7)
     let validCount = 0, total = 0
     for (let n = 0; n < 30000; n++) {
+      if ((n & 0x3ff) === 0) await turn() // (every 1024 patterns: the 30000 in one go held a worker for 9 s)
       const len = 1 + Math.floor(rand() * 10)
       let source = ''
       for (let k = 0; k < len; k++) source += TOKENS[Math.floor(rand() * TOKENS.length)]

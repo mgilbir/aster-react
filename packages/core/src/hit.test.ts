@@ -8,6 +8,9 @@ import { compileChart } from './compiler.js'
 import type { SceneRoot } from './types.js'
 import { readFileSync } from 'node:fs'
 
+/** One macrotask turn (scripts/lib/turn.mjs, scripts/vitest-yield.setup.mjs). */
+const turn = (): Promise<void> => new Promise((resolve) => setImmediate(resolve))
+
 describe('buildHitIndex', () => {
   it('resolves rect marks by containment', () => {
     const scene = {
@@ -179,7 +182,7 @@ describe('buildHitIndex', () => {
     expect(index.query(5, 5)).toBeNull()
   })
 
-  it('the grid and the scan answer alike across the vega corpus', () => {
+  it('the grid and the scan answer alike across the vega corpus', async () => {
     // The default index scans the boxes of a scene of up to 400 entries, and no corpus scene is larger: the two strategies are asked
     // for by name, so the grid is built for every scene (C338; a cell size does not force either).
     const files = vegaCorpusFiles()
@@ -188,6 +191,7 @@ describe('buildHitIndex', () => {
     let hitCount = 0
     let probes = 0
     for (const file of files) {
+      await turn() // (the whole corpus in one test: 11 s without a turn on a loaded machine)
       const name = file
       const doc = JSON.parse(readFileSync(file, 'utf8'))
       const spec = doc.spec ?? doc
