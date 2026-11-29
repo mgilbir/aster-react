@@ -88,6 +88,14 @@ describe('what is still alive when the process ends is removed (no `finally` run
     expect(r.status, r.stderr).toBe(0)
     expect(entries(box)).toEqual([])
   })
+  it('removeTempDir(dir, { again: true }) does not throw when the removal fails, and the directory is still removed at exit', () => {
+    // (a browser still writing its profile when its connection closes makes rmdir fail with ENOTEMPTY: that removal ran in Playwright's
+    // `disconnected` handler, so the throw ended the script with an uncaught exception. A directory the removal cannot enter fails it
+    // the same way, deterministically; once it can be entered again, the exit sweep removes everything)
+    const { r, box } = child(`import { chmodSync, mkdirSync } from 'node:fs'\n${fill} const { removeTempDir } = await import(${JSON.stringify(HELPER)}); mkdirSync(join(d, 'locked')); writeFileSync(join(d, 'locked', 'f'), 'x'); chmodSync(join(d, 'locked'), 0o500); try { removeTempDir(d, { again: true }) } finally { chmodSync(join(d, 'locked'), 0o700) } process.exit(0)`)
+    expect(r.status, r.stderr).toBe(0)
+    expect(entries(box)).toEqual([])
+  })
   it('without `again`, a removed directory is forgotten (nothing to sweep, nothing removed that is not ours)', () => {
     const { r, box } = child(`import { mkdirSync } from 'node:fs'\n${fill} const { removeTempDir } = await import(${JSON.stringify(HELPER)}); removeTempDir(d); mkdirSync(d); process.exit(0)`)
     expect(r.status, r.stderr).toBe(0)
