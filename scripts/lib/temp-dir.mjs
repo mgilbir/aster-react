@@ -58,13 +58,19 @@ export function makeTempDir(prefix, base = tmpdir()) {
 /**
  * Remove a directory made by `makeTempDir`. Safe to call twice.
  * `again` keeps it registered: whatever a late writer puts there afterwards (a browser that is still shutting down when its connection
- * closes) is removed when the process ends.
+ * closes) is removed when the process ends. For the same reason a removal with `again` that fails (ENOTEMPTY: the writer added a file
+ * while the directory was being emptied) does not throw -- it runs in event handlers, where a throw ends the process -- and the
+ * directory, still registered, is removed by the exit sweep. A removal without `again` throws its error.
  * @param {string} dir
  * @param {{ again?: boolean }} [options]
  */
 export function removeTempDir(dir, { again = false } = {}) {
-  if (!again) live.delete(dir)
-  rmSync(dir, { recursive: true, force: true, maxRetries: 3 })
+  if (!again) {
+    live.delete(dir)
+    rmSync(dir, { recursive: true, force: true, maxRetries: 3 })
+    return
+  }
+  try { rmSync(dir, { recursive: true, force: true, maxRetries: 3 }) } catch { /* still registered: the exit sweep removes it */ }
 }
 
 /**
