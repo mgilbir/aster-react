@@ -196,6 +196,23 @@ describe('workflow hygiene', () => {
       expect(wf.permissions, `${f}: no top-level permissions block`).toEqual({ contents: 'read' })
     })
 
+    it(`${f}: a job that runs the tests checks out the base commit too (fetch-depth 0 or at least 2)`, () => {
+      // the test run compares the gallery ratchet files with the base revision (packages/conformance/src/gallery/ratchet.test.ts),
+      // which a shallow checkout of one commit does not have: nightly.yml once ran \`pnpm check\` that way and failed there
+      const wf = load(f)
+      for (const [name, job] of Object.entries(wf.jobs)) {
+        const steps = job.steps ?? []
+        const runsTests = steps.some((st) => typeof st.run === 'string' && /\bpnpm (?:check|test)\b|vitest(?:\.mjs)? run/.test(st.run))
+        if (!runsTests) continue
+        const checkouts = steps.filter((st) => typeof st.uses === 'string' && st.uses.startsWith('actions/checkout@'))
+        expect(checkouts.length, `${f} job ${name}: runs the tests without a checkout`).toBeGreaterThan(0)
+        for (const c of checkouts) {
+          const depth = c.with?.['fetch-depth']
+          expect(depth === 0 || (typeof depth === 'number' && depth >= 2), `${f} job ${name}: fetch-depth ${depth ?? '(default 1)'}`).toBe(true)
+        }
+      }
+    })
+
     it(`${f}: a job may only add permissions the release workflow needs (id-token for provenance)`, () => {
       const wf = load(f)
       for (const [name, job] of Object.entries(wf.jobs)) {
