@@ -18,7 +18,8 @@ jobs:
   # tests) happens here, with no token and no write permission.
   verify:
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    # (runs `pnpm check`, 46-66 minutes on this runner: the same multiple of the work as ci.yml's ci job)
+    timeout-minutes: 150
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7

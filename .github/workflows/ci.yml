@@ -14,8 +14,9 @@ jobs:
   ci:
     runs-on: ubuntu-24.04
     # (a bound on the whole job: a spec that hangs synchronously cannot be stopped from inside a gate's process, and GitHub's own
-    # default is 6 hours. `pnpm check` takes about 20 minutes on a workstation; this is a multiple of that, not a budget.)
-    timeout-minutes: 90
+    # default is 6 hours. It is a multiple of the work, not a budget: `pnpm check` takes about 25 minutes on a workstation and
+    # 46-66 minutes on this runner (measured on main, 2026-11-29); 90 left a slow runner no room.)
+    timeout-minutes: 150
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -66,8 +67,8 @@ jobs:
   unit:
     name: unit (node ${{ matrix.node }})
     runs-on: ubuntu-24.04
-    # (see the ci job: `pnpm test` takes about 7 minutes on a workstation)
-    timeout-minutes: 60
+    # (see the ci job: the unit run takes 27-44 minutes on this runner, measured on main 2026-11-29; 60 left no room)
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
