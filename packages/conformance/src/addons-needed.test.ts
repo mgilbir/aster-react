@@ -13,6 +13,7 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import * as vl from 'vega-lite'
+import { turn } from '../../../scripts/lib/turn.mjs'
 import '@aster-charts/core/geo'
 import '@aster-charts/core/transforms'
 import { loadSpecData, TRUSTED_LOAD_OPTIONS } from '@aster-charts/core/load'
@@ -100,12 +101,13 @@ describe('addonsNeeded is exactly what the engine asks for, over the whole corpu
     expect(specs.length).toBe(files)
   })
 
-  it('names the add-ons the render needs: no more, no less; and renders with just those as with all', () => {
+  it('names the add-ons the render needs: no more, no less; and renders with just those as with all', async () => {
     const wrong: string[] = []
     const counts: Record<AddonName, number> = { transforms: 0, geo: 0, load: 0 }
     let compared = 0
     const unrendered: string[] = []
     for (const { name, spec } of specs) {
+      await turn() // (the whole corpus, rendered several times each: 16 s without a turn, scripts/vitest-yield.setup.mjs)
       setOnly(new Set(ADDONS))
       let all: string
       try { all = renderSpec(spec) } catch (e) { unrendered.push(`${name}: ${String(e).slice(0, 100)}`); continue } // (named, and none is allowed: see below)

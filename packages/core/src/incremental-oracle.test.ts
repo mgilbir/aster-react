@@ -64,8 +64,8 @@ describe('incremental === fresh evaluateChart(compileChart(spec))', () => {
 
   // one test per seed: a worker that runs one long synchronous test cannot answer its host (vitest's onTaskUpdate RPC)
   for (const seed of seedList()) {
-    it(`holds for seed ${seed} x ${STEPS} steps (chart reuse + session)`, () => {
-      expect(checkSeed(seed, STEPS) ?? '', `seed ${seed}`).toBe('')
+    it(`holds for seed ${seed} x ${STEPS} steps (chart reuse + session)`, async () => {
+      expect((await checkSeed(seed, STEPS)) ?? '', `seed ${seed}`).toBe('')
     }, 600_000)
   }
 })
@@ -93,8 +93,8 @@ describe('incremental === fresh with selection stores that are edited between up
   })
 
   for (const seed of seedList()) {
-    it(`holds for seed ${seed} x ${STEPS} steps (chart reuse + session)`, () => {
-      expect(checkSeed(seed, STEPS, scenarioSel) ?? '', `seed ${seed}`).toBe('')
+    it(`holds for seed ${seed} x ${STEPS} steps (chart reuse + session)`, async () => {
+      expect((await checkSeed(seed, STEPS, scenarioSel)) ?? '', `seed ${seed}`).toBe('')
     }, 600_000)
   }
 })
@@ -119,8 +119,8 @@ describe('incremental === fresh with group scopes whose signals events write bet
   })
 
   for (const seed of seedList()) {
-    it(`holds for seed ${seed} x ${STEPS} steps (chart reuse + session)`, () => {
-      expect(checkSeed(seed, STEPS, scenarioScoped) ?? '', `seed ${seed}`).toBe('')
+    it(`holds for seed ${seed} x ${STEPS} steps (chart reuse + session)`, async () => {
+      expect((await checkSeed(seed, STEPS, scenarioScoped)) ?? '', `seed ${seed}`).toBe('')
     }, 600_000)
   }
 })
@@ -149,8 +149,8 @@ describe('incremental === fresh on container-sized views that are resized betwee
   })
 
   for (const seed of seedList()) {
-    it(`holds for seed ${seed} x ${STEPS} steps (chart reuse + session)`, () => {
-      expect(checkSeed(seed, STEPS, scenarioContainer) ?? '', `seed ${seed}`).toBe('')
+    it(`holds for seed ${seed} x ${STEPS} steps (chart reuse + session)`, async () => {
+      expect((await checkSeed(seed, STEPS, scenarioContainer)) ?? '', `seed ${seed}`).toBe('')
     }, 600_000)
   }
 })
@@ -160,8 +160,8 @@ describe('incremental === fresh on container-sized views that are resized betwee
 // second by the pulse, so the legend the padding comes from showed other ids than the scene drew (padding.right 78 for 47). Every pass
 // of one evaluation must see the ids of the same rows. (The seed is kept; what it draws changed with the generator.)
 describe('the passes of one evaluation number the same rows alike', () => {
-  it('seed 100 of the container-sized views', () => {
-    expect(checkSeed(100, STEPS, scenarioContainer) ?? '').toBe('')
+  it('seed 100 of the container-sized views', async () => {
+    expect((await checkSeed(100, STEPS, scenarioContainer)) ?? '').toBe('')
   }, 600_000)
 })
 
@@ -176,8 +176,8 @@ describe('incremental === fresh when every scale reads the source dataset (the d
   })
 
   for (const seed of seedList()) {
-    it(`holds for seed ${seed} x ${STEPS} steps (chart reuse + session)`, () => {
-      expect(checkSeed(seed, STEPS, scenarioCensus) ?? '', `seed ${seed}`).toBe('')
+    it(`holds for seed ${seed} x ${STEPS} steps (chart reuse + session)`, async () => {
+      expect((await checkSeed(seed, STEPS, scenarioCensus)) ?? '', `seed ${seed}`).toBe('')
     }, 600_000)
   }
 })
@@ -190,8 +190,8 @@ describe('incremental === fresh over the relational layer (what a node reads, no
   })
 
   for (const seed of seedList(RELATIONAL_SEEDS)) {
-    it(`holds for seed ${seed} x ${STEPS} steps (chart reuse + session)`, () => {
-      expect(checkSeed(seed, STEPS, scenarioRelational) ?? '', `seed ${seed}`).toBe('')
+    it(`holds for seed ${seed} x ${STEPS} steps (chart reuse + session)`, async () => {
+      expect((await checkSeed(seed, STEPS, scenarioRelational)) ?? '', `seed ${seed}`).toBe('')
     }, 600_000)
   }
 })
@@ -213,9 +213,9 @@ const HISTORICAL: ReadonlyArray<{ finding: string; seed: number; shape: string }
 
 describe('the seeds that caught the audited defects still draw their shapes and hold', () => {
   for (const h of HISTORICAL) {
-    it(`${h.finding}: seed ${h.seed}`, () => {
+    it(`${h.finding}: seed ${h.seed}`, async () => {
       expect(scenarioRelational(h.seed, STEPS).g.features.has(`shape=${h.shape}`), `seed ${h.seed} no longer draws ${h.shape}`).toBe(true)
-      expect(checkSeed(h.seed, STEPS, scenarioRelational) ?? '').toBe('')
+      expect((await checkSeed(h.seed, STEPS, scenarioRelational)) ?? '').toBe('')
     }, 600_000)
   }
 })
@@ -225,8 +225,8 @@ describe('incremental === fresh over images, time scales and parsed data', () =>
     for (let seed = 1; seed <= MORE_SHAPE_NAMES.length; seed++) expect(scenarioRelationalMore(seed, 1).g.features.has(`shape=${MORE_SHAPE_NAMES[seed - 1]}`), `seed ${seed}`).toBe(true)
   })
   for (const seed of seedList(Math.max(SEEDS, 12 * MORE_SHAPE_NAMES.length))) {
-    it(`holds for seed ${seed} x ${STEPS} steps (chart reuse + session)`, () => {
-      expect(checkSeed(seed, STEPS, scenarioRelationalMore) ?? '', `seed ${seed}`).toBe('')
+    it(`holds for seed ${seed} x ${STEPS} steps (chart reuse + session)`, async () => {
+      expect((await checkSeed(seed, STEPS, scenarioRelationalMore)) ?? '', `seed ${seed}`).toBe('')
     }, 600_000)
   }
 })
@@ -237,9 +237,9 @@ describe('a value that holds a dataset\'s rows is made of a copy of them', () =>
   const nested = MORE_SHAPE_NAMES.indexOf('nested-signal') + 1
   for (const k of [1, 5, 6, 8, 13]) {
     const seed = nested + k * MORE_SHAPE_NAMES.length
-    it(`seed ${seed}`, () => {
+    it(`seed ${seed}`, async () => {
       expect(scenarioRelationalMore(seed, STEPS).g.features.has('shape=nested-signal'), `seed ${seed} no longer draws it`).toBe(true)
-      expect(checkSeed(seed, STEPS, scenarioRelationalMore) ?? '').toBe('')
+      expect((await checkSeed(seed, STEPS, scenarioRelationalMore)) ?? '').toBe('')
     }, 600_000)
   }
 })

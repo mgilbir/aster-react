@@ -15,6 +15,9 @@ import { regexHazard } from './regex-screen.js'
 import { compileChart } from './compiler.js'
 import { currentLocale } from './locale.js'
 
+/** One macrotask turn (scripts/lib/turn.mjs, scripts/vitest-yield.setup.mjs). */
+const turn = (): Promise<void> => new Promise((resolve) => setImmediate(resolve))
+
 describe('TextTable', () => {
   it('keeps the total length of its keys within its budget, oldest out first', () => {
     const t = new TextTable<number>('test table', 100, 1000)
@@ -29,8 +32,9 @@ describe('TextTable', () => {
 })
 
 describe('every text-keyed table of the engine is bounded by the length of its keys', () => {
-  it('stays within its bounds after many huge distinct keys', () => {
+  it('stays within its bounds after many huge distinct keys', async () => {
     for (let i = 0; i < 120; i++) {
+      await turn() // (120 huge keys through every table: 9 s without a turn on a loaded machine)
       const big = 'k' + i + 'x'.repeat(60_000)
       parseExpressionCached(`"${big}"`)
       checkExpression(`"${big}" + ${i}`, () => false)

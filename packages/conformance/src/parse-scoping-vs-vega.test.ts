@@ -12,6 +12,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import * as vega from 'vega'
+import { turn } from '../../../scripts/lib/turn.mjs'
 import '@aster-charts/core/geo'
 import '@aster-charts/core/transforms'
 import { compileChart, renderSpec, SpecParseError } from '@aster-charts/core'
@@ -187,7 +188,11 @@ describe('Duplicate data set name: every kind of data set against every other, i
     }
   }
   it(`replays ${all.length} specs`, async () => {
-    for (const [what, spec] of all) counts[agreeOnParsing(spec, what)]++
+    // (a turn every 256 specs: the 6643 of them in one go held a worker for 9 s, scripts/vitest-yield.setup.mjs)
+    for (const [k, [what, spec]] of all.entries()) {
+      if ((k & 0xff) === 0) await turn()
+      counts[agreeOnParsing(spec, what)]++
+    }
     // not vacuous: a good share of the matrix is refused and a good share accepted (shadowing, siblings, ...)
     expect(counts.refused).toBeGreaterThan(200)
     expect(counts.accepted).toBeGreaterThan(200)

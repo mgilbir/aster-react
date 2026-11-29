@@ -15,6 +15,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import * as ve from 'vega-expression'
+import { turn } from '../../../scripts/lib/turn.mjs'
 import { parseExpression } from '../../core/src/expr-parser.ts'
 import { enc } from './differential-util.mts'
 import { scaled } from './differential-gen.mts'
@@ -115,9 +116,10 @@ describe('generated: vega-expression vs Aster expr-parser', () => {
     })
   }
 
-  it('agrees on every UTF-16 code unit as identifier start/part, in a string, as whitespace, raw and \\u-escaped', () => {
+  it('agrees on every UTF-16 code unit as identifier start/part, in a string, as whitespace, raw and \\u-escaped', async () => {
     const bad: string[] = []
     for (let cu = 0; cu <= 0xFFFF; cu++) {
+      if ((cu & 0x3ff) === 0) await turn() // (every 1024 code units: the 65536 of them in one go held a worker for 9 s)
       const ch = String.fromCharCode(cu)
       const hex = cu.toString(16).padStart(4, '0')
       const forms = [ch, `a${ch}`, `a${ch}b`, `"${ch}"`, `\\u${hex}`, `a\\u${hex}`, `1${ch}`, `/a${ch}/${ch}`, `a.${ch}`, `{${ch}:1}`]

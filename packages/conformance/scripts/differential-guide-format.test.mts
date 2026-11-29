@@ -17,6 +17,7 @@
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import * as vega from 'vega'
+import { turn } from '../../../scripts/lib/turn.mjs'
 import { compileChart, evaluateChart, registerExpressionFunction, renderSceneToSvg, renderSpec } from '@aster-charts/core'
 import { canonicalizeSvg, diffCanonical } from '../src/normalize.js'
 import { makeRng, scaled, type Rng } from './differential-gen.mts'
@@ -147,6 +148,7 @@ describe("a guide's format is read as vega reads it", () => {
     let refusedFormat = 0
     let drawn = 0
     for (let c = 0; c < scaled(400); c++) {
+      await turn() // (vega over inline data resolves on microtasks alone: 12 s without a turn, scripts/vitest-yield.setup.mjs)
       const { spec } = specOf(r)
       const tag = `#${c} ${JSON.stringify({ axes: spec.axes, legends: spec.legends, title: spec.title, group: (spec.marks as Spec[])[1] })}`
       const want = await onVega(spec)

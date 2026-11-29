@@ -31,18 +31,18 @@ describe('a generated state that does not evaluate is a failure, not an agreemen
     ;(sc.g.spec.signals as unknown[]).push({ name: 'boom', update: 'sequence(0, 1e9)' })
     return sc
   }
-  it('both sides refusing the same state fails the scenario', () => {
-    expect(checkSeed(1, 3, broken) ?? '').toMatch(/the generated state does not evaluate on either side/)
-    expect(checkSeed(1, 3) ?? '').toBe('')
+  it('both sides refusing the same state fails the scenario', async () => {
+    expect((await checkSeed(1, 3, broken)) ?? '').toMatch(/the generated state does not evaluate on either side/)
+    expect((await checkSeed(1, 3)) ?? '').toBe('')
   })
 })
 
 describe('the data sets of a scene are compared (C252)', () => {
   const grow: RunOptions = { beforeCompare: (_, scene) => { (datasetsOfScene(scene).get('t') as unknown[]).push({ x: 1, v: 1 }) } }
-  it('a scene whose data set holds a row the fresh one does not fails, though no item shows it', () => {
+  it('a scene whose data set holds a row the fresh one does not fails, though no item shows it', async () => {
     const seed = seedOf('none')
-    expect(checkSeed(seed, 4) ?? '').toBe('')
-    expect(checkSeed(seed, 4, scenario, grow) ?? '').toMatch(/\$\.datasets\./)
+    expect((await checkSeed(seed, 4)) ?? '').toBe('')
+    expect((await checkSeed(seed, 4, scenario, grow)) ?? '').toMatch(/\$\.datasets\./)
   })
 
   it('a Set is compared by what it holds, not flattened', () => {
@@ -74,12 +74,12 @@ describe('an identifier is compared as identities against a freshly compiled cha
   it('the scenario is checked against a fresh compile, not a chart carried through the states', () => {
     expect(historyBound(scenario(seed, 1).g)).toBe(false)
   })
-  it('the same rows under other numbers are the same scene', () => {
-    expect(checkSeed(seed, 6) ?? '').toBe('')
-    expect(checkSeed(seed, 6, scenario, shift(100)) ?? '').toBe('')
+  it('the same rows under other numbers are the same scene', async () => {
+    expect((await checkSeed(seed, 6)) ?? '').toBe('')
+    expect((await checkSeed(seed, 6, scenario, shift(100))) ?? '').toBe('')
   })
-  it('two rows given one number are not', () => {
-    expect(checkSeed(seed, 6, scenario, duplicate) ?? '').toMatch(/compared as identities/)
+  it('two rows given one number are not', async () => {
+    expect((await checkSeed(seed, 6, scenario, duplicate)) ?? '').toMatch(/compared as identities/)
   })
   it('the scenarios whose result depends on how the view got there are the ones named, and only those', () => {
     const bound = [...Array.from({ length: 200 }, (_, i) => scenario(i + 1, 1).g), ...Array.from({ length: 200 }, (_, i) => scenarioSel(i + 1, 1).g)].filter(historyBound)
@@ -93,8 +93,8 @@ describe('the shrinker reports a list that reproduces what it reports (C339)', (
   // a scene returned at step 1 is changed after the LAST step: only the final audit sees it, and at the last step
   const N = 8
   const mutateAtEnd: RunOptions = { afterStep: (step, retained) => { if (step === N - 1) (retained[1]!.scene as { width: number }).width += 17 } }
-  it('a failure only the final audit sees is reported at the step that found it, with a list that fails the same way', () => {
-    const report = checkSeed(seedOf('none'), N, scenario, mutateAtEnd) ?? ''
+  it('a failure only the final audit sees is reported at the step that found it, with a list that fails the same way', async () => {
+    const report = (await checkSeed(seedOf('none'), N, scenario, mutateAtEnd)) ?? ''
     expect(report).toMatch(/retained scene from step 0 mutated/)
     expect(report).toContain(`first failing step: ${N - 1} (final audit)`)
     expect(report).toContain(`minimal steps (${N})`)
@@ -102,13 +102,13 @@ describe('the shrinker reports a list that reproduces what it reports (C339)', (
     expect(report).not.toContain('does NOT reproduce')
   })
 
-  it('a shrink does not end on another failure than the one it was given', () => {
+  it('a shrink does not end on another failure than the one it was given', async () => {
     // (the mutation fires at step 2 and again, differently, at step 5: the first is a mutated retained scene, the second a changed dataset)
     const mixed: RunOptions = {
       afterStep: (step, retained) => { if (step === 2) (retained[0]!.scene as { width: number }).width += 3 },
       beforeCompare: (step, scene) => { if (step === 5) (datasetsOfScene(scene).get('t') as unknown[]).push({ x: 1, v: 1 }) },
     }
-    const report = checkSeed(seedOf('none'), 8, scenario, mixed) ?? ''
+    const report = (await checkSeed(seedOf('none'), 8, scenario, mixed)) ?? ''
     const kind = (line: string): string => /\(.*?\) (retained scene from step -?\d+ mutated|scene)/.exec(report.split('\n').find((l) => l.includes(line)) ?? '')?.[1]?.replace(/\d+/, 'N') ?? 'none'
     expect(kind('first failing step')).not.toBe('none')
     expect(kind('minimal failure')).toBe(kind('first failing step'))

@@ -18,6 +18,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import * as vega from 'vega'
+import { turn } from '../../../scripts/lib/turn.mjs'
 import '@aster-charts/core/geo'
 import '@aster-charts/core/transforms'
 import { compileChart, evaluateChart, renderSceneToSvg, renderSpec } from '@aster-charts/core'
@@ -70,6 +71,7 @@ describe('a pass that fails builds what vega builds', () => {
     // (the trees that differ, by the kinds of failure they hold: what to narrow a failure down by, with ABORT_KINDS)
     const badKinds = new Map<string, number>()
     for (let c = 0; c < PER_SEED; c++) {
+      await turn() // (vega's runAsync over inline data resolves on microtasks alone: 17 s without a turn, scripts/vitest-yield.setup.mjs)
       const { spec, fails, label } = treeSpec(r)
       const differs = (why: string): void => { bad.push(why); for (const f of fails.length ? fails : ['none']) badKinds.set(f, (badKinds.get(f) ?? 0) + 1) }
       const want = await onVega(spec)
@@ -128,6 +130,7 @@ describe('a guide that reads a late signal that throws', () => {
     let unrenderable = 0
     let pictures = 0
     for (let c = 0; c < scaled(240); c++) {
+      await turn()
       const guide = r.pick(['axis', 'axis', 'symbols', 'gradient', 'title'])
       const prop = r.chance(0.4) ? r.pick(PROPS) : guide === 'axis' ? r.pick(AXIS_PARTS) : r.pick(LEGEND_PARTS)
       const read = { signal: r.pick(['late', 'late + 1', "'' + late", 'late.v']) }

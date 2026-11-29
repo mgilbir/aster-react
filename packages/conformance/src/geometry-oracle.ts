@@ -16,6 +16,7 @@
  * outlines against a box are compared in Chromium (`pnpm conformance:geometry`), with the pick.
  */
 import * as vega from 'vega'
+import { turn } from '../../../scripts/lib/turn.mjs'
 import { compileChart } from '../../core/src/compiler.js'
 import { evaluateChart } from '../../core/src/evaluate.js'
 import { renderSceneToSvg } from '../../core/src/render.js'
@@ -170,6 +171,8 @@ export async function compareSpec(seed: number, counts: Counts, diffs: string[])
       const w = [0, 2, 20, 80, 200][Math.floor(R() * 5)]!, h = [0, 2, 20, 80, 200][Math.floor(R() * 5)]!
       const box = R() < 0.2 ? [[x + w, y + h], [x, y]] : [[x, y], [x + w, y + h]]
       for (const opt of filters) {
+        // (a box over a large region takes vega up to a second to walk: one seed's boxes held a worker for 19 s on a loaded machine)
+        await turn()
         {
           counts.boxes++
           let want: string

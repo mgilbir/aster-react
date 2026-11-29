@@ -29,10 +29,14 @@ import { describe, expect, it } from 'vitest'
 import * as vega from 'vega'
 import { SpecParseError, compileChart, renderSpec } from '@aster-charts/core'
 import { canonicalizeSvg, diffCanonical } from './normalize.js'
+import { turn } from '../../../scripts/lib/turn.mjs'
 
 type Spec = Record<string, unknown>
 
+// (every case of this file's sweeps goes through `oracle` or `vegaOutcome`: vega's runAsync over inline data resolves on microtasks
+// alone, so each turns the event loop once -- the sweeps held a worker for up to 46 s without, scripts/vitest-yield.setup.mjs)
 async function oracle(spec: Spec): Promise<string> {
+  await turn()
   const view = new (vega as unknown as { View: new (rt: unknown, o: unknown) => { runAsync(): Promise<void>; toSVG(): Promise<string>; finalize(): void } }).View(
     vega.parse(structuredClone(spec) as never), { renderer: 'none', logLevel: 0 })
   try { await view.runAsync(); return await view.toSVG() } finally { view.finalize() }
@@ -257,6 +261,7 @@ function hosted(host: (typeof HOSTS)[number], inner: Spec): Spec {
 
 type Outcome = { svg: string } | { threw: string }
 async function vegaOutcome(spec: Spec): Promise<Outcome> {
+  await turn()
   const view = new (vega as unknown as { View: new (rt: unknown, o: unknown) => { runAsync(): Promise<void>; toSVG(): Promise<string>; finalize(): void } }).View(
     vega.parse(structuredClone(spec) as never), { renderer: 'none', logLevel: 0 })
   try { await view.runAsync(); return { svg: await view.toSVG() } } catch (e) { return { threw: (e as Error).message } } finally { view.finalize() }
