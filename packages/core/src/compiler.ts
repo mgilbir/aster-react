@@ -132,54 +132,60 @@ export function compileChart(givenSpec: VgSpec): CompiledChart {
   }
 
   const tuples = tupleFacts(rawSpec, mergedConfig)
-  return {
-    ...((q) => (q === undefined ? {} : { callsIsTuple: q }))(tupleQuestions(tuples)),
-    ...(tuples.compares ? { comparesTuples: true as const } : {}),
-    ...(regexSites.length ? { regexSites } : {}),
-    ...(unitIndexed.length ? { unitIndexed } : {}),
-    autosize,
-    width,
-    height,
-    padding,
-    background,
-    // (vega-parser: `spec.description || config.description`, which vega-view writes as the container's aria-label)
-    ...((rawSpec.description || (mergedConfig as { description?: unknown }).description) ? { description: String(rawSpec.description || (mergedConfig as { description?: unknown }).description) } : {}),
-    frameStroke,
-    frameFill,
-    ...(frameFillTransparent ? { frameFillTransparent: true as const } : {}),
-    frameStrokeWidth,
-    frameFillOpacity,
-    frameOpacity,
-    frameStrokeDash,
-    frameCornerRadius,
-    frameClip,
-    frameStrokeOpacity,
-    frameStrokeMiterLimit,
-    frameStrokeDashOffset,
-    frameStrokeCap,
-    frameStrokeJoin,
-    ...((typeof (cfg.legend as { layout?: unknown } | undefined)?.layout === 'object' && (cfg.legend as { layout?: unknown }).layout !== null) ? { legendLayout: (cfg.legend as { layout: Record<string, unknown> }).layout } : {}),
-    ...frameEncodeOf(spec),
-    data,
-    scales,
-    axes,
-    legends,
-    marks,
-    signals,
-    signalDefs,
-    title,
-    projections,
-    configRange,
-    autosizeContains,
-    ...(autosizeResize === true ? { autosizeResize: true } : {}),
-    style: cfgStyle,
-    ...(cfg.lineBreak != null ? { lineBreak: cfg.lineBreak } : {}),
-    ...(cfg.events != null && typeof cfg.events === 'object' ? { eventConfig: cfg.events as CompiledChart['eventConfig'] } : {}),
-    // (vega-view reads `spec.locale` when it is truthy: an object's `number` and `time` halves; anything else is the default locale)
-    ...(cfg.locale != null && typeof cfg.locale === 'object' ? { locale: cfg.locale as CompiledChart['locale'] } : {}),
-    layout: (spec.layout as Record<string, unknown> | undefined) ?? undefined,
-    ...(contentSized.length ? { contentSized } : {}),
-  }
+  // (written key by key, in this order -- the optional keys are absent, not undefined, where they do not apply: a literal of
+  // conditional spreads builds an object per spread)
+  const out: Partial<CompiledChart> = {}
+  const asks = tupleQuestions(tuples)
+  if (asks !== undefined) out.callsIsTuple = asks
+  if (tuples.compares) out.comparesTuples = true
+  if (regexSites.length) out.regexSites = regexSites
+  if (unitIndexed.length) out.unitIndexed = unitIndexed
+  out.autosize = autosize
+  out.width = width
+  out.height = height
+  out.padding = padding
+  out.background = background
+  // (vega-parser: `spec.description || config.description`, which vega-view writes as the container's aria-label)
+  const description = rawSpec.description || (mergedConfig as { description?: unknown }).description
+  if (description) out.description = String(description)
+  out.frameStroke = frameStroke
+  out.frameFill = frameFill
+  if (frameFillTransparent) out.frameFillTransparent = true
+  out.frameStrokeWidth = frameStrokeWidth
+  out.frameFillOpacity = frameFillOpacity
+  out.frameOpacity = frameOpacity
+  out.frameStrokeDash = frameStrokeDash
+  out.frameCornerRadius = frameCornerRadius
+  out.frameClip = frameClip
+  out.frameStrokeOpacity = frameStrokeOpacity
+  out.frameStrokeMiterLimit = frameStrokeMiterLimit
+  out.frameStrokeDashOffset = frameStrokeDashOffset
+  out.frameStrokeCap = frameStrokeCap
+  out.frameStrokeJoin = frameStrokeJoin
+  const legendLayout = (cfg.legend as { layout?: unknown } | undefined)?.layout
+  if (typeof legendLayout === 'object' && legendLayout !== null) out.legendLayout = legendLayout as Record<string, unknown>
+  const frame = frameEncodeOf(spec)
+  if (frame !== undefined) out.frameEncode = frame.frameEncode
+  out.data = data
+  out.scales = scales
+  out.axes = axes
+  out.legends = legends
+  out.marks = marks
+  out.signals = signals
+  out.signalDefs = signalDefs
+  out.title = title
+  out.projections = projections
+  out.configRange = configRange
+  out.autosizeContains = autosizeContains
+  if (autosizeResize === true) out.autosizeResize = true
+  out.style = cfgStyle
+  if (cfg.lineBreak != null) out.lineBreak = cfg.lineBreak
+  if (cfg.events != null && typeof cfg.events === 'object') out.eventConfig = cfg.events
+  // (vega-view reads `spec.locale` when it is truthy: an object's `number` and `time` halves; anything else is the default locale)
+  if (cfg.locale != null && typeof cfg.locale === 'object') out.locale = cfg.locale
+  out.layout = (spec.layout as Record<string, unknown> | undefined) ?? undefined
+  if (contentSized.length) out.contentSized = contentSized
+  return out as CompiledChart
 }
 
 /**

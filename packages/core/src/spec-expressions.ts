@@ -25,6 +25,7 @@
  * a few of them (`WRAPPED` there) when it is the author's text that is wrong in them is not reproduced.
  */
 import { SpecParseError } from './parse-error.js'
+import { defaultMergedConfig } from './config-defaults.js'
 import { engineSlotMessage, isEngineSlot } from './item-slots.js'
 import { checkExpression } from './expr-check.js'
 import { parseEventSelectorString } from './event-selector.js'
@@ -696,37 +697,17 @@ class Check {
   }
 
   /**
-   * Whether the config can give a guide of this kind an object for one of its `CONFIG_VALUES` (`axisValue` / the legend block): a
-   * block that holds one of those keys with an object, or, for an axis whose `orient` is a signal, an orient block that holds one of
-   * them at all (`axisValue` then answers with a signal object). Worked out once per compile from the config's blocks, so a guide of
-   * a config that has none (the default config) looks nothing up.
+   * Whether the config can give a guide of this kind an object for one of its `CONFIG_VALUES` (`axisValue` / the legend block), so
+   * that they are looked up at all: see `guideConfigFacts`.
    */
   private configMayGive(kind: 'axis' | 'legend', g: Rec): boolean {
-    let f = this.configFacts
-    if (f === undefined) {
-      const cfg = this.config
-      const holds = (block: unknown, keys: readonly string[], object: boolean, own: boolean): boolean =>
-        isRecord(block) && keys.some((k) => (own ? Object.hasOwn(block, k) : k in block) && (!object || isObject(block[k])))
-      const orientBlocks = [cfg.axisTop, cfg.axisBottom, cfg.axisLeft, cfg.axisRight, cfg.axisX, cfg.axisY]
-      f = this.configFacts = {
-        // (`axisValue` reads the axis block as `axis[name]` for a signal orient: a key it inherits counts)
-        axisObject: [cfg.axisBand, cfg.axis, ...orientBlocks].some((b) => holds(b, CONFIG_VALUES.axis, true, false)),
-        axisOrientKey: orientBlocks.some((b) => holds(b, CONFIG_VALUES.axis, false, true)),
-        legendObject: holds(cfg.legend, CONFIG_VALUES.legend, true, false),
-      }
-    }
+    const f = (this.configFacts ??= guideConfigFacts(this.config))
     if (kind === 'legend') return f.legendObject
     if (f.axisObject) return true
     const orient = g.orient
-    if (isRecord(orient) && orient.signal) return f.axisOrientKey
-    // (an orient `String` cannot write is left to `axisValue`, which fails on it as before)
-    if (typeof orient === 'symbol') return true
-    // (the block of the orient as `axisValue` names it: `axis` + the orient, whatever the orient says)
-    const o = String(orient ?? '')
-    const block = this.config['axis' + o.charAt(0).toUpperCase() + o.slice(1)]
-    return isRecord(block) && CONFIG_VALUES.axis.some((k) => k in block && isObject(block[k]))
+    return isRecord(orient) && !!orient.signal && f.axisOrientKey
   }
-  private configFacts: { axisObject: boolean; axisOrientKey: boolean; legendObject: boolean } | undefined
+  private configFacts: GuideConfigFacts | undefined
 
   /** The `{signal}`s a guide property holds, each as the entry of a channel. */
   private guideEntries(node: unknown, depth = 0): void {
@@ -951,6 +932,29 @@ const colorText = (type: string, parts: unknown[]): string | null => {
 const CONFIG_VALUES: Readonly<Record<'axis' | 'legend', readonly string[]>> = {
   axis: ['labelBound', 'labelOverlap', 'labelSeparation', 'tickExtra'],
   legend: ['symbolLimit'],
+}
+
+/**
+ * What a config can give the guides through `CONFIG_VALUES`: whether a block of it whose name starts with `axis` (every block
+ * `axisValue` reads: `axis`, `axisX` / `axisY`, `axisBand`, the block of an orient, whatever the orient says) holds one of the axis's
+ * keys with an object; whether one of the six orient blocks holds one of them at all (an axis whose `orient` is a signal is then
+ * given a signal object); whether the legend block holds `symbolLimit` with an object. A key a block inherits counts (`axisValue`
+ * reads a block as `block[name]` in one place). The default config's (deeply frozen) are found once.
+ */
+interface GuideConfigFacts { axisObject: boolean; axisOrientKey: boolean; legendObject: boolean }
+let defaultGuideConfigFacts: GuideConfigFacts | undefined
+function guideConfigFacts(cfg: Rec): GuideConfigFacts {
+  if (cfg === defaultMergedConfig() && defaultGuideConfigFacts !== undefined) return defaultGuideConfigFacts
+  const holdsObject = (block: unknown, keys: readonly string[]): boolean => isRecord(block) && keys.some((k) => k in block && isObject(block[k]))
+  let axisObject = false
+  for (const name in cfg) if (name.startsWith('axis') && holdsObject(cfg[name], CONFIG_VALUES.axis)) { axisObject = true; break }
+  const facts: GuideConfigFacts = {
+    axisObject,
+    axisOrientKey: [cfg.axisTop, cfg.axisBottom, cfg.axisLeft, cfg.axisRight, cfg.axisX, cfg.axisY].some((b) => isRecord(b) && CONFIG_VALUES.axis.some((k) => Object.hasOwn(b, k))),
+    legendObject: holdsObject(cfg.legend, CONFIG_VALUES.legend),
+  }
+  if (cfg === defaultMergedConfig()) defaultGuideConfigFacts = facts
+  return facts
 }
 
 export function entryText(spec: unknown): string | null {
