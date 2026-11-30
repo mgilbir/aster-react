@@ -34,7 +34,7 @@ import { implicit as implicitCategory } from './scale-discrete.js'
 
 /** Scale types whose domain is an ordered set of discrete values. */
 import { ITEM_MARK, geoRegistry, requireGeo } from './registry.js'
-import { chartLocale, formatEnvironmentKey, type Locale } from './locale.js'
+import { chartLocale, formatEnvironmentKey, withOneTimeZoneReading, type Locale } from './locale.js'
 import { adjustSpatial, ENTER_COPY, spatialProgramFor, type SpatialProgram } from './spatial.js'
 import { holdsSignal, objectProperty } from './object-property.js'
 import type {
@@ -4201,7 +4201,8 @@ export function evaluateChartPending(
   const bases = pulseBases ?? hintBases(chart, input)
   if (bases !== undefined) txn.pulseBases = bases
   const done: { draft?: IncrementalState; failed?: boolean } = {}
-  const scene = measured(input, done, () => withLimits(input.limits, () => withTextMetricsProvider(input.textMetrics, () => evaluateChartImpl(chart, input, txn, done))))
+  // (every pass of the evaluation keys what it keeps with the time zone read once: see withOneTimeZoneReading)
+  const scene = withOneTimeZoneReading(() => measured(input, done, () => withLimits(input.limits, () => withTextMetricsProvider(input.textMetrics, () => evaluateChartImpl(chart, input, txn, done)))))
   return {
     scene,
     commit() {
@@ -4236,7 +4237,7 @@ export function evaluateOnce(chart: CompiledChart, input: RuntimeInput = {}): Sc
   // a spec that makes regular expressions, under `limits.regex: 'refuse'`: refused for its spec, before anything runs
   checkChartRegex(chart, input.limits)
   const txn: EvalTxn = { prev: undefined, gen: 1, claimed: new WeakSet() }
-  return measured(input, {}, () => withLimits(input.limits, () => withTextMetricsProvider(input.textMetrics, () => evaluateChartImpl(chart, input, txn, {}))))
+  return withOneTimeZoneReading(() => measured(input, {}, () => withLimits(input.limits, () => withTextMetricsProvider(input.textMetrics, () => evaluateChartImpl(chart, input, txn, {})))))
 }
 
 /** Run an evaluation, reporting the first error the text measurer threw in it; such an evaluation is no base for the next one. */

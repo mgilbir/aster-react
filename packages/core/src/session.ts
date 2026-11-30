@@ -27,7 +27,7 @@ import { checkHintShapes, evaluateChartPending, keepsTupleHistory, type DataStab
 import { applyOneWithState } from './incremental-state.js'
 import { optionalPart } from './engine-parts.js'
 import { refId, valueKey } from './fingerprint.js'
-import { formatEnvironmentKey } from './locale.js'
+import { formatEnvironmentKey, withOneTimeZoneReading } from './locale.js'
 import { getTextMetricsProvider } from './text-metrics.js'
 import { expressionRegistryEpoch } from './expression.js'
 import { assertSpecDepth, checkSpecLimits, checkSceneLimits, createLimitClock, withLimits, activeMeter } from './limits.js'
@@ -127,6 +127,49 @@ function skeletonReplacer(this: unknown, key: string, value: unknown): unknown {
   return keepDistinct.call(this, key, value)
 }
 
+/** How many objects `writesAsPlainJson` looks at before it leaves the spec to the replacer (a cycle among nested rows, say). */
+const PLAIN_SCAN_BUDGET = 100_000
+
+/**
+ * Whether `JSON.stringify(root)` writes what `JSON.stringify(root, skeletonReplacer)` writes: no value of it is one `keepDistinct`
+ * tags (a number JSON cannot write as itself, a string that starts with a NUL, an `undefined` or a hole in a list), no object of it
+ * has a `toJSON` (what that returns is what the replacer is given), and no list of rows is many (`skeletonReplacer` may write those
+ * from its cache). Calling a function per value from inside `JSON.stringify` costs several times the walk, and almost every spec
+ * holds none of these. False leaves the spec to the replacer, which is always right; so is a spec too big to look through.
+ */
+function writesAsPlainJson(root: object): boolean {
+  const stack: unknown[] = [root]
+  let budget = PLAIN_SCAN_BUDGET
+  while (stack.length) {
+    const o = stack.pop() as Record<string, unknown>
+    if (--budget < 0 || typeof o.toJSON === 'function') return false
+    if (Array.isArray(o)) {
+      for (let i = 0; i < o.length; i++) {
+        const v: unknown = o[i]
+        if (v === undefined) return false
+        if (typeof v === 'object') { if (v !== null) stack.push(v) } else if (!plainJsonPrimitive(v)) return false
+      }
+    } else {
+      for (const k in o) {
+        const v = o[k]
+        if (typeof v === 'object') {
+          if (v === null) continue
+          if (k === 'values' && Array.isArray(v) && v.length >= NESTED_ROWS_MIN) return false
+          stack.push(v)
+        } else if (!plainJsonPrimitive(v)) return false
+      }
+    }
+  }
+  return true
+}
+
+/** A value `keepDistinct` hands back as it is (anything but a number JSON cannot write, a string that starts with a NUL, a bigint). */
+function plainJsonPrimitive(v: unknown): boolean {
+  if (typeof v === 'number') return Number.isFinite(v) && !(v === 0 && 1 / v < 0)
+  if (typeof v === 'string') return v.charCodeAt(0) !== 0
+  return typeof v !== 'bigint'
+}
+
 /**
  * Serialize the spec structure, leaving the top-level datasets' inline values out (they're tracked by identity).
  * Two specs with the same skeleton compile to the same chart (a session re-evaluates it with the new rows); a different
@@ -155,7 +198,8 @@ export function skeletonOf(spec: VgSpec): string {
   }
   const copy = { ...(spec as Record<string, unknown>), data: stripped }
   try {
-    return JSON.stringify(copy, skeletonReplacer) ?? ''
+    // (the replacer changes nothing of a spec that holds none of what it tags: see writesAsPlainJson)
+    return (writesAsPlainJson(copy) ? JSON.stringify(copy) : JSON.stringify(copy, skeletonReplacer)) ?? ''
   } catch {
     // Non-serializable spec (cycles/functions): no caching, always re-evaluate.
     return `${UNCACHEABLE}:${refId(spec as object)}:${++uncacheableCount}`
@@ -298,10 +342,10 @@ function metaKeyOf(skeleton: string, input: RuntimeInput): string {
 }
 
 /** Fingerprint a spec + input for the no-op cache (skeleton + data refs + size/signals). */
-function fingerprint(spec: VgSpec, input: RuntimeInput, skeleton: string = skeletonOf(spec)): string {
+function fingerprint(spec: VgSpec, input: RuntimeInput, skeleton: string = skeletonOf(spec), metaKey: string = metaKeyOf(skeleton, input)): string {
   const parts: string[] = []
   dataKeyOf(spec, input, parts)
-  return `${metaKeyOf(skeleton, input)}\u0000${parts.join('\u0001')}`
+  return `${metaKey}\u0000${parts.join('\u0001')}`
 }
 
 /** The inputs that describe one call's changes, or its data: a `change` does not carry them over from the last evaluation. */
@@ -348,6 +392,9 @@ export interface ChartSessionOptions {
   runningView?: boolean
 }
 
+/** What a session that is no running view adds to an evaluation's input (see `continued`): nothing. */
+const NOTHING_RETAINED: Partial<RuntimeInput> = Object.freeze({})
+
 /** What each session's last evaluation compiled and drew (see `lastEvaluation`). */
 const lastOfSession = new WeakMap<ChartSession, () => { chart: CompiledChart; scene: SceneRoot } | null>()
 
@@ -370,6 +417,8 @@ export function createChartSession(options: ChartSessionOptions = {}): ChartSess
    */
   let lastSize = ''
   const continued = (scene: SceneRoot | null, input: RuntimeInput): Partial<RuntimeInput> => {
+    // (only a running view continues a scene: another session never reads the size it was given last)
+    if (!running) return NOTHING_RETAINED
     const size = `${valueKey(input.width)}|${valueKey(input.height)}|${valueKey(input.measuredSize)}|${valueKey(input.containerSize)}`
     const same = size === lastSize
     lastSize = size
@@ -426,27 +475,19 @@ export function createChartSession(options: ChartSessionOptions = {}): ChartSess
       for (const [name, p] of Object.entries(input.dataPulse)) {
         if (!p.from) sameLength[name] = p.changed ?? []
         else { structural.add(name); delete sameLength[name] }
-        datasets.set(name, {
-          name,
-          changed: p.changed ?? [],
-          sameLength: !p.from,
-          added: p.added?.[0] ?? null,
-          removed: p.removed?.[0] ?? null,
-          ...(p.from ? { from: p.from } : {}),
-          ...(p.to ? { to: p.to } : {}),
-          ...(p.added ? { addedRanges: p.added } : {}),
-          ...(p.removed ? { removedRanges: p.removed } : {}),
-          ...(p.appendOnly ? { appendOnly: true, baseLength: p.baseLength } : {}),
-        } as never)
+        // (assigned, not spread: this runs for every dataset of every flush of a stream; the keys are in the same order)
+        const entry: Record<string, unknown> = { name, changed: p.changed ?? [], sameLength: !p.from, added: p.added?.[0] ?? null, removed: p.removed?.[0] ?? null }
+        if (p.from) entry.from = p.from
+        if (p.to) entry.to = p.to
+        if (p.added) entry.addedRanges = p.added
+        if (p.removed) entry.removedRanges = p.removed
+        if (p.appendOnly) { entry.appendOnly = true; entry.baseLength = p.baseLength }
+        datasets.set(name, entry as never)
       }
-      return {
-        input: {
-          ...input,
-          ...(Object.keys(sameLength).length ? { dataChanges: sameLength } : {}),
-          ...(structural.size || input.changedDatasets?.length ? { changedDatasets: mergeNames(structural, input.changedDatasets) } : {}),
-        },
-        pulse: { datasets: datasets as never, structural },
-      }
+      const next: RuntimeInput = { ...input }
+      if (Object.keys(sameLength).length) next.dataChanges = sameLength
+      if (structural.size || input.changedDatasets?.length) next.changedDatasets = mergeNames(structural, input.changedDatasets)
+      return { input: next, pulse: { datasets: datasets as never, structural } }
     }
     if (input.dataChanges) {
       return { input, pulse: pulseOfExplicit(input.dataChanges) }
@@ -508,7 +549,8 @@ export function createChartSession(options: ChartSessionOptions = {}): ChartSess
     const again = lastSpec !== null && spec === lastSpec && !lastSkeleton.startsWith(UNCACHEABLE) && isDeepFrozen(spec)
     const skeleton = again ? lastSkeleton : skeletonOf(spec)
     const metaKey = metaKeyOf(skeleton, input)
-    const key = fingerprint(spec, input, skeleton)
+    // (the key of everything but the data is the one just made: it is made once per evaluation)
+    const key = fingerprint(spec, input, skeleton, metaKey)
     const currentRaw = rawDatasets(spec, input)
     const { input: effectiveInput, pulse } = withAutoPulse(input, currentRaw)
     // An explicit change description (per-datum changeset, pulse, or a named
@@ -592,19 +634,24 @@ export function createChartSession(options: ChartSessionOptions = {}): ChartSess
     lastScene = pending.scene
     // Every key follows the state that was just committed, or the no-op cache
     // would serve a scene built for different inputs.
-    lastKey = fingerprint(lastSpec, { ...effectiveInput, data: dataInput(currentRaw) }, lastSkeleton)
+    const keyInput = { ...effectiveInput, data: dataInput(currentRaw) }
     lastMetaKey = metaKeyOf(lastSkeleton, effectiveInput)
+    // (`keyInput` differs from `effectiveInput` in its data only, which the meta key does not read)
+    lastKey = fingerprint(lastSpec, keyInput, lastSkeleton, lastMetaKey)
     lastRaw = currentRaw
     lastPulse = pulse
     return lastScene
   }
 
   const session: ChartSession = {
-    evaluate: (spec, input = {}) => { assertSpecObject(spec, 'ChartSession.evaluate'); return withLimits(input.limits, () => evaluateOnce(spec, input)) },
+    evaluate: (spec, input = {}) => {
+      assertSpecObject(spec, 'ChartSession.evaluate')
+      return withOneTimeZoneReading(() => withLimits(input.limits, () => evaluateOnce(spec, input)))
+    },
     change: (given = {}) => {
       // (the limits too: a change after an evaluation under limits runs under them, unless it gives its own)
       const input = withSettings(lastSettings, given)
-      return withLimits(input.limits, () => changeOnce(input))
+      return withOneTimeZoneReading(() => withLimits(input.limits, () => changeOnce(input)))
     },
     pulse: () => lastPulse,
   }
