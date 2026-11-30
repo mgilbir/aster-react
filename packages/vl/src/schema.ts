@@ -39,31 +39,7 @@ interface Type {
   readonly strs: readonly (readonly [number | null, number | null])[]
   /** does the type take an `{"expr"}` reference? */
   readonly expr: boolean
-  /** how an object of each set of keys is checked against the alternatives (`planOf`), made the first time an object of those keys is met */
-  plans: (PlanNode & { size: number }) | undefined
 }
-
-/**
- * Which alternatives of a type an object is checked against depends only on its keys (and on whether the walk is inside the config):
- * the plans of a type are kept in a trie of keys, so the alternatives are weighed once per set of keys, not once per object.
- */
-interface Plan {
-  /** does the object have a property of at least one of the alternatives (or none at all)? */
-  readonly knows: boolean
-  /** the alternatives that have all of the object's required keys, by how many of its keys they have, the most first */
-  readonly tiers: readonly (readonly number[])[]
-  /** the alternative whose properties the keys fit best (-1: no alternative) */
-  readonly closest: number
-}
-interface PlanNode {
-  readonly next: Map<string, PlanNode>
-  /** the plan outside the config */
-  plan: Plan | undefined
-  /** inside it (`strictKeys`: an alternative must have every key) */
-  strict: Plan | undefined
-}
-/** (a trie that grows past this many nodes - a type met with ever new sets of keys - starts again) */
-const MAX_PLAN_NODES = 128
 
 interface Shape {
   readonly props: ReadonlyMap<string, number>
@@ -85,7 +61,7 @@ function typeAt(i: number): Type {
   let t = types[i]
   if (t !== undefined) return t
   const e = TYPES[i]!
-  if (typeof e === 'number') t = { mask: e, enums: undefined, shapes: NONE, arrays: NONE, maps: NONE, nums: NONE, strs: NONE, expr: false, plans: undefined }
+  if (typeof e === 'number') t = { mask: e, enums: undefined, shapes: NONE, arrays: NONE, maps: NONE, nums: NONE, strs: NONE, expr: false }
   else {
     const [mask, en, sh, ar, mp, nu, st] = e as [number, number | number[] | undefined, number[] | 0 | undefined, [number, number, number][] | 0 | undefined, number[] | 0 | undefined, [number | null, number | null, 1?][] | 0 | undefined, [number | null, number | null][] | 0 | undefined]
     const enumIds = en === undefined || en === -1 ? [] : Array.isArray(en) ? en : [en]
@@ -99,7 +75,6 @@ function typeAt(i: number): Type {
       nums: nu || NONE,
       strs: st || NONE,
       expr: s.includes(EXPR_REF),
-      plans: undefined,
     }
   }
   types[i] = t
@@ -261,20 +236,30 @@ function checkObject(o: Entries, t: Type): Problem | undefined {
   if (n === 0) return problem(() => `must be ${expected(t)}, got ${show(v)}`)
   // (where a value goes - a primitive, or else a DateTime, an ExprRef ... - an object that has none of their properties is not one
   // of them: `{"a": 1}` as a domain value or a datum)
-  const valueOrObject = ((t.mask & ~NULL) !== 0 || t.enums !== undefined) && t.maps.length === 0
-  if (n === 1 && t.maps.length === 0 && !valueOrObject) return checkShape(o, shapeAt(t.shapes[0]!))
-  const plan = planOf(t, o)
-  if (valueOrObject && !plan.knows) return problem(() => `must be ${expected(t)}, got ${show(v)}`)
+  if (((t.mask & ~NULL) !== 0 || t.enums !== undefined) && t.maps.length === 0 && !t.shapes.some((si) => knowsAny(o, shapeAt(si)))) return problem(() => `must be ${expected(t)}, got ${show(v)}`)
   if (n === 1 && t.maps.length === 0) return checkShape(o, shapeAt(t.shapes[0]!))
   // (several alternatives: the object is the one that has the most of its keys and all of its required ones - the others are
   // properties vega-lite ignores there; it passes if one of those takes it. When none does, the refusal is the one of the alternative
   // that got furthest into the object, or else of the one whose properties the keys fit best)
+  const tiers = new Map<number, number[]>()
+  let closest = -1
+  let closestFit = -1
+  for (const si of t.shapes) {
+    const s = shapeAt(si)
+    const [known, complete, fit] = keysFit(o, s)
+    if (complete && (strictKeys === 0 || known === o.keys.length)) {
+      const tier = tiers.get(known)
+      if (tier === undefined) tiers.set(known, [si])
+      else tier.push(si)
+    }
+    if (fit > closestFit) { closest = si; closestFit = fit }
+  }
   // (the alternatives that have the most of its keys first; the next ones only when those are not what the object is - each refused
   // a required constant of theirs, a `type` that names another kind)
   let best: Problem | undefined
-  for (const tier of plan.tiers) {
+  for (const known of [...tiers.keys()].sort((a, b) => b - a)) {
     let allWeak = true
-    for (const si of tier) {
+    for (const si of tiers.get(known)!) {
       const p = checkShape(o, shapeAt(si))
       if (p === undefined) return undefined
       if (!p.weak) allWeak = false
@@ -288,52 +273,7 @@ function checkObject(o: Entries, t: Type): Problem | undefined {
     best ??= p
   }
   if (best !== undefined) return best
-  return plan.closest >= 0 ? checkShape(o, shapeAt(plan.closest)) : problem(() => `must be ${expected(t)}, got ${show(v)}`)
-}
-
-/** The plan of `t` for an object of `o`'s keys (see Plan), from the type's trie or made and kept there. */
-function planOf(t: Type, o: Entries): Plan {
-  let root = t.plans
-  if (root === undefined || root.size > MAX_PLAN_NODES) root = t.plans = { next: new Map(), plan: undefined, strict: undefined, size: 0 }
-  let node: PlanNode = root
-  for (const k of o.keys) {
-    let child = node.next.get(k)
-    if (child === undefined) {
-      node.next.set(k, (child = { next: new Map(), plan: undefined, strict: undefined }))
-      root.size++
-    }
-    node = child
-  }
-  if (strictKeys === 0) return (node.plan ??= makePlan(t, o))
-  return (node.strict ??= makePlan(t, o))
-}
-
-/** How many plans have been made (a test counts what a check makes: a spec checked again makes none). */
-export function plansMade(): number {
-  return planCount
-}
-let planCount = 0
-
-function makePlan(t: Type, o: Entries): Plan {
-  planCount++
-  const byKnown = new Map<number, number[]>()
-  let closest = -1
-  let closestFit = -1
-  for (const si of t.shapes) {
-    const s = shapeAt(si)
-    const [known, complete, fit] = keysFit(o, s)
-    if (complete && (strictKeys === 0 || known === o.keys.length)) {
-      const tier = byKnown.get(known)
-      if (tier === undefined) byKnown.set(known, [si])
-      else tier.push(si)
-    }
-    if (fit > closestFit) { closest = si; closestFit = fit }
-  }
-  return {
-    knows: t.shapes.some((si) => knowsAny(o, shapeAt(si))),
-    tiers: [...byKnown.keys()].sort((a, b) => b - a).map((known) => byKnown.get(known)!),
-    closest,
-  }
+  return closest >= 0 ? checkShape(o, shapeAt(closest)) : problem(() => `must be ${expected(t)}, got ${show(v)}`)
 }
 
 /**
