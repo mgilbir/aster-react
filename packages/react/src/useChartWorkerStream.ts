@@ -40,7 +40,7 @@ import {
   type VgSpec,
 } from '@aster-charts/core'
 import { loadAddons, missingAddons, type AddonName } from '@aster-charts/core/addons'
-import { normalizeSpecResult, useStableContent, useStableSpec } from './spec.js'
+import { normalizeSpecResult, useStableContent, useStableSpec, toError } from './spec.js'
 import { useLatest, useStableLogger } from './inputs.js'
 import { createProducerQueue, type ProducerQueue } from './producerQueue.js'
 import {
@@ -296,7 +296,7 @@ export function useChartWorkerStream(spec: VgSpec, options: ChartWorkerStreamOpt
         pulseRef.current = stream.pulse()
         showScene(stream.scene())
       } catch (e) {
-        const error = e instanceof Error ? e : new Error(String(e))
+        const error = toError(e)
         const info = getStreamFlushFailure(e) ?? { batches: stream.stats().depth, queuedRows: stream.stats().queuedRows }
         fail(error, { ...info, discarded: stream.discard() })
       }
@@ -328,7 +328,7 @@ export function useChartWorkerStream(spec: VgSpec, options: ChartWorkerStreamOpt
     } catch (e) {
       clearTimeout(sink.inFlight.timer)
       sink.inFlight = null
-      fail(e instanceof Error ? e : new Error(String(e)))
+      fail(toError(e))
     }
   }
 
@@ -420,7 +420,7 @@ export function useChartWorkerStream(spec: VgSpec, options: ChartWorkerStreamOpt
           })
         } catch (e) {
           closedRef.current = true
-          fail(e instanceof Error ? e : new Error(String(e)))
+          fail(toError(e))
           return
         }
         sinkRef.current = { kind: 'local', stream }
@@ -430,7 +430,7 @@ export function useChartWorkerStream(spec: VgSpec, options: ChartWorkerStreamOpt
           pulseRef.current = stream.pulse()
           showScene(stream.scene())
         } catch (e) {
-          const error = e instanceof Error ? e : new Error(String(e))
+          const error = toError(e)
           const info = getStreamFlushFailure(e) ?? { batches: stream.stats().depth, queuedRows: stream.stats().queuedRows }
           fail(error, { ...info, discarded: stream.discard() })
         }
@@ -444,11 +444,11 @@ export function useChartWorkerStream(spec: VgSpec, options: ChartWorkerStreamOpt
         missing = missingAddons(normalized, { urlData: init?.urlData })
       } catch (e) {
         closedRef.current = true
-        fail(e instanceof Error ? e : new Error(String(e)))
+        fail(toError(e))
         return
       }
       if (missing.length === 0) start()
-      else loadAddons(missing).then(start, (e: unknown) => { if (!cancelled) { closedRef.current = true; fail(e instanceof Error ? e : new Error(String(e))) } })
+      else loadAddons(missing).then(start, (e: unknown) => { if (!cancelled) { closedRef.current = true; fail(toError(e)) } })
       return () => {
         cancelled = true
         stream?.close()
@@ -481,7 +481,7 @@ export function useChartWorkerStream(spec: VgSpec, options: ChartWorkerStreamOpt
     } catch (e) {
       closedRef.current = true
       queue.clear()
-      fail(e instanceof Error ? e : new Error(String(e)))
+      fail(toError(e))
       return
     }
     const sink: Extract<Sink, { kind: 'worker' }> = { kind: 'worker', w, streamId, inFlight: null }
@@ -530,7 +530,7 @@ export function useChartWorkerStream(spec: VgSpec, options: ChartWorkerStreamOpt
       clearTimeout(sink.inFlight.timer)
       sink.inFlight = null
       closedRef.current = true
-      fail(e instanceof Error ? e : new Error(String(e)))
+      fail(toError(e))
     }
     return () => {
       stop()

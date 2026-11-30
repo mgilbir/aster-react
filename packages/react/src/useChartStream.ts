@@ -21,7 +21,7 @@ import type {
 } from '@aster-charts/core'
 import { renderSceneToSvg } from '@aster-charts/core/internal'
 import { createChartStream, getStreamFlushFailure } from '@aster-charts/core/internal/stream'
-import { normalizeSpecResult, useStableContent, useStableSpec } from './spec.js'
+import { normalizeSpecResult, useStableContent, useStableSpec, toError } from './spec.js'
 import { useAddons } from './addons.js'
 
 export interface UseChartStreamOptions extends StreamOptions {
@@ -80,7 +80,7 @@ interface StreamState {
 
 /** Capture the failure info of a flush error, then recover the stream by discarding its queue. */
 function recoverFromFlushError(stream: ChartStream, e: unknown): { error: Error; flushFailure: StreamFlushFailureInfo | null } {
-  const error = e instanceof Error ? e : new Error(String(e))
+  const error = toError(e)
   const failure = getStreamFlushFailure(e)
   return { error, flushFailure: failure ? { ...failure, discarded: stream.discard() } : null }
 }

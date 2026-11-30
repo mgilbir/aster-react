@@ -14,14 +14,14 @@ import {
   consoleLogger,
   checkChartRows, shareRowWatch, sceneScaleMap,
 } from '@aster-charts/core/internal'
-import { isPromiseLike, normalizeSpecResult, useChartEpoch, useStableContent, useStableSpecRows } from './spec.js'
+import { isPromiseLike, normalizeSpecResult, useChartEpoch, useStableContent, useStableSpecRows, toError } from './spec.js'
 import { useAddons } from './addons.js'
 import { useUrlData } from './urlData.js'
 import { validateDataChanges } from './dataChanges.js'
 import { SCALE_INFO_KEY, scalesFromSerialized, type SerializedScale } from './serialScales.js'
 import { SignalBinds, type SignalBindDef } from './binds.js'
 import {
-  checkSizeProp, createEventSignalStore, useControlledSignals, useDataInput, useStableLogger, useStablePolicy, type EventSignalStore,
+  checkSizeProp, createEventSignalStore, useControlledSignals, useDataInput, useLatest, useStableLogger, useStablePolicy, type EventSignalStore,
 } from './inputs.js'
 // The incremental DOM patcher ships as the `@aster-charts/core/dom` addon, which every chart needs. The canvas
 // renderer and the hit/signal event loop are NOT imported here: they arrive as the `canvas` and
@@ -257,7 +257,7 @@ function settledSpec(promise: PromiseLike<unknown>): Promise<SettledSpec> {
   if (settled === undefined) {
     settled = Promise.resolve(promise).then(
       (value): SettledSpec => ({ value }),
-      (e: unknown): SettledSpec => ({ error: e instanceof Error ? e : new Error(String(e)) }),
+      (e: unknown): SettledSpec => ({ error: toError(e) }),
     )
     settledSpecs.set(promise, settled)
   }
@@ -441,14 +441,10 @@ function ChartView({
 
   // Props that only fire from callbacks are read through refs, so the handlers
   // that use them keep a stable identity.
-  const onErrorRef = React.useRef(onError)
-  onErrorRef.current = onError
-  const signalListenersRef = React.useRef(signalListeners)
-  signalListenersRef.current = signalListeners
-  const onSignalRef = React.useRef(onSignal)
-  onSignalRef.current = onSignal
-  const onStreamInputRef = React.useRef(onStreamInput)
-  onStreamInputRef.current = onStreamInput
+  const onErrorRef = useLatest(onError)
+  const signalListenersRef = useLatest(signalListeners)
+  const onSignalRef = useLatest(onSignal)
+  const onStreamInputRef = useLatest(onStreamInput)
 
   // A number fixes that dimension of the view; `'container'` fills the element's measured size there; nothing leaves it to
   // the spec (its own `width` / `height`, autosize and signals), as Vega does: a literal size draws at that size in any
@@ -528,8 +524,7 @@ function ChartView({
   const sceneRef = React.useRef<SceneRoot | null>(null)
 
   const currentView = controlledView !== undefined ? controlledView : internalView
-  const viewRef = React.useRef(currentView)
-  viewRef.current = currentView
+  const viewRef = useLatest(currentView)
   const domainRaw = React.useMemo(() => viewToDomainRaw(currentView, positional), [currentView, positional])
 
   // The signal values events wrote, merged with the controlled `signals` prop when read (see `useControlledSignals`).
@@ -538,8 +533,7 @@ function ChartView({
   const signalStore = signalStoreRef.current
   const eventSignals = React.useSyncExternalStore(signalStore.subscribe, signalStore.get, signalStore.get)
   const mergedSignals = useControlledSignals(signals, eventSignals)
-  const mergedSignalsRef = React.useRef(mergedSignals)
-  mergedSignalsRef.current = mergedSignals
+  const mergedSignalsRef = useLatest(mergedSignals)
   // The spec the chart evaluates: with `urlLoad`, the one whose url datasets the chart loaded (and loads again when a signal their
   // urls read changes, wherever the change comes from); else the spec as given. A failed load is reported through `onError` (else the
   // logger) and the chart carries on with the rows it has, like a rejected `dataChanges` changeset: the bound input that picks the
@@ -565,11 +559,9 @@ function ChartView({
   )
   // The logger object may change every render; evaluation and the event loop see one stable proxy that
   // always calls the latest (a changing identity must not re-evaluate the chart).
-  const loggerRef = React.useRef(logger)
-  loggerRef.current = logger
+  const loggerRef = useLatest(logger)
   // (read by the handle, whose identity never changes)
-  const pngCapRef = React.useRef(pngCap)
-  pngCapRef.current = pngCap
+  const pngCapRef = useLatest(pngCap)
   const stableLogger = useStableLogger(logger)
   const bindDefs = React.useMemo(
     () => ((spec.signals as SignalBindDef[] | undefined) ?? []).filter((s) => s && s.bind != null),
@@ -609,7 +601,7 @@ function ChartView({
       if (stableLimits?.maxSvgLength != null && renderer !== 'canvas') checkSvgLength(renderSceneToSvg(sc), stableLimits)
       return { scene: sc, error: null, problems }
     } catch (err) {
-      return { scene: null, error: err instanceof Error ? err : new Error(String(err)), problems: [] }
+      return { scene: null, error: toError(err), problems: [] }
     }
   }, [sceneOverride, specError, dataInput.error, addonError, spec, width, height, inputData, dataChanges, sizeInput, mergedSignals, stableLimits, urlPolicy, urlData, random, domainRaw, textMetrics, stableLogger])
   const scene = evaluation.scene
@@ -751,8 +743,7 @@ function ChartView({
     if (fromStream) return { ...baseDomainsOf(chartInfo, positional), ...lastBaseRef.current }
     return unzoomedDomains ?? lastBaseRef.current
   }, [panZoomEnabled, chartInfo, zoomed, fromStream, positional, unzoomedDomains])
-  const baseDomainsRef = React.useRef(baseDomains)
-  baseDomainsRef.current = baseDomains
+  const baseDomainsRef = useLatest(baseDomains)
   if (!zoomed) lastBaseRef.current = baseDomains
 
   const applyView = React.useCallback((next: ViewDomain | null) => {
@@ -760,8 +751,7 @@ function ChartView({
     if (controlledView === undefined) setInternalView(normalized)
     onViewChange?.(normalized)
   }, [controlledView, onViewChange])
-  const applyViewRef = React.useRef(applyView)
-  applyViewRef.current = applyView
+  const applyViewRef = useLatest(applyView)
 
   // A stream-fed chart hands its view/signals to the stream, which re-evaluates.
   const streamInput = sceneOverride !== undefined
@@ -848,8 +838,7 @@ function ChartView({
   // `transition`: a change of data is drawn as frames from the picture on screen to the new scene (see transition.ts). The
   // options are read when a transition starts, so a new options object restarts nothing.
   const transitionOptions = resolveTransition(transition)
-  const transitionRef = React.useRef(transitionOptions)
-  transitionRef.current = transitionOptions
+  const transitionRef = useLatest(transitionOptions)
   const transitionOn = transitionOptions !== null
   const reportTransitionError = React.useCallback((error: Error): void => {
     reportProblem(`transition: ${error.message}; the chart draws its new scene at once`)
@@ -861,7 +850,7 @@ function ChartView({
   const animator = animatorRef.current
   // the interpolation module loads as soon as the prop is set, so the first change of data can animate
   React.useEffect(() => {
-    if (transitionOn) loadTransitions().catch((e: unknown) => reportTransitionError(e instanceof Error ? e : new Error(String(e))))
+    if (transitionOn) loadTransitions().catch((e: unknown) => reportTransitionError(toError(e)))
   }, [transitionOn, reportTransitionError])
   // unmount (and a spec swap, which is a new chart) ends a running transition: no frame is requested after it
   React.useLayoutEffect(() => () => animator.cancel(), [animator])
@@ -1144,16 +1133,14 @@ function ChartView({
     if (selection === undefined && select === undefined) setInternalSelection(value)
     onSelectionChange?.(value)
   }, [selection, select, onSelectionChange])
-  const emitSelectionRef = React.useRef(emitSelection)
-  emitSelectionRef.current = emitSelection
+  const emitSelectionRef = useLatest(emitSelection)
 
   // Latest gesture inputs, read by the stable pointer handlers below.
   const gestureInputs = {
     hasInteraction, hasSelection, panEnabled, zoomEnabled, displayScene, positional, maxZoom,
     onSelect, onPointSelect, onSelectionChange,
   }
-  const gestureInputsRef = React.useRef(gestureInputs)
-  gestureInputsRef.current = gestureInputs
+  const gestureInputsRef = useLatest(gestureInputs)
 
   // --- pan/zoom gestures ---------------------------------------------------
   const gestureRef = React.useRef<'select' | 'pan' | null>(null)

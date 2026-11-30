@@ -41,16 +41,9 @@ export function addedRangesOf(from: number[]): Array<[number, number]> {
   return out
 }
 
+/** Old-value indices that were removed (mapping `-1`): the same runs, read off the old->new mapping. */
 function removedRangesOf(to: number[] | undefined): Array<[number, number]> {
-  if (!to) return []
-  const out: Array<[number, number]> = []
-  for (let i = 0; i < to.length; i++) {
-    if (to[i]! >= 0) continue
-    const start = i
-    while (i + 1 < to.length && to[i + 1]! < 0) i++
-    out.push([start, i + 1])
-  }
-  return out
+  return to ? addedRangesOf(to) : []
 }
 
 /** Derive a pulse from a new->old mapping and the changed output indices. */
@@ -274,8 +267,7 @@ function filterPulse(
     if (!retained || modified.has(i)) changed.push(outIdx)
     outFrom.push(oldIdx)
   }
-  const to = new Array<number>(prev ? prev.length : 0).fill(-1)
-  for (let i = 0; i < outFrom.length; i++) if (outFrom[i]! >= 0) to[outFrom[i]!] = i
+  const to = inverseMapping(outFrom, prev ? prev.length : 0)
   return { rows: out, pulse: pulseOfMapping(outFrom, to, changed), state: pass }
 }
 
@@ -309,8 +301,7 @@ function foldPulse(
       changed.push(start + j)
     }
   }
-  const to = new Array<number>(prev ? prev.length : 0).fill(-1)
-  for (let i = 0; i < outFrom.length; i++) if (outFrom[i]! >= 0) to[outFrom[i]!] = i
+  const to = inverseMapping(outFrom, prev ? prev.length : 0)
   return { rows: out, pulse: pulseOfMapping(outFrom, to, changed) }
 }
 
@@ -362,8 +353,7 @@ function flattenPulse(
       changed.push(start + j)
     }
   }
-  const to = new Array<number>(prev ? prev.length : 0).fill(-1)
-  for (let i = 0; i < outFrom.length; i++) if (outFrom[i]! >= 0) to[outFrom[i]!] = i
+  const to = inverseMapping(outFrom, prev ? prev.length : 0)
   return { rows: out, pulse: pulseOfMapping(outFrom, to, changed), state: { sizes, offsets } }
 }
 
@@ -433,8 +423,7 @@ function aggregatePulse(
       outFrom.push(-1)
     }
   }
-  const to = new Array<number>(prev ? prev.length : 0).fill(-1)
-  for (let i = 0; i < outFrom.length; i++) if (outFrom[i]! >= 0) to[outFrom[i]!] = i
+  const to = inverseMapping(outFrom, prev ? prev.length : 0)
   // Refresh the persistent state for the next pulse.
   const state = buildAggState(rows, groupby, out)
   state.outByKey = outByKey
@@ -630,8 +619,7 @@ function orderedAppendPulse(
       changed.push(j)
     }
   }
-  const to = new Array<number>(prev.length).fill(-1)
-  for (let i = 0; i < from.length; i++) if (from[i]! >= 0) to[from[i]!] = i
+  const to = inverseMapping(from, prev.length)
   return { rows: out, pulse: pulseOfMapping(from, to, changed), state: { order } }
 }
 
@@ -659,8 +647,7 @@ function sequencePulse(
     if (prev && prev[oldIdx] !== undefined) { out.push(prev[oldIdx]!); outFrom.push(oldIdx) }
     else { out.push(generated[j]!); outFrom.push(-1); changed.push(out.length - 1) }
   }
-  const to = new Array<number>(prev ? prev.length : oldLen + generated.length).fill(-1)
-  for (let i = 0; i < outFrom.length; i++) if (outFrom[i]! >= 0) to[outFrom[i]!] = i
+  const to = inverseMapping(outFrom, prev ? prev.length : oldLen + generated.length)
   return { rows: out, pulse: pulseOfMapping(outFrom, to, changed) }
 }
 

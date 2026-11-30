@@ -22,11 +22,11 @@ export interface SignalBindDef {
 /** The input types a generated `<input>` may have; any other is a text field (as a browser treats a type it does not know). */
 const INPUT_TYPES = new Set(['text', 'search', 'number', 'email', 'url', 'tel', 'password', 'date', 'time', 'datetime-local', 'month', 'week', 'color'])
 
-/** `bind` keys copied to a generated `<input>` (by their React names): the ones that shape the field and nothing else. */
-const INPUT_ATTRIBUTES: Readonly<Record<string, string>> = {
-  placeholder: 'placeholder', autocomplete: 'autoComplete', maxlength: 'maxLength', minlength: 'minLength', size: 'size',
-  pattern: 'pattern', min: 'min', max: 'max', step: 'step', inputmode: 'inputMode', spellcheck: 'spellCheck',
-}
+/**
+ * The attributes of a generated `<input>` (by their React names) copied from the `bind` keys that are their lower case: the ones
+ * that shape the field and nothing else.
+ */
+const INPUT_ATTRIBUTES: readonly string[] = 'placeholder autoComplete maxLength minLength size pattern min max step inputMode spellCheck'.split(' ')
 
 /** vega-view's equality of an option and a signal value: the same value, or the same text. */
 const valuesEqual = (a: unknown, b: unknown): boolean => a === b || String(a) === String(b)
@@ -136,8 +136,8 @@ function BoundInput({ def, value, groupId, onChange }: {
   }
   // Any other input, as vega-view's generic form: the field's text is the value written (a number field writes text too).
   const attributes: Record<string, unknown> = {}
-  for (const [key, prop] of Object.entries(INPUT_ATTRIBUTES)) {
-    const v = bind[key]
+  for (const prop of INPUT_ATTRIBUTES) {
+    const v = bind[prop.toLowerCase()]
     if (typeof v === 'string' || typeof v === 'number' || (prop === 'spellCheck' && typeof v === 'boolean')) attributes[prop] = v
   }
   return (

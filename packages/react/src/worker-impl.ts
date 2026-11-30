@@ -34,7 +34,7 @@ import {
   type StreamOptions, type StreamPolicy, type StreamStats, type TextMetricsProvider, type UrlDataMode, type VgSpec,
 } from '@aster-charts/core'
 import { loadAddons, missingAddons, type AddonName } from '@aster-charts/core/addons'
-import { normalizeChartSpec, useStableContent, useStableSpec } from './spec.js'
+import { normalizeChartSpec, useStableContent, useStableSpec, toError } from './spec.js'
 import { useDataInput } from './inputs.js'
 import { SCALE_INFO_KEY, serializeScales } from './serialScales.js'
 
@@ -150,7 +150,7 @@ export function wireUrlPolicy(policy: WorkerUrlPolicyInput | undefined, viaWorke
 type WireError = { name: string; message: string; code?: string }
 
 const wireError = (error: unknown): WireError => {
-  const e = error instanceof Error ? error : new Error(String(error))
+  const e = toError(error)
   return { name: e.name, message: e.message, code: (e as { code?: string }).code }
 }
 
@@ -499,7 +499,7 @@ export function useChartWorker(spec: VgSpec, options: ChartWorkerOptions & {
         },
       }
     } catch (e) {
-      fail(e instanceof Error ? e : new Error(String(e)))
+      fail(toError(e))
       return
     }
     if (w == null) {
@@ -521,7 +521,7 @@ export function useChartWorker(spec: VgSpec, options: ChartWorkerOptions & {
       let cancelled = false
       loadAddons(missing).then(
         () => { if (!cancelled) apply(handleChartWorkerRequest(request)) },
-        (e: unknown) => { if (!cancelled) fail(e instanceof Error ? e : new Error(String(e))) },
+        (e: unknown) => { if (!cancelled) fail(toError(e)) },
       )
       return () => { cancelled = true }
     }
@@ -566,7 +566,7 @@ export function useChartWorker(spec: VgSpec, options: ChartWorkerOptions & {
     try {
       w.postMessage(request)
     } catch (e) {
-      if (settle()) fail(e instanceof Error ? e : new Error(String(e)))
+      if (settle()) fail(toError(e))
     }
     return () => {
       clearTimeout(timer)
