@@ -5075,6 +5075,10 @@ function buildDatasetsOf(ctx: EvalContext, inputData: Record<string, unknown[]>)
   // The params this build pass runs under: cached pipeline state is only valid
   // for the identical context (any signal/size/override change re-derives).
   const passFp = ctxFpOf(ctx)
+  // (what every signal holds as the pass starts, and the memos keyed on it: see the end of the pass)
+  const keyedOn = signalValuesOf(ctx.signalParams)
+  const readsMemoAtStart = ctx.readsMemo
+  const epochAtStart = expressionRegistryEpoch()
 
   const build = (name: string, seen: Set<string>): Row[] => {
     ctx.checkDeadline?.('dataset build')
@@ -5354,9 +5358,30 @@ function buildDatasetsOf(ctx: EvalContext, inputData: Record<string, unknown[]>)
   } finally {
     ctx.buildOnDemand = undefined
   }
-  // Transforms (extent, bin with a signal output) may have written signals.
-  ctx.fpMemo = undefined
-  ctx.readsMemo = undefined
+  // Transforms (extent, bin with a signal output) may have written signals: what was keyed on the signals is kept only when no write
+  // site cleared it during the pass and every signal still holds the very value it held when the pass started (a transform writes a
+  // signal by assigning it a value; a value assigned again is keyed alike), else it is keyed again.
+  // (and the expression functions registered are those of then: both keys name them)
+  if (ctx.fpMemo !== passFp || ctx.readsMemo !== readsMemoAtStart || expressionRegistryEpoch() !== epochAtStart || !holdsValues(ctx.signalParams, keyedOn)) {
+    ctx.fpMemo = undefined
+    ctx.readsMemo = undefined
+  }
+}
+
+/** The names of `params` and the values they hold, in order (see `holdsValues`). */
+function signalValuesOf(params: Record<string, unknown>): { names: string[]; values: unknown[] } {
+  const names = Object.keys(params)
+  const values = new Array<unknown>(names.length)
+  for (let i = 0; i < names.length; i++) values[i] = params[names[i]!]
+  return { names, values }
+}
+
+/** Whether `params` has exactly the names it had, in order, each holding the very value it held (`Object.is`). */
+function holdsValues(params: Record<string, unknown>, was: { names: string[]; values: unknown[] }): boolean {
+  const names = Object.keys(params)
+  if (names.length !== was.names.length) return false
+  for (let i = 0; i < names.length; i++) if (names[i] !== was.names[i] || !Object.is(params[names[i]!], was.values[i])) return false
+  return true
 }
 
 const copyRows = (rows: readonly Row[]): Row[] => {

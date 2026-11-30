@@ -63,27 +63,16 @@ interface Pick {
   values: unknown[] | undefined
 }
 
-/**
- * The print of `rows`. A pick of `before` (an earlier print) at the same index whose row is the very object it was and prints as it
- * did is that pick, not a new one: the print is the same, read field by field as a new one is, and an array that grew by a few rows
- * (a stream's flush) allocates only the picks that moved.
- */
-function printOf(rows: readonly unknown[], before?: Print): Print {
+function printOf(rows: readonly unknown[]): Print {
   const n = rows.length
   const picks: Pick[] = []
   const count = Math.min(n, SAMPLE_ROWS)
-  const old = before?.picks
-  let j = 0
   let last = -1
   for (let k = 0; k < count; k++) {
     const at = count === 1 ? 0 : Math.round((k * (n - 1)) / (count - 1))
     if (at === last) continue
     last = at
-    const row = rows[at]
-    // (the picks of a print are in index order: the one at `at`, if any, is at or after the last one looked at)
-    if (old !== undefined) while (j < old.length && old[j]!.at < at) j++
-    const p = old !== undefined && j < old.length && old[j]!.at === at ? old[j]! : undefined
-    picks.push(p !== undefined && Object.is(row, p.row) && printsAsBefore(p, row) ? p : pickOf(at, row))
+    picks.push(pickOf(at, rows[at]))
   }
   return { rows, length: n, picks }
 }
@@ -233,7 +222,7 @@ export function checkChartRows(owner: object, spec: unknown, input: RowWatchInpu
     const prev = w.prints.get(name)
     // (the same array, printing as it did: nothing to keep, nothing to say)
     if (prev !== undefined && prev.rows === arr && unchangedSince(prev, arr)) return
-    const next = printOf(arr, prev)
+    const next = printOf(arr)
     w.prints.set(name, next)
     if (prev === undefined || hinted.has(name) || w.warned.has(name)) return
     if (prev.rows === arr ? samePrint(prev, next) : !rowsChangedInPlace(prev, arr)) return
