@@ -84,6 +84,18 @@ const cluster = (paintIndex: (i: number) => Record<string, unknown>) => {
 
 const shapes = ['circle', 'square', 'diamond', 'triangle-up', 'cross', 'triangle-down']
 
+// n symbols at seeded random positions in a w x h patch from the plot's top-left corner (not on a lattice: no two on one spot)
+const randomField = (n: number, w: number, h: number, seed: number, paintIndex: (i: number) => Record<string, unknown>) => {
+  let a = seed
+  const rnd = (): number => {
+    a = (a + 0x6d2b79f5) | 0
+    let t = Math.imul(a ^ (a >>> 15), 1 | a)
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+  return Array.from({ length: n }, (_, i) => ({ x: 5 + rnd() * w, y: 5 + rnd() * h, ...paintIndex(i) }))
+}
+
 function denseSpec(values: Array<Record<string, unknown>>, markExtra: Record<string, unknown> = {}, clip = false): Record<string, unknown> {
   return {
     $schema: 'https://vega.github.io/schema/vega/v6.json',
@@ -154,6 +166,22 @@ const entries0: Entry[] = [
   { name: 'batch-cluster-fill-stroke', batched: true, spec: denseSpec(cluster(() => ({ fill: '#e45756', stroke: 'white', sw: 2, size: 30, op: 0.5 }))) },
   // the benchmark's scatter: random positions, a stroked translucent symbol, 1000 of them
   { name: 'batch-scatter-1000', batched: true, spec: denseSpec(Array.from({ length: 1000 }, (_, i) => ({ x: ((i * 2654435761) >>> 0) % 4000 / 10, y: ((i * 40503 + 7) >>> 0) % 3000 / 10, fill: '#4682b4', stroke: 'white', sw: 1, size: 80, op: 0.7 }))) },
+  // layers (overlap-batch.ts): a symbol is painted in the layer above every earlier one it meets, so symbols that do not meet change
+  // order and symbols that do keep it. Opaque fills under white strokes show the order of every overlap (the later one's fill
+  // covers the earlier one's stroke); random fields so that chains of overlaps run deep. (Size 30 and under: at random positions a
+  // larger symbol antialiases differently in one path than as an element even opaque and filled only, which no order explains --
+  // measured: an opaque fill-only twin of a size-60 field differs at 8e-3 of its pixels, 14 in one square; at size 30 it is exact.)
+  { name: 'batch-layered-fill-stroke', batched: true, spec: denseSpec(randomField(4000, 400, 300, 7, () => ({ fill: '#4c78a8', stroke: 'white', sw: 1, size: 30 }))) },
+  { name: 'batch-layered-cluster', batched: true, spec: denseSpec(randomField(3000, 190, 140, 11, (i) => ({ fill: '#e45756', stroke: '#222', sw: 1, size: 40, shape: shapes[i % 3] }))) },
+  // a run spans only consecutive items it may carry: another paint, a described item, a rotated one end it where it stands
+  {
+    name: 'batch-layered-interrupted',
+    batched: true,
+    spec: denseSpec(randomField(3000, 400, 300, 13, (i) => ({
+      fill: i % 37 === 3 ? '#f58518' : '#4c78a8', stroke: 'white', sw: 1, size: 30, op: 0.8, shape: 'square',
+      desc: i % 41 === 5 ? `item ${i}` : undefined, ang: i % 53 === 7 ? 30 : 0,
+    })), { description: { field: 'desc' }, angle: { field: 'ang' } }),
+  },
   // symbols piled on each other: no two consecutive ones are apart, so nothing may be batched
   { name: 'batch-translucent-piled', batched: false, spec: denseSpec(Array.from({ length: 4000 }, (_, i) => ({ x: 100 + (i % 7), y: 100 + (i % 5), fill: '#4c78a8', size: 200, op: 0.5 }))) },
   // one translucent run among opaque ones: the opaque runs batch, and so does the translucent one where it is apart
