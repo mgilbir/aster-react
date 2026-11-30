@@ -27,7 +27,7 @@
  * the same description they would get from upstream Vega.
  */
 import { Bounds as Box, boundItemOfKind } from './bounds.js'
-import { Hash53Stream, hash53 } from './svg-defs.js'
+import { hash53 } from './svg-defs.js'
 import { withSceneOutput } from './scene-output.js'
 import type { SceneGroup, SceneItem, SceneNode, SceneRoot } from './types.js'
 import { axisLabel, guideTitleText, legendLabel, scalesFromSnapshots } from './guide-caption.js'
@@ -96,21 +96,20 @@ export interface A11yOptions {
 
 interface Bounds { x1: number; y1: number; x2: number; y2: number }
 
-/** The box an item is measured into (one per module: `itemBounds` reads its four numbers at once, and does not recurse). */
+/** The box an item is measured into (one per module: `itemBox` reads its four numbers at once, and does not recurse). */
 const SCRATCH = new Box()
 
-/** The marks whose items are the points of one path: an item's node is the point it stands for. */
-const PATH_MARKS = new Set(['line', 'area', 'trail'])
+
 
 /**
  * The box of an item at (tx, ty) (see the module comment): its bounds as the hit index measures an item of a mark of `kind`
  * (`leaf` for a guide's part), the point of a path mark's item, never smaller than 2 x 2 and always finite.
  */
-function itemBounds(it: SceneItem, tx: number, ty: number, kind: string): Bounds {
+function itemBox(it: SceneItem, tx: number, ty: number, kind: string): Bounds {
   const px = +(it.x as number) || 0
   const py = +(it.y as number) || 0
   let x1 = px, y1 = py, x2 = px, y2 = py
-  if (!PATH_MARKS.has(kind)) {
+  if (kind !== 'line' && kind !== 'area' && kind !== 'trail') {
     const b = SCRATCH.clear()
     // (a value the bounds reader refuses -- a pass vega stops at -- leaves the item at its position: the tree never throws)
     try { boundItemOfKind(b, it, kind) } catch { b.clear() }
@@ -124,13 +123,22 @@ function itemBounds(it: SceneItem, tx: number, ty: number, kind: string): Bounds
   return { x1: tx + x1, y1: ty + y1, x2: tx + x2, y2: ty + y2 }
 }
 
-function union(b: Bounds[]): Bounds | null {
-  if (!b.length) return null
-  return b.reduce((a, c) => ({
-    x1: Math.min(a.x1, c.x1), y1: Math.min(a.y1, c.y1),
-    x2: Math.max(a.x2, c.x2), y2: Math.max(a.y2, c.y2),
-  }))
+/** A node's position and size from its box (the keys in the order a node lists them). */
+function rectOf(b: Bounds): { x: number; y: number; width: number; height: number } {
+  return { x: b.x1, y: b.y1, width: b.x2 - b.x1, height: b.y2 - b.y1 }
 }
+
+/**
+ * The union of boxes made one at a time, without a box object per item: `grow` an empty box (`emptyBox`) by each, then `made` is
+ * the union, null for none. Every box is finite (`itemBox`), so meeting the first with the empty box's infinities gives its own
+ * numbers (-0 included), and the next ones are met with `Math.min` / `Math.max` in order: the numbers a reduce of the boxes gave.
+ */
+const emptyBox = (): Bounds => ({ x1: Infinity, y1: Infinity, x2: -Infinity, y2: -Infinity })
+function grow(u: Bounds, b: Bounds): void {
+  u.x1 = Math.min(u.x1, b.x1); u.y1 = Math.min(u.y1, b.y1)
+  u.x2 = Math.max(u.x2, b.x2); u.y2 = Math.max(u.y2, b.y2)
+}
+const made = (u: Bounds): Bounds | null => (u.x1 === Infinity ? null : u)
 
 /**
  * The box of a node at (tx, ty), kept with the node when it is a node of a scene the engine returned: such a node holds what it held
@@ -154,72 +162,111 @@ let reading: object = {}
 /** The box of a mark summarised as one node: the union of its items' boxes (kept with an engine node, see `kept`). */
 function summaryBox(group: SceneGroup, items: SceneItem[], gx: number, gy: number): Bounds {
   const kind = String(group.marktype)
-  return kept(SUMMARY_BOXES, group, gx, gy, () => union(items.map((it) => itemBounds(it, gx, gy, kind))) ?? { x1: gx, y1: gy, x2: gx + 2, y2: gy + 2 })
-}
-
-/**
- * The part of a mark item's id that is its datum's (see `markIds`): the datum's own primitive fields, hashed; nothing when it has
- * none (or cannot be read), in which case the item's position stands in.
- */
-function datumKey(datum: unknown): string | undefined {
-  if (datum == null || typeof datum !== 'object') return datum == null ? undefined : `v${hash53(typeof datum + ':' + String(datum))}`
-  // (the text `<k.length>:<k>=<typeof v>:<String(v)>;` of each primitive field, hashed as it is read: no text of the datum is made)
-  const h = new Hash53Stream()
-  let any = false
-  const rec = datum as Record<string, unknown>
-  for (const k of Object.keys(rec)) {
-    const v = rec[k]
-    if (v === null || (typeof v !== 'object' && typeof v !== 'function')) {
-      any = true
-      h.add(String(k.length)).add(':').add(k).add('=').add(typeof v).add(':').add(String(v)).add(';')
-    }
-  }
-  return any ? `d${h.digest()}` : undefined
-}
-
-/**
- * The ids of a mark's item nodes: `mark-<mark>-<datum key>`, a repeated key (two items of equal data) told apart by its
- * occurrence; an item with no datum key by its position (`mark-<mark>-i<index>`).
- */
-function markIds(markId: string, items: readonly SceneItem[]): string[] {
-  const seen = new Map<string, number>()
-  return items.map((it, i) => {
-    const key = datumKey(it.datum)
-    if (key === undefined) return `${markId}-i${i}`
-    const n = seen.get(key) ?? 0
-    seen.set(key, n + 1)
-    return n === 0 ? `${markId}-${key}` : `${markId}-${key}_${n}`
+  return kept(SUMMARY_BOXES, group, gx, gy, () => {
+    const u = emptyBox()
+    for (const it of items) grow(u, itemBox(it, gx, gy, kind))
+    return made(u) ?? { x1: gx, y1: gy, x2: gx + 2, y2: gy + 2 }
   })
 }
 
-function primitiveDatumLabel(datum: unknown): string | undefined {
-  if (datum == null || typeof datum !== 'object') return undefined
-  const rec = datum as Record<string, unknown>
-  let out: string | undefined
-  let n = 0
+/** The caption `readDatum` read last. */
+let READ_LABEL: string | undefined
+
+/**
+ * What a mark item's node reads of its datum (`rec`), in one pass over its own fields, each read once: its key, if it has one.
+ *  - The key: the hash of the text `<k.length>:<k>=<typeof v>:<String(v)>;` of every primitive (or null) field, in key order
+ *    (`hash53` of it, see svg-defs.ts), written `d<hash>` (returned). A datum with no such field has no key, and its item's position
+ *    stands in.
+ *  - The caption, when `label` asks (an item with a `description` does not): the first four fields that are not `__` ones, nor
+ *    null, undefined or objects, as `k: v` joined by `, `, in `READ_LABEL`; undefined when there are none.
+ * Nothing is kept from one tree to the next: a host may write into a row, and a later tree reads what it wrote.
+ */
+function readDatum(rec: Record<string, unknown>, label: boolean): string | undefined {
+  // (the two lanes of hash53, see svg-defs.ts)
+  let h1 = 0xdeadbeef
+  let h2 = 0x41c6ce57
+  let any = false
+  let n = label ? 0 : 4
+  const parts: string[] = []
   for (const k of Object.keys(rec)) {
     const v = rec[k]
-    if (k.startsWith('__') || v == null || typeof v === 'object') continue
-    out = out === undefined ? `${k}: ${String(v)}` : `${out}, ${k}: ${String(v)}`
-    if (++n >= 4) break
+    const type = typeof v
+    if (v !== null && type === 'object') continue
+    // (the text of the value, where the caption has made it: the hash reads the same characters)
+    let text: string | undefined
+    if (n < 4 && v != null && !k.startsWith('__')) {
+      text = String(v)
+      if (n++ > 0) parts.push(', ')
+      parts.push(k, ': ', text)
+    }
+    if (type === 'function') continue
+    any = true
+    // (`<k.length>:<k>=<typeof v>:<String(v)>;`, mixed as it is read: the field's text is never made)
+    const lt = String(k.length)
+    for (let i = 0; i < lt.length; i++) { const c = lt.charCodeAt(i); h1 = Math.imul(h1 ^ c, 2654435761); h2 = Math.imul(h2 ^ c, 1597334677) }
+    h1 = Math.imul(h1 ^ 58, 2654435761); h2 = Math.imul(h2 ^ 58, 1597334677)
+    for (let i = 0; i < k.length; i++) { const c = k.charCodeAt(i); h1 = Math.imul(h1 ^ c, 2654435761); h2 = Math.imul(h2 ^ c, 1597334677) }
+    h1 = Math.imul(h1 ^ 61, 2654435761); h2 = Math.imul(h2 ^ 61, 1597334677)
+    for (let i = 0; i < type.length; i++) { const c = type.charCodeAt(i); h1 = Math.imul(h1 ^ c, 2654435761); h2 = Math.imul(h2 ^ c, 1597334677) }
+    h1 = Math.imul(h1 ^ 58, 2654435761); h2 = Math.imul(h2 ^ 58, 1597334677)
+    const t = text ?? String(v)
+    for (let i = 0; i < t.length; i++) { const c = t.charCodeAt(i); h1 = Math.imul(h1 ^ c, 2654435761); h2 = Math.imul(h2 ^ c, 1597334677) }
+    h1 = Math.imul(h1 ^ 59, 2654435761); h2 = Math.imul(h2 ^ 59, 1597334677)
   }
-  return out
+  // (joined, not added up: one flat text kept with the node, where a sum is a tree of the pieces)
+  READ_LABEL = parts.length ? parts.join('') : undefined
+  // (hash53's final mix: the key is `d` and this number in base 36, see svg-defs.ts)
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909)
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909)
+  return any ? `d${base36(4294967296 * (2097151 & h2) + (h1 >>> 0))}` : undefined
 }
 
-function textOf(items: SceneItem[] | undefined): string | undefined {
-  if (!items?.length) return undefined
-  const texts: string[] = []
-  for (const it of items) {
-    if (it.text != null && String(it.text).length) texts.push(String(it.text))
+/**
+ * The item nodes of a mark, in item order. An item's id is `mark-<mark>-<datum key>` (a datum that is not an object is keyed `v`
+ * and the hash of `<typeof>:<value>`), a repeated key (two items of equal data) told apart by its occurrence, an item with no
+ * datum key by its position (`mark-<mark>-i<index>`). An item hidden from the tree (`aria: false`) is no node, and its key counts
+ * as an occurrence. Each datum is read once, for its key and its caption together (`readDatum`).
+ */
+function markItemNodes(markId: string, items: readonly SceneItem[], group: SceneGroup, tx: number, ty: number, opts: A11yOptions, nodes: A11yNode[]): number {
+  // (repeats counted by key)
+  const seen = new Map<string, number>()
+  let made = 0
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i]!
+    const datum = it.datum
+    let label: string | undefined
+    let key: string | undefined
+    if (datum != null && typeof datum !== 'object') key = `v${hash53(typeof datum + ':' + String(datum))}`
+    else if (datum != null) {
+      key = readDatum(datum as Record<string, unknown>, it.aria !== false && it.description == null)
+      label = READ_LABEL
+    }
+    let id: string
+    if (key === undefined) id = `${markId}-i${i}`
+    else {
+      const n = seen.get(key) ?? 0
+      seen.set(key, n + 1)
+      id = n === 0 ? `${markId}-${key}` : `${markId}-${key}_${n}`
+    }
+    const node = markNode(it, group, id, label, tx, ty, opts)
+    if (node) { nodes.push(node); made++ }
   }
+  return made
+}
+
+function textOf(items: SceneItem[]): string | undefined {
+  const texts = items.filter((it) => it.text != null && String(it.text).length).map((it) => String(it.text))
   return texts.length ? texts.join(' ') : undefined
 }
 
-function markNode(it: SceneItem, group: SceneGroup, id: string, tx: number, ty: number, opts: A11yOptions): A11yNode | null {
+/**
+ * The node of a mark item (`datumLabel`: the caption of its datum, see `readDatum`, when it has no `description`).
+ */
+function markNode(it: SceneItem, group: SceneGroup, id: string, datumLabel: string | undefined, tx: number, ty: number, opts: A11yOptions): A11yNode | null {
   if (it.aria === false) return null
   const marktype = group.marktype ?? 'mark'
-  const b = itemBounds(it, tx, ty, marktype)
-  const datumLabel = it.description ?? (it.datum != null ? primitiveDatumLabel(it.datum) : undefined)
+  const b = itemBox(it, tx, ty, marktype)
+  datumLabel = it.description ?? datumLabel
   const label = datumLabel ?? (it.text != null ? String(it.text) : `${marktype} mark`)
   const node: A11yNode = {
     id,
@@ -238,34 +285,40 @@ function markNode(it: SceneItem, group: SceneGroup, id: string, tx: number, ty: 
   return node
 }
 
+/** The leaves under `node` (itself, when it holds no items) with the offset each is drawn at: (ax, ay) and the groups' positions. */
+function collectLeaves(node: SceneNode, ax: number, ay: number, leaves: Array<{ it: SceneItem; x: number; y: number }>): void {
+  const g = node as SceneGroup
+  const kids = g.items
+  if (Array.isArray(kids)) {
+    const nx = ax + (g.x ?? 0)
+    const ny = ay + (g.y ?? 0)
+    for (const c of kids) collectLeaves(c, nx, ny, leaves)
+    return
+  }
+  leaves.push({ it: node as SceneItem, x: ax, y: ay })
+}
+
 function guideNode(group: SceneGroup, id: string, tx: number, ty: number, scales: Map<string, unknown>, locale: SceneRoot['__locale']): A11yNode | null {
   const role = group.role
   if ((group as unknown as { aria?: boolean }).aria === false) return null
   if (role !== 'axis' && role !== 'legend' && role !== 'title') return null
   const gx = tx + (group.x ?? 0)
   const gy = ty + (group.y ?? 0)
-  // Guides often nest a local group holding the visible items.
-  const absolute: Bounds[] = []
-  const collect = (node: SceneNode, ax: number, ay: number): void => {
-    const kids = (node as SceneGroup).items
-    if (Array.isArray(kids)) {
-      const n = node as SceneGroup
-      for (const c of kids) collect(c, ax + (n.x ?? 0), ay + (n.y ?? 0))
-      return
-    }
-    absolute.push(itemBounds(node as SceneItem, ax, ay, 'leaf'))
-  }
-  // (the box of a node of a scene the engine returned, at the same place, is the box it had: see `kept`)
+  // (the box of a node of a scene the engine returned, at the same place, is the box it had: see `kept`; guides often nest a local
+  // group holding the visible items)
   const b = kept(GUIDE_BOXES, group, tx, ty, () => {
-    collect(group, tx, ty)
-    return union(absolute) ?? { x1: gx, y1: gy, x2: gx + (group.width ?? 2), y2: gy + (group.height ?? 2) }
+    const leaves: Array<{ it: SceneItem; x: number; y: number }> = []
+    collectLeaves(group, tx, ty, leaves)
+    const absolute = emptyBox()
+    for (const l of leaves) grow(absolute, itemBox(l.it, l.x, l.y, 'leaf'))
+    return made(absolute) ?? { x1: gx, y1: gy, x2: gx + (group.width ?? 2), y2: gy + (group.height ?? 2) }
   })
   const allText = textOf((group.items ?? []).flatMap((x) => (Array.isArray((x as SceneGroup).items) ? (x as SceneGroup).items as SceneItem[] : [x as SceneItem])))
   if (role === 'title') {
     const label = group.description ? String(group.description) : allText ?? 'Title'
     return {
       id, kind: 'title', marktype: 'group', role: 'heading', roleDescription: 'title',
-      label, x: b.x1, y: b.y1, width: b.x2 - b.x1, height: b.y2 - b.y1,
+      label, ...rectOf(b),
     }
   }
   const datum = ((group.items?.[0] as SceneItem | undefined)?.datum ?? {}) as Record<string, unknown>
@@ -288,7 +341,7 @@ function guideNode(group: SceneGroup, id: string, tx: number, ty: number, scales
       role: numeric ? 'slider' : 'graphics-symbol',
       roleDescription: 'axis',
       label,
-      x: b.x1, y: b.y1, width: b.x2 - b.x1, height: b.y2 - b.y1,
+      ...rectOf(b),
       scale: numeric ? scaleName : undefined,
       orient,
       domain: numeric ? [dom[0] as number, dom[dom.length - 1] as number] : undefined,
@@ -298,7 +351,7 @@ function guideNode(group: SceneGroup, id: string, tx: number, ty: number, scales
   const label = group.description ? String(group.description) : legendLabel({ ...gm, title }, scales, typeof datum.type === 'string' ? datum.type : 'symbol', locale) ?? 'legend'
   return {
     id, kind: 'legend', marktype: 'group', role: 'graphics-symbol', roleDescription: 'legend',
-    label, x: b.x1, y: b.y1, width: b.x2 - b.x1, height: b.y2 - b.y1,
+    label, ...rectOf(b),
   }
 }
 
@@ -315,16 +368,27 @@ function legendEntryNodes(
   const filterable = (gm.legendChannels ?? []).some((c) => c === 'fill' || c === 'stroke' || c === 'shape')
   if (!filterable) return out
   let seq = 0
-  const collectLeaves = (node: SceneNode, ax: number, ay: number, leaves: Array<{ it: SceneItem; x: number; y: number }>): void => {
-    const g = node as SceneGroup
-    const kids = g.items
-    if (Array.isArray(kids)) {
-      const nx = ax + (g.x ?? 0)
-      const ny = ay + (g.y ?? 0)
-      for (const c of kids) collectLeaves(c, nx, ny, leaves)
-      return
-    }
-    leaves.push({ it: node as SceneItem, x: ax, y: ay })
+  // (an entry's node: its value, its box -- the union of `boxed` -- and the painted symbol it shows, when it has one)
+  const entry = (value: string, boxed: ReadonlyArray<{ it: SceneItem; x: number; y: number }>, symbol: SceneItem | undefined): void => {
+    const key = `${gm.legendScale ?? 'legend'}:${value}`
+    const b = emptyBox()
+    for (const l of boxed) grow(b, itemBox(l.it, l.x, l.y, 'leaf'))
+    const fill = typeof symbol?.fill === 'string' && symbol.fill !== 'transparent' ? symbol.fill : undefined
+    const stroke = typeof symbol?.stroke === 'string' ? symbol.stroke : undefined
+    out.push({
+      id: `${guideId}-entry-${seq++}`,
+      kind: 'legend-entry',
+      marktype: 'group',
+      role: 'button',
+      roleDescription: 'legend entry',
+      label: value,
+      ...rectOf(b),
+      legendKey: key,
+      legendValue: value,
+      ...(fill ? { legendColor: fill } : stroke ? { legendColor: stroke } : {}),
+      ...(typeof symbol?.shape === 'string' ? { legendShape: symbol.shape } : {}),
+      pressed: options.isLegendEntryHidden?.(key) ?? false,
+    })
   }
   const walkEntry = (node: SceneNode, ax: number, ay: number): void => {
     const g = node as SceneGroup
@@ -337,27 +401,7 @@ function legendEntryNodes(
       for (const c of kids) collectLeaves(c, nx, ny, leaves)
       const text = leaves.find((l) => l.it.text != null && String(l.it.text).length)
       const symbol = leaves.find((l) => l.it.shape != null || l.it.radius != null)
-      if (text && out.length < limit) {
-        const value = String(text.it.text)
-        const key = `${gm.legendScale ?? 'legend'}:${value}`
-        const b = union(leaves.map((l) => itemBounds(l.it, l.x, l.y, 'leaf'))) ?? { x1: nx, y1: ny, x2: nx + 2, y2: ny + 2 }
-        const fill = typeof symbol?.it.fill === 'string' && symbol.it.fill !== 'transparent' ? symbol.it.fill : undefined
-        const stroke = typeof symbol?.it.stroke === 'string' ? symbol.it.stroke : undefined
-        out.push({
-          id: `${guideId}-entry-${seq++}`,
-          kind: 'legend-entry',
-          marktype: 'group',
-          role: 'button',
-          roleDescription: 'legend entry',
-          label: value,
-          x: b.x1, y: b.y1, width: b.x2 - b.x1, height: b.y2 - b.y1,
-          legendKey: key,
-          legendValue: value,
-          ...(fill ? { legendColor: fill } : stroke ? { legendColor: stroke } : {}),
-          ...(typeof symbol?.it.shape === 'string' ? { legendShape: symbol.it.shape } : {}),
-          pressed: options.isLegendEntryHidden?.(key) ?? false,
-        })
-      }
+      if (text && out.length < limit) entry(String(text.it.text), leaves, symbol?.it)
       return
     }
     for (const c of kids) walkEntry(c, nx, ny)
@@ -374,22 +418,7 @@ function legendEntryNodes(
       const it = leaf.it
       if (it.text != null && String(it.text).length) {
         const isTitle = it.fontWeight === 'bold' || (leaf.x === tx && leaf.y === ty)
-        if (!isTitle && symbol && out.length < limit) {
-          const value = String(it.text)
-          const key = `${gm.legendScale ?? 'legend'}:${value}`
-          const fill = typeof symbol.it.fill === 'string' && symbol.it.fill !== 'transparent' ? symbol.it.fill : undefined
-          const stroke = typeof symbol.it.stroke === 'string' ? symbol.it.stroke : undefined
-          const b = union([itemBounds(symbol.it, symbol.x, symbol.y, 'leaf'), itemBounds(it, leaf.x, leaf.y, 'leaf')]) ?? { x1: leaf.x, y1: leaf.y, x2: leaf.x + 2, y2: leaf.y + 2 }
-          out.push({
-            id: `${guideId}-entry-${seq++}`, kind: 'legend-entry', marktype: 'group', role: 'button',
-            roleDescription: 'legend entry', label: value,
-            x: b.x1, y: b.y1, width: b.x2 - b.x1, height: b.y2 - b.y1,
-            legendKey: key, legendValue: value,
-            ...(fill ? { legendColor: fill } : stroke ? { legendColor: stroke } : {}),
-            ...(typeof symbol.it.shape === 'string' ? { legendShape: symbol.it.shape } : {}),
-            pressed: options.isLegendEntryHidden?.(key) ?? false,
-          })
-        }
+        if (!isTitle && symbol && out.length < limit) entry(String(it.text), [symbol, leaf], symbol.it)
         symbol = null
       } else if (it.fill != null || it.stroke != null) {
         symbol = leaf
@@ -432,7 +461,17 @@ function treeOf(scene: SceneRoot, scales: Map<string, unknown>, options: A11yOpt
   // marks past them folded into one last summary
   const summarise = total > threshold
   let markNodes = 0
-  const rest: { count: number; marks: number; box: Bounds | null } = { count: 0, marks: 0, box: null }
+  const rest = { count: 0, marks: 0, box: emptyBox() }
+  // (a described group item's node: the root's, or a group's, at (x, y), never smaller than 2 x 2)
+  const groupNode = (aria: NonNullable<SceneGroup['itemAria']>, x: number, y: number, w: number, h: number): void => {
+    nodes.push({
+      id: `group-${seq++}`, kind: 'group', marktype: 'group',
+      role: aria.ariaRole || 'graphics-object',
+      roleDescription: String(aria.ariaRoleDescription || 'group mark'),
+      label: String(aria.description),
+      x, y, width: Math.max(2, w), height: Math.max(2, h),
+    })
+  }
   const walk = (node: SceneNode, tx: number, ty: number, scopeScales: Map<string, unknown>): void => {
     const group = node as SceneGroup
     // (where the renderers draw the group's content: a group item's position is the value its encode wrote, see `drawnOffset`)
@@ -457,15 +496,7 @@ function treeOf(scene: SceneRoot, scales: Map<string, unknown>, options: A11yOpt
     // (a described group item is a node like a mark's, under the same bound: facet cells are as many as the data makes)
     if (own && own.description != null && markNodes < threshold) {
       markNodes++
-      const w = Math.max(2, group.width ?? 0)
-      const h = Math.max(2, group.height ?? 0)
-      nodes.push({
-        id: `group-${seq++}`, kind: 'group', marktype: 'group',
-        role: own.ariaRole || 'graphics-object',
-        roleDescription: String(own.ariaRoleDescription || 'group mark'),
-        label: String(own.description),
-        x: gx, y: gy, width: w, height: h,
-      })
+      groupNode(own, gx, gy, group.width ?? 0, group.height ?? 0)
     }
     if (role === 'mark' && marktype && marktype !== 'group') {
       // (the items a pass stopped at were never measured, nor drawn: none takes the pointer, none is a node -- as the hit index)
@@ -478,7 +509,7 @@ function treeOf(scene: SceneRoot, scales: Map<string, unknown>, options: A11yOpt
           // (past the bound: folded into the one last summary)
           rest.count += items.length
           rest.marks++
-          rest.box = rest.box === null ? b : union([rest.box, b])
+          grow(rest.box, b)
           return
         }
         markNodes++
@@ -486,14 +517,10 @@ function treeOf(scene: SceneRoot, scales: Map<string, unknown>, options: A11yOpt
           id: markId, kind: 'mark', marktype, role: 'graphics-symbol',
           roleDescription: `${marktype} mark container`,
           label: group.description ?? `${marktype} mark with ${items.length} items`,
-          x: b.x1, y: b.y1, width: b.x2 - b.x1, height: b.y2 - b.y1, count: items.length,
+          ...rectOf(b), count: items.length,
         })
       } else {
-        const ids = markIds(markId, items)
-        for (let i = 0; i < items.length; i++) {
-          const n = markNode(items[i]!, group, ids[i]!, gx, gy, options)
-          if (n) { nodes.push(n); markNodes++ }
-        }
+        markNodes += markItemNodes(markId, items, group, gx, gy, options, nodes)
       }
       return
     }
@@ -513,22 +540,16 @@ function treeOf(scene: SceneRoot, scales: Map<string, unknown>, options: A11yOpt
   const frame = scene.frameAria
   if (frame?.aria !== false) {
     if (frame && frame.description != null) {
-      nodes.push({
-        id: `group-${seq++}`, kind: 'group', marktype: 'group',
-        role: frame.ariaRole || 'graphics-object',
-        roleDescription: String(frame.ariaRoleDescription || 'group mark'),
-        label: String(frame.description),
-        x: originX, y: originY, width: Math.max(2, scene.plotWidth ?? scene.width), height: Math.max(2, scene.plotHeight ?? scene.height),
-      })
+      groupNode(frame, originX, originY, scene.plotWidth ?? scene.width, scene.plotHeight ?? scene.height)
     }
     for (const n of scene.items) walk(n, originX, originY, rootScales)
   }
   if (rest.marks > 0) {
-    const b = rest.box ?? { x1: originX, y1: originY, x2: originX + 2, y2: originY + 2 }
+    const b = made(rest.box) ?? { x1: originX, y1: originY, x2: originX + 2, y2: originY + 2 }
     nodes.push({
       id: 'mark-rest', kind: 'mark', marktype: 'group', role: 'graphics-symbol', roleDescription: 'mark containers',
       label: `${rest.marks} more marks with ${rest.count} items`,
-      x: b.x1, y: b.y1, width: b.x2 - b.x1, height: b.y2 - b.y1, count: rest.count,
+      ...rectOf(b), count: rest.count,
     })
   }
 
@@ -541,4 +562,15 @@ function treeOf(scene: SceneRoot, scales: Map<string, unknown>, options: A11yOpt
     summary,
     totalItems: total,
   }
+}
+
+
+/**
+ * `v.toString(36)` for a whole number `v` from 0 to 2^53 - 1, written as two parts below 36^5 (the quotient by 36^5 is exact): small
+ * whole numbers the engine converts a few times faster than one of 53 bits.
+ */
+export function base36(v: number): string {
+  const high = Math.floor(v / 60466176)
+  const low = (v - high * 60466176).toString(36)
+  return high ? high.toString(36) + low.padStart(5, '0') : low
 }
