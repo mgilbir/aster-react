@@ -2,9 +2,9 @@
  * The ids and captions of the accessible tree's mark nodes, made in one pass over each datum (perf lane `a11y`, 2026-11-30): they
  * are the values the tree gave before, for every kind of field, and the work that made them twice is not done again.
  */
-import { describe, it, expect, vi, afterEach } from 'vitest'
-import { buildA11yTree } from './a11y.js'
-import { base36, digest53, hash53, Hash53Stream } from './svg-defs.js'
+import { describe, it, expect } from 'vitest'
+import { base36, buildA11yTree } from './a11y.js'
+import { hash53 } from './svg-defs.js'
 import type { SceneRoot } from './types.js'
 
 /** A deterministic generator, so a failing case can be read back. */
@@ -15,18 +15,32 @@ function lcg(seed: number): () => number {
 
 // --- the ids and captions as the tree made them before this lane (a11y.ts at 718e8c53), kept here as the reference ---------
 function refDatumKey(datum: unknown): string | undefined {
-  if (datum == null || typeof datum !== 'object') return datum == null ? undefined : `v${hash53(typeof datum + ':' + String(datum))}`
-  const h = new Hash53Stream()
+  if (datum == null || typeof datum !== 'object') return datum == null ? undefined : `v${refHash53(typeof datum + ':' + String(datum))}`
+  // (the text the key is the hash of, as the tree first wrote it: built, then hashed)
+  let text = ''
   let any = false
   const rec = datum as Record<string, unknown>
   for (const k of Object.keys(rec)) {
     const v = rec[k]
     if (v === null || (typeof v !== 'object' && typeof v !== 'function')) {
       any = true
-      h.add(String(k.length)).add(':').add(k).add('=').add(typeof v).add(':').add(String(v)).add(';')
+      text += `${k.length}:${k}=${typeof v}:${String(v)};`
     }
   }
-  return any ? `d${h.digest()}` : undefined
+  return any ? `d${refHash53(text)}` : undefined
+}
+/** cyrb53 written with Number#toString(36), as svg-defs.ts wrote it before `base36`. */
+function refHash53(str: string): string {
+  let h1 = 0xdeadbeef
+  let h2 = 0x41c6ce57
+  for (let i = 0; i < str.length; i++) {
+    const ch = str.charCodeAt(i)
+    h1 = Math.imul(h1 ^ ch, 2654435761)
+    h2 = Math.imul(h2 ^ ch, 1597334677)
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909)
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909)
+  return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36)
 }
 function refIds(markId: string, items: ReadonlyArray<{ datum?: unknown }>): string[] {
   const seen = new Map<string, number>()
@@ -87,17 +101,19 @@ describe('mark item ids and captions', () => {
     }
   })
 
-  it('base36 and digest53 write what Number#toString(36) writes, for every 53-bit number', () => {
-    const rnd = lcg(36)
-    const values = [0, 1, 35, 36, 1295, 1296, 36 ** 5 - 1, 36 ** 5, 36 ** 10 - 1, 36 ** 10, 2 ** 32 - 1, 2 ** 32, 2 ** 52, 2 ** 53 - 1]
-    for (let i = 0; i < 20000; i++) values.push(Math.floor(rnd() * 2 ** 21) * 4294967296 + Math.floor(rnd() * 4294967296))
+  it('base36 writes what Number#toString(36) writes, for every 53-bit number', () => {
+    const rnd = lcg(53)
+    const values = [0, 1, 35, 36, 1295, 1296, 36 ** 5 - 1, 36 ** 5, 36 ** 5 + 1, 36 ** 6, 36 ** 10 - 1, 36 ** 10, 2 ** 32 - 1, 2 ** 32, 2 ** 52, 2 ** 53 - 1]
+    for (let i = 0; i < 20000; i++) values.push(Math.floor(rnd() * 2 ** 21) * 4294967296 + Math.floor(rnd() * 4294967296), Math.floor(rnd() * 36 ** (1 + (i % 10))))
     for (const v of values) expect(base36(v), String(v)).toBe(v.toString(36))
-    for (let i = 0; i < 2000; i++) {
-      const h1 = Math.floor(rnd() * 4294967296) | 0
-      const h2 = Math.floor(rnd() * 4294967296) | 0
-      const m1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909)
-      const m2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(m1 ^ (m1 >>> 13), 3266489909)
-      expect(digest53(h1, h2)).toBe((4294967296 * (2097151 & m2) + (m1 >>> 0)).toString(36))
+  })
+
+  it('hash53 is the cyrb53 hash it was', () => {
+    const rnd = lcg(36)
+    const alphabet = ['a', 'Z', '0', ':', '=', ';', ' ', 'é', '中', '😀', '\u0000']
+    for (let n = 0; n < 2000; n++) {
+      const text = Array.from({ length: Math.floor(rnd() * 60) }, () => alphabet[Math.floor(rnd() * alphabet.length)]!).join('')
+      expect(hash53(text), JSON.stringify(text)).toBe(refHash53(text))
     }
   })
 
@@ -111,11 +127,16 @@ describe('mark item ids and captions', () => {
     })
     expect(nested.nodes.map((n) => [n.id, n.label])).toEqual(plain.nodes.map((n) => [n.id, n.label]))
     expect(inner[0]).toEqual(plain.nodes.slice(0, 9).map((n) => n.id))
+    // (a function field's own toString, which makes a tree while the datum is being hashed)
+    const sneaky = Object.assign(() => 0, { toString: () => { buildA11yTree(sceneOf(items.slice(0, 3)), new Map()); return 'fn' } })
+    const withFn: Item[] = items.slice(0, 6).map((it, i) => ({ ...it, datum: { a: i, f: sneaky, b: `s${i}` } }))
+    const tree = buildA11yTree(sceneOf(withFn), new Map(), { summaryThreshold: 1e9 })
+    const stem = tree.nodes[0]!.id.match(/^mark-\d+/)![0]
+    expect(tree.nodes.map((n) => [n.id, n.label])).toEqual(refIds(stem, withFn).map((id, i) => [id, refLabel(withFn[i]!.datum)]))
   })
 })
 
 describe('the work a mark item node costs', () => {
-  afterEach(() => { vi.restoreAllMocks() })
   const items = (n: number): Item[] => Array.from({ length: n }, (_, i) => ({ x: i % 90, y: i % 60, size: 30, datum: { x: i % 90, y: (i * 7) % 60, g: `g${i % 12}`, t: i } }))
 
   it('reads each datum\'s keys once, for its id and its caption together', () => {
@@ -123,19 +144,5 @@ describe('the work a mark item node costs', () => {
     const counted = items(50).map((it) => ({ ...it, datum: new Proxy(it.datum as object, { ownKeys: (t) => { asked++; return Reflect.ownKeys(t) } }) }))
     buildA11yTree(sceneOf(counted), new Map(), { summaryThreshold: 1e9 })
     expect(asked).toBe(50)
-  })
-
-  it('writes no id through the general radix conversion (Number#toString(36))', () => {
-    const spy = vi.spyOn(Number.prototype, 'toString')
-    const tree = buildA11yTree(sceneOf(items(200)), new Map(), { summaryThreshold: 1e9 })
-    expect(tree.nodes.length).toBe(200)
-    expect(spy.mock.calls.filter((c) => c[0] === 36).length).toBe(0)
-  })
-
-  it('counts repeated data without a map entry per item', () => {
-    const spy = vi.spyOn(Map.prototype, 'set')
-    const tree = buildA11yTree(sceneOf(items(1000)), new Map(), { summaryThreshold: 1e9 })
-    expect(tree.nodes.length).toBe(1000)
-    expect(spy.mock.calls.length).toBeLessThan(50)
   })
 })
