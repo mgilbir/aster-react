@@ -16,7 +16,7 @@ import { validateGeoUnit, validateSpec } from './validate.js'
 import { isLiteralValue } from './schema.js'
 import { cloneSpecStructure, detachRows, isRows, jsonWithRows, sameJson, stringifyWithoutRows, withRows, type RowPayloads } from './rows.js'
 import { forwardedMarkProps, ignoredMarkProps } from './mark-props.js'
-import { ARMING, consumeAll, consuming, derive, deriveDeep, deriveWithout, ignore, ignoreUnread, peek, pick, refuseUnconsumed, transfer, withConsumption } from './consume.js'
+import { ARMING, consumeAll, consuming, derive, deriveDeep, deriveWithout, ignore, ignoreUnread, peek, peekKey, pick, refuseUnconsumed, transfer, withConsumption } from './consume.js'
 import { markChannelCompatible } from './channels.js'
 import { predicateExpr, domainValueExpr, dateTimeToExpr, valueArray, isDateTime as isDateTimeValue } from './predicate.js'
 import {
@@ -225,7 +225,7 @@ function compileValidated(spec: VLSpec, forward?: ReadonlyMap<string, Selection>
   if (selParts) compiled.data = [...selParts.data, ...((compiled.data as Record<string, unknown>[] | undefined) ?? [])]
   const out = finalizeData(compiled, ctx)
   dropSelfSizeSignals(out)
-  narrowFitToSteps(out, peek(() => normalized.autosize) === undefined)
+  narrowFitToSteps(out, peekKey(normalized, 'autosize') === undefined)
   optimizeData(out, (name) => name.startsWith(ctx.dn(0).slice(0, -1)), (name) => ctx.userDataNames.has(name))
   // a named view names its marks after itself (vega-lite `model.getName`): `chart_marks` (the views of a repeat name themselves)
   if (typeof normalized.name === 'string' && normalized.name !== '' && normalized.repeat === undefined && Array.isArray(out.marks)) {
@@ -246,7 +246,7 @@ function compileValidated(spec: VLSpec, forward?: ReadonlyMap<string, Selection>
   // (vega-lite passes the spec's metadata through as it is: TopLevel.usermeta)
   if (normalized.usermeta !== undefined) out.usermeta = normalized.usermeta
   // (a dataset no view names: vega-lite emits nothing for it)
-  const datasets = peek(() => normalized.datasets)
+  const datasets = peekKey(normalized, 'datasets')
   if (isObject(datasets)) for (const k of Object.keys(datasets)) if (!ctx.userDataNames.has(k) || !referencedDataset(normalized, k)) ignore(datasets, k, 'no view reads it')
   return { out: exprRefsToSignals(out) as VLSpec, misses: ctx.selectionMisses, selections: ctx.selections, lookups: ctx.selectionLookups }
 }
@@ -688,19 +688,19 @@ function collectLeaves(root: VLSpec): VLSpec[] {
       // vega-lite drops them, and so are they here)
       const below = leaves.slice(before)
       // (a channel of the layer's encoding that every layer below replaces - by a value, by null - is one vega-lite drops)
-      const shared = peek(() => node.encoding)
+      const shared = peekKey(node, 'encoding')
       if (isObject(shared)) {
         for (const ch of Object.keys(shared)) {
-          const def = peek(() => shared[ch])
+          const def = peekKey(shared, ch)
           if (isObject(def) && !below.some((l) => isObject(l.encoding) && derivesFrom(peek(() => (l.encoding as Record<string, unknown>)[ch]), def))) {
             ignore(shared, ch, 'every layer below replaces it')
           }
         }
       }
       // (a projection every layer below replaces with its own: normalize mergeProjection, the child's own wins)
-      const ownProjection = peek(() => node.projection)
-      if (ownProjection !== undefined && !below.some((l) => peek(() => l.projection) === ownProjection)) ignore(node, 'projection', 'every layer below gives its own projection')
-      if (peek(() => node.data) !== undefined && !below.some((l) => peek(() => l.data) === node.data)) {
+      const ownProjection = peekKey(node, 'projection')
+      if (ownProjection !== undefined && !below.some((l) => peekKey(l, 'projection') === ownProjection)) ignore(node, 'projection', 'every layer below gives its own projection')
+      if (peekKey(node, 'data') !== undefined && !below.some((l) => peekKey(l, 'data') === node.data)) {
         ignore(node, 'data', 'every layer below gives its own data')
         ignore(node, 'transform', 'every layer below gives its own data')
       }
@@ -711,7 +711,7 @@ function collectLeaves(root: VLSpec): VLSpec[] {
     // (a channel only the layer gave, and only partially - a type, a scale, an axis, no field - encodes nothing in the unit)
     const unitEncoding: Record<string, unknown> = {}
     for (const ch of Object.keys(encoding)) {
-      const def = peek(() => encoding[ch])
+      const def = peekKey(encoding, ch)
       const partial = peek(() => isObject(def) && def.field === undefined && def.datum === undefined && def.value === undefined && def.condition === undefined && def.aggregate !== 'count' && def.expr === undefined)
       if (!partial) transfer(encoding, ch, unitEncoding)
       else ignore(encoding, ch, 'a partial definition encodes nothing in the unit')
@@ -929,7 +929,7 @@ function layerTreeOf(root: VLSpec, leaves: readonly VLSpec[]): LayerTree {
   const build = (node: VLSpec, path: number[]): LayerTreeNode => {
     const prefix = path.map((n) => `layer_${n}_`).join('')
     prefixes.push(prefix)
-    const kids = peek(() => node.layer)
+    const kids = peekKey(node, 'layer')
     if (!Array.isArray(kids)) return { spec: node, prefix, path, children: [], leaf: byPath.get(path.join('.')) }
     return { spec: node, prefix, path, children: (kids as VLSpec[]).map((c, i) => build(c, [...path, i])), leaf: undefined }
   }
@@ -1569,7 +1569,7 @@ function compileLayered(spec: VLSpec, ctx: CompileCtx): VLSpec {
   // (a resolution of a channel none of the layers below draws resolves nothing: vega-lite reads it nowhere)
   const visitResolves = (n: LayerTreeNode): void => {
     const resolve = peek(() => n.spec.resolve)
-    if (isObject(resolve)) for (const what of ['scale', 'axis', 'legend']) { const m = peek(() => resolve[what]); if (isObject(m)) ignoreUnread(m, 'no layer below draws the channel') }
+    if (isObject(resolve)) for (const what of ['scale', 'axis', 'legend']) { const m = peekKey(resolve, what); if (isObject(m)) ignoreUnread(m, 'no layer below draws the channel') }
     n.children.forEach(visitResolves)
   }
   visitResolves(tree)
@@ -3658,7 +3658,7 @@ function ignoreOperatorSize(spec: VLSpec): void {
 
 /** A concat's or a repeat's views keep their own axes: vega-lite reads no `resolve.axis` there. */
 function ignoreConcatAxisResolve(spec: VLSpec): void {
-  const resolve = peek(() => spec.resolve)
+  const resolve = peekKey(spec, 'resolve')
   if (isObject(resolve)) ignore(resolve, 'axis', 'a concat\'s views keep their own axes')
 }
 
@@ -4892,7 +4892,7 @@ function buildData(spec: VLSpec, allFields: FieldDef[], mark: string, orient: st
   // (data/parse.ts: the implicit parse of the encoding comes after the unit's transforms; a pivot makes columns of the values it reads
   // (pivot.ts producedFields is unknown, so none of them counts as derived), and a field of the encoding is one of them or passes
   // through it: with a pivot the parses follow the transforms, where vega-lite puts them, rather than the source)
-  const pivots = userTransforms.some((t) => isObject(t) && peek(() => t.pivot) !== undefined)
+  const pivots = userTransforms.some((t) => isObject(t) && peekKey(t, 'pivot') !== undefined)
   const parsesAfter: Record<string, unknown>[] = []
   const parses = pivots ? parsesAfter : casts
   // (each unit after its own pivot: what a layer beside it parsed at the shared source is not parsed here)
@@ -7519,7 +7519,7 @@ function buildMarks(spec: VLSpec, fields: FieldDef[], mark: string, orient: stri
     // (what is left of a bar's `width` / `height` vega-lite does not read: the size of a range that is stacked or has its second
     // position, a relative band size on a continuous scale is read by positionAndSizeRefs below)
     if (mark === 'bar' && markDef !== undefined) {
-      for (const vg of ['width', 'height'] as const) if (!isObject(peek(() => markDef[vg]))) ignore(markDef, vg, 'vega-lite reads no size of a bar\'s range that is stacked or has its second position')
+      for (const vg of ['width', 'height'] as const) if (!isObject(peekKey(markDef, vg))) ignore(markDef, vg, 'vega-lite reads no size of a bar\'s range that is stacked or has its second position')
       for (const k of ['align', 'baseline']) ignore(markDef, k, 'vega-lite places by `align` / `baseline` only a bar\'s sized position')
     }
     // (position-range.ts position2orSize: a relative size is not read where a range ends - vega-lite warns and keeps the default)
@@ -8265,7 +8265,7 @@ function buildMarks(spec: VLSpec, fields: FieldDef[], mark: string, orient: stri
     // (the role description of the mark it draws not: vega-lite writes it on the mark it makes of the encoding, and there is none)
     if (isObject(spec.mark)) {
       const md = spec.mark as Record<string, unknown>
-      const v = peek(() => md.ariaRoleDescription)
+      const v = peekKey(md, 'ariaRoleDescription')
       if (isObject(v)) consumeAll(v)
     }
   }
@@ -8275,14 +8275,14 @@ function buildMarks(spec: VLSpec, fields: FieldDef[], mark: string, orient: stri
     const md = spec.mark as Record<string, unknown>
     ignoreUnread(md, 'vega-lite reads it only where the chart bins or sizes a band (ignored-probe.mjs contexts)', ['binSpacing', 'align', 'baseline'])
     // (an expression there is not read at all)
-    for (const k of ['binSpacing', 'align', 'baseline']) { const v = peek(() => md[k]); if (isObject(v)) consumeAll(v) }
+    for (const k of ['binSpacing', 'align', 'baseline']) { const v = peekKey(md, k); if (isObject(v)) consumeAll(v) }
   }
   // (position-range.ts position2orSize: the size of a rect or a rule is read as the extent of a range that has no second position of its
   // own; where the chart gives both ends, or none, vega-lite reads no size)
   if ((mark === 'rect' || mark === 'rule') && isObject(spec.mark)) {
     const md = spec.mark as Record<string, unknown>
     ignoreUnread(md, 'vega-lite reads the size of a range only where the range has no second position (ignored-probe.mjs contexts)', ['width', 'height'])
-    for (const k of ['width', 'height']) { const v = peek(() => md[k]); if (isObject(v)) consumeAll(v) }
+    for (const k of ['width', 'height']) { const v = peekKey(md, k); if (isObject(v)) consumeAll(v) }
   }
   const markSpec: Record<string, unknown> = {
     name: 'marks',
@@ -8585,7 +8585,7 @@ function valueRefOf(v: unknown): Record<string, unknown> {
 
 /** The mark type the config is read under: an image is compiled as a rect, and keeps its own config (`config.image`, the `image` style). */
 function configMarkOf(spec: VLSpec, mark: string): string {
-  return isObject(spec.mark) && peek(() => (spec.mark as Record<string, unknown>).$image) === true ? 'image' : mark
+  return isObject(spec.mark) && peekKey(spec.mark as Record<string, unknown>, '$image') === true ? 'image' : mark
 }
 
 /** The mark type's config block with the mark's styles laid over it (a style wins over the type's config, a later style over an earlier one). */
@@ -8616,7 +8616,7 @@ function getMarkConfig(spec: VLSpec, markType: string, prop: string, vgChannel?:
   const cfg = isObject(spec.config) ? (spec.config as Record<string, unknown>) : {}
   const ofType = isObject(cfg[mark]) ? (cfg[mark] as Record<string, unknown>) : undefined
   const ofMark = isObject(cfg.mark) ? (cfg.mark as Record<string, unknown>) : undefined
-  return styleConfigProp(spec, mark, prop)
+  return (isObject(cfg.style) ? styleValue(spec, cfg.style as Record<string, unknown>, mark, prop) : undefined)
     ?? (vgChannel !== undefined ? ofType?.[vgChannel] : undefined)
     ?? ofType?.[prop]
     ?? (vgChannel !== undefined ? ofMark?.[vgChannel] : ofMark?.[prop])
@@ -8639,13 +8639,22 @@ function getMarkPropOrConfig(spec: VLSpec, mark: string, prop: string, vgChannel
 function styleConfigProp(spec: VLSpec, markType: string, prop: string): unknown {
   const mark = configMarkOf(spec, markType)
   const cfg = isObject(spec.config) ? (spec.config as Record<string, unknown>) : {}
-  const styles = isObject(cfg.style) ? (cfg.style as Record<string, unknown>) : undefined
-  if (!styles) return undefined
-  const names = [mark, ...(isObject(spec.mark) ? ([] as unknown[]).concat(spec.mark.style ?? []) : [])]
-  let value: unknown
-  for (const n of names) {
+  return isObject(cfg.style) ? styleValue(spec, cfg.style as Record<string, unknown>, mark, prop) : undefined
+}
+
+/** What the `styles` of the mark (config type `mark`, then the mark def's `style` names) give `prop`: the last that gives it wins. */
+function styleValue(spec: VLSpec, styles: Record<string, unknown>, mark: string, prop: string): unknown {
+  const at = (n: unknown): unknown => {
     const st = typeof n === 'string' ? styles[n] : undefined
-    if (isObject(st) && st[prop] !== undefined) value = st[prop]
+    return isObject(st) ? st[prop] : undefined
+  }
+  let value = at(mark)
+  if (isObject(spec.mark)) {
+    const names = spec.mark.style ?? []
+    for (const n of Array.isArray(names) ? names : [names]) {
+      const v = at(n)
+      if (v !== undefined) value = v
+    }
   }
   return value
 }
@@ -9528,7 +9537,7 @@ function ignoreMarkPropsVegaLiteIgnores(markDef: Record<string, unknown>, mark: 
 const GEO_DEF_KEYS_IGNORED = ['scale', 'axis', 'legend', 'stack', 'impute', 'band', 'condition', 'bandPosition'] as const
 function ignoreUnreadGeoParts(enc: Record<string, unknown>): void {
   for (const ch of GEO_POSITION_CHANNELS) {
-    const def = peek(() => enc[ch])
+    const def = peekKey(enc, ch)
     if (!isObject(def)) continue
     const placed = peek(() => def.field !== undefined || def.datum !== undefined || def.aggregate === 'count')
     if (!placed) {
@@ -9537,9 +9546,9 @@ function ignoreUnreadGeoParts(enc: Record<string, unknown>): void {
     }
     for (const k of GEO_DEF_KEYS_IGNORED) ignore(def, k, 'a longitude / latitude is projected raw')
     // (a sort array makes the field ordinal, read as on any channel; any other sort orders nothing that is projected)
-    if (!Array.isArray(peek(() => def.sort))) ignore(def, 'sort', 'a longitude / latitude is projected raw')
-    const bin = peek(() => def.bin)
-    if (bin === 'binned' || (isObject(bin) && peek(() => bin.binned) === true)) ignore(def, 'bin', 'pre-binned data changes nothing on a longitude / latitude')
+    if (!Array.isArray(peekKey(def, 'sort'))) ignore(def, 'sort', 'a longitude / latitude is projected raw')
+    const bin = peekKey(def, 'bin')
+    if (bin === 'binned' || (isObject(bin) && peekKey(bin, 'binned') === true)) ignore(def, 'bin', 'pre-binned data changes nothing on a longitude / latitude')
   }
 }
 
@@ -9562,19 +9571,19 @@ export const HEADER_IGNORED_ON: ReadonlySet<string> = new Set([
 function ignoreUnreadChannelParts(enc: Record<string, unknown>): void {
   for (const ch of Object.keys(enc)) {
     if (!HEADER_IGNORED_ON.has(ch)) continue
-    const def = peek(() => enc[ch])
+    const def = peekKey(enc, ch)
     for (const d of Array.isArray(def) ? def : [def]) if (isObject(d)) ignore(d, 'header', 'a header belongs to a facet channel')
   }
   for (const ch of PLACING_CHANNELS) {
-    const def = peek(() => enc[ch])
+    const def = peekKey(enc, ch)
     if (!isObject(def)) continue
     const placed = peek(() => def.field !== undefined || def.datum !== undefined || def.value !== undefined || def.aggregate === 'count')
     if (placed) ignore(def, 'condition', 'a position takes no condition')
   }
-  const key = peek(() => enc.key)
+  const key = peekKey(enc, 'key')
   if (isObject(key)) for (const k of ['value', 'condition']) ignore(key, k, 'a key is a field')
   // (mark.ts getSort: an order is a field, a list of fields, or a null / false value; a condition orders nothing)
-  const order = peek(() => enc.order)
+  const order = peekKey(enc, 'order')
   if (isObject(order)) ignore(order, 'condition', 'an order takes no condition')
 }
 
