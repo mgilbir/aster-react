@@ -30,7 +30,7 @@ import { refId, valueKey } from './fingerprint.js'
 import { formatEnvironmentKey } from './locale.js'
 import { getTextMetricsProvider } from './text-metrics.js'
 import { expressionRegistryEpoch } from './expression.js'
-import { assertSpecDepth, checkSpecLimits, checkSceneLimits, createLimitClock, withLimits, activeMeter } from './limits.js'
+import { assertSpecDepthIsPlain, checkSpecLimits, checkSceneLimits, createLimitClock, withLimits, activeMeter } from './limits.js'
 import { diffRows, type DataPulse } from './pulse.js'
 import { checkChartRows } from './row-watch.js'
 import type { CompiledChart, RuntimeInput, SceneRoot, VgSpec } from './types.js'
@@ -61,6 +61,8 @@ function dataRefKey(v: unknown): string {
 
 /** What a top-level dataset's inline rows are reduced to in a skeleton. */
 const ROWS_MARKER = '\u0000rows'
+/** The rows marker as `keepDistinct` writes it (a string that starts with a NUL gets a second tag): what a plain skeleton holds. */
+const WRITTEN_ROWS_MARKER = `\u0000s${ROWS_MARKER}`
 /** What a skeleton starts with when the spec cannot be written as text (a cycle, a function): it is different every time. */
 const UNCACHEABLE = '\u0000uncacheable'
 /** Makes each such skeleton its own (a clock would repeat inside one millisecond: two calls would then be answered alike). */
@@ -136,7 +138,11 @@ function skeletonReplacer(this: unknown, key: string, value: unknown): unknown {
 export function skeletonOf(spec: VgSpec): string {
   // (the walk the compiler makes first, before a text of the spec is: a spec that shares sub-objects, built in code, would make
   // the text exponential in the depth of the sharing; the walk refuses it past the spec-size ceiling, as compiling it would)
-  assertSpecDepth(spec)
+  // The same walk says whether the replacer below would leave every value as it is (no value JSON writes like another, no nested
+  // rows, nothing but plain objects and arrays): the text is then JSON's own, with the rows marker written as the replacer writes it,
+  // so it is the very text the replacer makes, at the cost of JSON alone.
+  const plain = assertSpecDepthIsPlain(spec)
+  const marker = plain ? WRITTEN_ROWS_MARKER : ROWS_MARKER
   const data = (spec as { data?: unknown }).data
   let stripped: unknown = data
   // A dataset's rows are not part of the chart's shape, but whether it HAS rows is: without them it is the dataset's `url`
@@ -146,7 +152,7 @@ export function skeletonOf(spec: VgSpec): string {
     if (!d || typeof d !== 'object') return d
     const values = (d as { values?: unknown }).values
     // (a `{signal}` values is code, part of the chart: it stays as it is)
-    return values && valuesSignal(values) === undefined ? { ...(d as object), values: ROWS_MARKER } : d
+    return values && valuesSignal(values) === undefined ? { ...(d as object), values: marker } : d
   }
   if (Array.isArray(data)) {
     stripped = data.map(strip)
@@ -155,7 +161,7 @@ export function skeletonOf(spec: VgSpec): string {
   }
   const copy = { ...(spec as Record<string, unknown>), data: stripped }
   try {
-    return JSON.stringify(copy, skeletonReplacer) ?? ''
+    return (plain ? JSON.stringify(copy) : JSON.stringify(copy, skeletonReplacer)) ?? ''
   } catch {
     // Non-serializable spec (cycles/functions): no caching, always re-evaluate.
     return `${UNCACHEABLE}:${refId(spec as object)}:${++uncacheableCount}`

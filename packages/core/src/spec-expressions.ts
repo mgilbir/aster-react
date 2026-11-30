@@ -661,7 +661,7 @@ class Check {
     // a guide that holds no signal, no encode, nothing but values has no expression to read
     const keys = Object.keys(g)
     // (a parameter of the guide's data vega looks up in the config when the guide has none: see CONFIG_VALUES)
-    const fromConfig = kind === 'axis' || kind === 'legend'
+    const fromConfig = (kind === 'axis' || kind === 'legend') && this.configMayGive(kind, g)
       ? CONFIG_VALUES[kind].filter((key) => g[key] == null).map((key) => [key, kind === 'axis' ? axisValue(g, key, (name) => this.scope.scaleType(name), this.config)
         : isRecord(this.config.legend) ? this.config.legend[key] : undefined] as const).filter(([, v]) => isObject(v))
       : []
@@ -694,6 +694,39 @@ class Check {
       }
     }
   }
+
+  /**
+   * Whether the config can give a guide of this kind an object for one of its `CONFIG_VALUES` (`axisValue` / the legend block): a
+   * block that holds one of those keys with an object, or, for an axis whose `orient` is a signal, an orient block that holds one of
+   * them at all (`axisValue` then answers with a signal object). Worked out once per compile from the config's blocks, so a guide of
+   * a config that has none (the default config) looks nothing up.
+   */
+  private configMayGive(kind: 'axis' | 'legend', g: Rec): boolean {
+    let f = this.configFacts
+    if (f === undefined) {
+      const cfg = this.config
+      const holds = (block: unknown, keys: readonly string[], object: boolean, own: boolean): boolean =>
+        isRecord(block) && keys.some((k) => (own ? Object.hasOwn(block, k) : k in block) && (!object || isObject(block[k])))
+      const orientBlocks = [cfg.axisTop, cfg.axisBottom, cfg.axisLeft, cfg.axisRight, cfg.axisX, cfg.axisY]
+      f = this.configFacts = {
+        // (`axisValue` reads the axis block as `axis[name]` for a signal orient: a key it inherits counts)
+        axisObject: [cfg.axisBand, cfg.axis, ...orientBlocks].some((b) => holds(b, CONFIG_VALUES.axis, true, false)),
+        axisOrientKey: orientBlocks.some((b) => holds(b, CONFIG_VALUES.axis, false, true)),
+        legendObject: holds(cfg.legend, CONFIG_VALUES.legend, true, false),
+      }
+    }
+    if (kind === 'legend') return f.legendObject
+    if (f.axisObject) return true
+    const orient = g.orient
+    if (isRecord(orient) && orient.signal) return f.axisOrientKey
+    // (an orient `String` cannot write is left to `axisValue`, which fails on it as before)
+    if (typeof orient === 'symbol') return true
+    // (the block of the orient as `axisValue` names it: `axis` + the orient, whatever the orient says)
+    const o = String(orient ?? '')
+    const block = this.config['axis' + o.charAt(0).toUpperCase() + o.slice(1)]
+    return isRecord(block) && CONFIG_VALUES.axis.some((k) => k in block && isObject(block[k]))
+  }
+  private configFacts: { axisObject: boolean; axisOrientKey: boolean; legendObject: boolean } | undefined
 
   /** The `{signal}`s a guide property holds, each as the entry of a channel. */
   private guideEntries(node: unknown, depth = 0): void {
