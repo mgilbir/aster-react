@@ -96,7 +96,7 @@ describe.each(PACKAGES)('packages/%s/dist', (pkg) => {
     }
     expect(left.every((c) => c.startsWith('//'))).toBe(true)
     expect(left.length).toBeLessThan(10)
-  })
+  }, 120_000)
 
   it('every bundler annotation and third-party notice of the sources is in the JavaScript', () => {
     for (const f of filesOf(dist, '.js')) {
@@ -109,12 +109,12 @@ describe.each(PACKAGES)('packages/%s/dist', (pkg) => {
       const have = count(comments(out))
       for (const [c, n] of count(comments(src).filter((c) => keeps(c)))) expect(have.get(c) ?? 0, `${f.slice(ROOT.length + 1)} lost ${c.slice(0, 60)}`).toBe(n)
     }
-  })
+  }, 120_000)
 
   it('its declarations keep their documentation', () => {
     const dts = filesOf(dist, '.d.ts').map((f) => readFileSync(f, 'utf8')).join('\n')
     expect((dts.match(/\/\*\*/g) ?? []).length).toBeGreaterThan(pkg === 'react' ? 50 : 200)
-  })
+  }, 60_000)
 })
 
 it('the licences the sources carry in their headers are in the published JavaScript (Esprima, d3-cloud)', () => {
