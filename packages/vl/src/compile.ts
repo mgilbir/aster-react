@@ -6190,8 +6190,9 @@ function buildScalesOf(spec: VLSpec, fieldsIn: FieldDef[], mark: string, orient:
     if (sc && !EXPLICIT_SCALE_PROPS.has(sc)) recordExplicit(sc, f.scale)
   }
   // the scales of a unit come in the order of the channels (vega-lite's), whichever order they were made in
-  const rank = (sc: ScaleSpec): number => { const i = UNIT_CHANNEL_ORDER.indexOf(String(sc.name)); return i < 0 ? UNIT_CHANNEL_ORDER.length : i }
-  return scales.map((sc, i) => [sc, i] as const).sort(([a, i], [b, j]) => rank(a) - rank(b) || i - j).map(([sc]) => sc)
+  // (each scale's place is looked up once; most units make them in that order already, and a sort is stable)
+  const ranks = scales.map((sc) => { const i = UNIT_CHANNEL_ORDER.indexOf(String(sc.name)); return i < 0 ? UNIT_CHANNEL_ORDER.length : i })
+  return ranks.every((r, i) => i === 0 || ranks[i - 1]! <= r) ? scales : scales.map((sc, i) => [sc, ranks[i]!] as const).sort((a, b) => a[1] - b[1]).map(([sc]) => sc)
 }
 
 function rangeRef(def: FieldDef, dataName: string, range: unknown): unknown {
