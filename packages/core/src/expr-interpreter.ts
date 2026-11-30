@@ -237,9 +237,7 @@ interface Mode {
  * `String(x).toUpperCase()`): any argument after the first is never evaluated.
  */
 export const FIRST_ARGUMENT_ONLY: ReadonlySet<string> = new Set([
-  'date', 'day', 'year', 'month', 'hours', 'minutes', 'seconds', 'milliseconds', 'time', 'timezoneoffset',
-  'utcdate', 'utcday', 'utcyear', 'utcmonth', 'utchours', 'utcminutes', 'utcseconds', 'utcmilliseconds',
-  'length', 'upper', 'lower', 'trim',
+  ...Object.keys(DATE_PARTS).flatMap((n) => [n, 'utc' + n]), 'time', 'timezoneoffset', 'length', 'upper', 'lower', 'trim',
 ])
 /** Calls whose arguments the generated code evaluates out of order: `clamp(v, lo, hi)` is `Math.max(lo, Math.min(hi, v))`. */
 const ARGUMENT_ORDER: Readonly<Record<string, readonly number[]>> = { clamp: [1, 2, 0] }
@@ -269,6 +267,9 @@ const BUILTIN_TABLES = new WeakMap<object, { builtins: Readonly<Record<string, u
 export function markBuiltinTable(table: object, builtins: Readonly<Record<string, unknown>>, paramSafe: ReadonlySet<string>): void {
   BUILTIN_TABLES.set(table, { builtins, paramSafe })
 }
+
+/** What `markBuiltinTable` recorded of a table (a test hook, see expression.ts `paramSafeBuiltinNames`). @internal */
+export const builtinTableOf = (table: object): { builtins: Readonly<Record<string, unknown>>; paramSafe: ReadonlySet<string> } | undefined => BUILTIN_TABLES.get(table)
 
 /** `event.vega[f](...args)`; the names are the oracle's, as V8 puts them in the "is not a function" message. */
 function callEventFunction(event: unknown, f: string, args: unknown[]): unknown {
