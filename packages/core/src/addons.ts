@@ -31,6 +31,7 @@ import { CURVE_NAMES } from './shape.js'
 import { discretePalettes } from './scale-schemes.js'
 import { vegaDefaultConfig } from './config-defaults.js'
 import type { VgSpec } from './types.js'
+import { isObjectLike } from './util.js'
 
 export type AddonName = 'transforms' | 'geo' | 'load'
 
@@ -61,7 +62,7 @@ const TRANSFORM_TYPES = new Set(TRANSFORMS_ADDON_TYPES)
 const FORMAT_TYPES = new Set(LOAD_ADDON_FORMATS)
 
 type Json = Record<string, unknown>
-const isObj = (v: unknown): v is Json => v !== null && typeof v === 'object'
+const isObj = isObjectLike
 
 const NONE: readonly AddonName[] = Object.freeze([])
 

@@ -18,6 +18,7 @@ import { SpecParseError } from './parse-error.js'
 import type { ScaleType } from './types.js'
 import { MARK_TYPES } from './event-selector.js'
 import { LEGEND_SCALES } from './legend-scales.js'
+import { isRecord } from './util.js'
 
 /**
  * The mark types vega draws (the ones an event selector can name, but `*`). Any other `type` -- an unknown name, Vega-Lite's
@@ -57,7 +58,6 @@ export function dataWithoutRows<T extends { values?: unknown }>(d: T): T {
 
 const SCOPE_LISTS = ['signals', 'projections', 'scales', 'data', 'axes', 'marks', 'legends'] as const
 
-const isRecord = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v)
 
 /**
  * A copy of `spec` whose scope lists (and those of every nested group) are real arrays; the very same

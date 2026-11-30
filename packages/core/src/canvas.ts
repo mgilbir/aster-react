@@ -36,6 +36,7 @@ import {
   frameBackgroundData,
   frameClipDef,
   frameItem,
+  isGroup,
   itemArcGeometry,
   scenePlotSize,
 } from './render.js'
@@ -182,10 +183,6 @@ function enterView(scene: SceneRoot, ctx: CanvasLike, opts: RenderCanvasOptions,
     else ctx.rect(clip.x, clip.y, clip.w, clip.h)
     ctx.clip()
   }
-}
-
-function isGroup(item: SceneItem): item is SceneGroup {
-  return (item as SceneGroup).marktype !== undefined || Array.isArray((item as SceneGroup).items)
 }
 
 // ---------------------------------------------------------------------------

@@ -20,7 +20,7 @@
 import { transformParams, type TransformParam } from './transform-params.js'
 import type { CompiledTransform } from './types.js'
 import { evalSignal, type ExpressionRuntime } from './expression.js'
-import { accessor, array, dict, field, splitAccessPath, type Accessor } from './util.js'
+import { accessor, array, dict, field, isRecord, splitAccessPath, type Accessor } from './util.js'
 import { parseExpressionCached, type AstNode } from './expr-parser.js'
 
 type Rec = Record<string, unknown>
@@ -31,7 +31,6 @@ export interface ParamContext {
   signals: Record<string, unknown>
 }
 
-const isRecord = (v: unknown): v is Rec => v !== null && typeof v === 'object' && !Array.isArray(v)
 /** vega-parser `isSignal`: an object with a truthy `signal`. */
 const isSignal = (v: unknown): v is { signal: string } => isRecord(v) && !!v.signal
 

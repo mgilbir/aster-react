@@ -36,15 +36,14 @@ import {
 import { transformParams, type ParamKind, type TransformParam } from './transform-params.js'
 import { TUPLE_MAKING_TRANSFORMS, transformTypeOf } from './transform-names.js'
 import { guideReading, legendLayout, legendSizeExpression, type GuideEnv, type GuideKind } from './guide-model.js'
-import { splitAccessPath, TextTable } from './util.js'
+import { isObjectLike, isRecord, splitAccessPath, TextTable } from './util.js'
 import { dataKey, expressionReads, unitIndexedIn } from './expr-reads.js'
 import { follow, node, Propagation, type SignalNode } from './signal-propagation.js'
 import { isSignalRef as isSignalObject, VIEW_SIGNALS, viewSignals } from './view-props.js'
 
 type Rec = Record<string, unknown>
 
-const isRecord = (v: unknown): v is Rec => v !== null && typeof v === 'object' && !Array.isArray(v)
-const isObject = (v: unknown): v is Rec => v !== null && typeof v === 'object'
+const isObject = isObjectLike
 
 
 /**

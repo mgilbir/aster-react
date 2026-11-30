@@ -23,11 +23,11 @@
  */
 import { createChartSession, evaluateWatchingHostRows, noteDeepFrozen, type ChartSession } from './session.js'
 import { installPart, partLoaded } from './engine-parts.js'
-import { applyPipelineWithPulse } from './incremental-engine.js'
+import { addedRangesOf, applyPipelineWithPulse, inverseMapping } from './incremental-engine.js'
 import { dict } from './util.js'
 import { assertSpecObject } from './spec-guards.js'
 import { dataInputOf } from './spec-structure.js'
-import { diffRows, pulseChangeOf, type DataPulse, type DatasetPulse, type PulseChangeInput, type PulseRange, type RowDiff } from './pulse.js'
+import { diffRows, pulseChangeOf, type DataPulse, type DatasetPulse, type PulseChangeInput, type RowDiff } from './pulse.js'
 import { AsterLimitError, type SpecLimits } from './limits.js'
 import { notATuple } from './data-format.js'
 import type { TextMetricsProvider } from './text-metrics.js'
@@ -234,23 +234,6 @@ function specSourceRows(spec: VgSpec): Map<string, unknown[]> {
     if (Array.isArray(rec.values)) out.set(rec.name, rec.values)
   }
   return out
-}
-
-function rangesFromMapping(from: number[]): PulseRange[] {
-  const out: PulseRange[] = []
-  for (let i = 0; i < from.length; i++) {
-    if (from[i]! >= 0) continue
-    const start = i
-    while (i + 1 < from.length && from[i + 1]! < 0) i++
-    out.push([start, i + 1])
-  }
-  return out
-}
-
-function toMapping(from: number[], oldLen: number): number[] {
-  const to = new Array<number>(oldLen).fill(-1)
-  for (let i = 0; i < from.length; i++) if (from[i]! >= 0) to[from[i]!] = i
-  return to
 }
 
 // ---------------------------------------------------------------------------
@@ -663,8 +646,8 @@ export function createChartStream(given: VgSpec, options: StreamOptions = {}): C
       if (t.len === t.baseLen) return { changed }
       return { changed, appendOnly: true, baseLength: t.baseLen, added: [[t.baseLen, t.len]] }
     }
-    const to = toMapping(t.from, t.baseLen)
-    return { changed, from: t.from, to, added: rangesFromMapping(t.from), removed: rangesFromMapping(to) }
+    const to = inverseMapping(t.from, t.baseLen)
+    return { changed, from: t.from, to, added: addedRangesOf(t.from), removed: addedRangesOf(to) }
   }
 
   const planPulse = (f: Fold): { pulse: DataPulse; lengths: Map<string, number> } => {

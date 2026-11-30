@@ -235,7 +235,8 @@ function switchMarkup(type: string, group: SceneGroup, open: string): string {
   }
 }
 
-function isGroup(item: SceneItem): item is SceneGroup {
+/** Whether a scene node is a group (a mark's container, or a group item). */
+export function isGroup(item: SceneItem): item is SceneGroup {
   return (item as SceneGroup).marktype !== undefined || Array.isArray((item as SceneGroup).items)
 }
 

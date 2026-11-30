@@ -30,7 +30,7 @@ import {
 } from './incremental-state.js'
 
 /** New-value indices that were inserted (mapping `-1`). */
-function addedRangesOf(from: number[]): Array<[number, number]> {
+export function addedRangesOf(from: number[]): Array<[number, number]> {
   const out: Array<[number, number]> = []
   for (let i = 0; i < from.length; i++) {
     if (from[i]! >= 0) continue
@@ -66,7 +66,8 @@ function identityMapping(n: number): number[] {
 }
 
 /** Old-index -> new-index inverse (with -1 for removed rows). */
-function inverseMapping(from: number[], oldLen: number): number[] {
+/** The old->new mapping of a new->old one (`-1`: removed). */
+export function inverseMapping(from: number[], oldLen: number): number[] {
   const to = new Array<number>(oldLen).fill(-1)
   for (let i = 0; i < from.length; i++) if (from[i]! >= 0) to[from[i]!] = i
   return to

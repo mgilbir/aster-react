@@ -44,7 +44,7 @@ import { withSceneOutput } from './scene-output.js'
 import { imageBox } from './image-box.js'
 import { FLATTEN_TOLERANCE, insidePolys, type Poly } from './path-flatten.js'
 import { SYMBOL_DEFAULT_SIZE, drawnOffset, frameSize } from './util.js'
-import { frameClipDef, frameItem, isInert, itemArcGeometry, lineStrokeWidth } from './render.js'
+import { frameClipDef, frameItem, isGroup, isInert, itemArcGeometry, lineStrokeWidth } from './render.js'
 import { areaGeometry, lineGeometry, rectData, symbolGeometry, trailGeometry } from './geometry.js'
 import { arcExactSegs, arcPolys, canvasHolds, curvePolys, flattenSegs, pathMarkPolys, pathMarkPolysAt, pathPolys, segsOf, symbolOutline, transformPolys } from './geometry-read.js'
 import { paintOrder, scopeInPaintOrder } from './paint-order.js'
@@ -190,10 +190,6 @@ const DEFAULT_CELL = 48
 const MAX_CELLS_PER_ENTRY = 64
 /** Cap on the grid itself, whatever the cell size / scene size. */
 const MAX_GRID_CELLS = 1 << 20
-
-function isGroup(item: SceneItem): item is SceneGroup {
-  return (item as SceneGroup).marktype !== undefined || Array.isArray((item as SceneGroup).items)
-}
 
 const rec = (it: SceneItem): Record<string, unknown> => it as Record<string, unknown>
 
