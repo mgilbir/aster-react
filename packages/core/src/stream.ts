@@ -469,10 +469,9 @@ function frozenSnapshot(spec: VgSpec): VgSpec {
   }
   const pending: object[] = []
   let deep = true
-  const root = copyOf(spec)
-  while (pending.length) {
-    const from = pending.pop()!
-    const to = copies.get(from)! as Record<string, unknown>
+  // (one object's keys, in a function of their own: as the body of the loop below, a long run of rows made the optimised loop over
+  // the keys exit to the outer loop at every row, a deoptimisation each -- hundreds for a spec of 10 000 rows)
+  const fill = (from: object, to: Record<string, unknown>): void => {
     for (const k of Object.keys(from)) {
       const v = (from as Record<string, unknown>)[k]
       if (plain(v)) to[k] = copyOf(v)
@@ -483,11 +482,31 @@ function frozenSnapshot(spec: VgSpec): VgSpec {
       }
     }
   }
+  const root = copyOf(spec)
+  while (pending.length) {
+    const from = pending.pop()!
+    fill(from, copies.get(from) as Record<string, unknown>)
+  }
   for (const c of copies.values()) Object.freeze(c)
   // (every object of the copy is ours, frozen, with data properties only: the session need not walk it again to know it is deep-frozen,
-  // which for a spec with its rows in it is a walk of every row at the first flush)
-  if (deep) noteDeepFrozen(copies.values())
+  // which for a spec with its rows in it is a walk of every row at the first flush. The root says it for all of them: the session asks
+  // of the spec it is given, and a row of 10 000 noted one by one costs a weak table as large as the rows)
+  if (deep) noteDeepFrozen([root])
   return root as VgSpec
+}
+
+/**
+ * A dataset's diff as a change an input describes (`dataPulse`): its mapping, and its ranges under the input's names (assigned, not
+ * spread: every flush makes one).
+ */
+function pulseChangeOfDiff(p: RowDiff): PulseChangeInput {
+  const m: PulseChangeInput = { changed: p.changed }
+  if (p.from) m.from = p.from
+  if (p.to) m.to = p.to
+  if (p.addedRanges) m.added = p.addedRanges
+  if (p.removedRanges) m.removed = p.removedRanges
+  if (p.appendOnly) { m.appendOnly = true; m.baseLength = p.baseLength }
+  return m
 }
 
 export function createChartStream(given: VgSpec, options: StreamOptions = {}): ChartStream {
@@ -632,14 +651,7 @@ export function createChartStream(given: VgSpec, options: StreamOptions = {}): C
       if (!old) return null
       const diff = diffRows(old, finalRows(t))
       if (!diff) return null
-      return {
-        changed: diff.changed,
-        ...(diff.from ? { from: diff.from } : {}),
-        ...(diff.to ? { to: diff.to } : {}),
-        ...(diff.addedRanges ? { added: diff.addedRanges } : {}),
-        ...(diff.removedRanges ? { removed: diff.removedRanges } : {}),
-        ...(diff.appendOnly ? { appendOnly: true, baseLength: diff.baseLength } : {}),
-      }
+      return pulseChangeOfDiff(diff)
     }
     const changed = [...t.changed].sort((a, b) => a - b)
     if (!t.from) {
@@ -724,15 +736,7 @@ export function createChartStream(given: VgSpec, options: StreamOptions = {}): C
     const dataChanges = dict<number[]>()
     for (const [name, p] of pulse.datasets) {
       if (p.sameLength) dataChanges[name] = p.changed
-      else {
-        const out: NonNullable<RuntimeInput['dataPulse']>[string] = { changed: p.changed }
-        if (p.from) out.from = p.from
-        if (p.to) out.to = p.to
-        if (p.addedRanges) out.added = p.addedRanges
-        if (p.removedRanges) out.removed = p.removedRanges
-        if (p.appendOnly) { out.appendOnly = true; out.baseLength = p.baseLength }
-        dataPulse[name] = out
-      }
+      else dataPulse[name] = pulseChangeOfDiff(p)
     }
     // Stage every scalar: nothing is committed until the evaluation succeeds.
     const nextSignals = f.signals ? dict(signals, f.signals) : signals

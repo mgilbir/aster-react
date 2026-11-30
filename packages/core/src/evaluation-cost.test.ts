@@ -9,7 +9,8 @@
  * - a dataset pass that writes no signal keeps the fingerprint of the signals made before it;
  * - a stream hands its session one record of its rows while no dataset names another array, and a flush reads the build once;
  * - the development row watch reads a row that was frozen when it sampled it once;
- * - a channel re-encoded on every item by a signal write looks its expression up once for the pass.
+ * - a channel re-encoded on every item by a signal write looks its expression up once for the pass;
+ * - a stream made over a spec with its rows in it notes its copy deep-frozen at the root, not row by row.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createChartStream } from './index.js'
@@ -51,6 +52,10 @@ const scatter = (values?: unknown[]): VgSpec => ({
   legends: [{ fill: 'c' }],
   marks: [{ type: 'symbol', from: { data: 't' }, encode: { update: { x: { scale: 'x', field: 'x' }, y: { scale: 'y', field: 'y' }, fill: { scale: 'c', field: 'c' }, size: { signal: 'sz' } } } }],
 }) as unknown as VgSpec
+
+/** How many times `run` writes the text of a spec (the session's skeleton: JSON over the spec with its rows left out). */
+const skeletonWrites = (run: () => void): number =>
+  countCalls(JSON, 'stringify', (v: unknown) => v !== null && typeof v === 'object' && 'marks' in v && 'scales' in v, run)
 
 /** Calls of `fn` while `run` runs, counted by `pick` (true counts). */
 function countCalls<T extends object, K extends keyof T>(target: T, key: K, pick: (...args: never[]) => boolean, run: () => void): number {
@@ -170,6 +175,16 @@ describe('a stream flush', () => {
     stream.flush()
     expect(given[2]).not.toBe(given[1])
     expect((given[2] as { t: unknown[] }).t).toHaveLength(5)
+  })
+
+  it('is made over a spec with its rows in it noting its copy deep-frozen at the root, not row by row', () => {
+    const notes = countCalls(WeakSet.prototype, 'add', () => true, () => createChartStream(scatter(rowsOf(500))))
+    expect(notes).toBeLessThan(10)
+    // (and the copy is the deep-frozen spec the session keeps the skeleton of: a flush does not write it again)
+    const stream = createChartStream(scatter(rowsOf(500)))
+    stream.flush()
+    stream.push({ append: { t: rowsOf(1, 500) } })
+    expect(skeletonWrites(() => stream.flush())).toBe(0)
   })
 
   it('reads the build (process.env.NODE_ENV) once', () => {
