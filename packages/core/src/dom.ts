@@ -22,7 +22,7 @@ import { formatEnvironmentKey } from './locale.js'
 import { drawnPathCommands } from './path-data.js'
 import { symbolGeometry, type PathData, type SymbolGeometry } from './geometry.js'
 import { paintOrder } from './paint-order.js'
-import { DisjointBatch, disjointBatchable, disjointEnd } from './overlap-batch.js'
+import { SymbolLayers, disjointBatchable } from './overlap-batch.js'
 import { isGradientPaint } from './svg-defs.js'
 import {
   PairAttrSink,
@@ -166,25 +166,73 @@ export function translatePathData(d: string, dx: number, dy: number): string {
 }
 
 /**
- * The text with every absolute coordinate moved by (dx, dy) and rounded to 3 digits, the other arguments (radii, flags,
- * relative deltas) as written: what `translatePathData(d.text(), dx, dy)` makes of it. Requires `d.finite`.
+ * A path data's text cut at its absolute coordinates: `parts[0]`, the first coordinate, `parts[1]`, ... `parts[n]`. Coordinate `i` is
+ * `values[i]` on the x axis (`axes[i]` 1) or the y axis (2); `same[i]` is an earlier coordinate of the same axis and value (-1:
+ * none), whose text it shares. The other arguments (radii, flags, relative deltas) are in the parts, as written.
  */
-function dataTranslated(d: PathData, dx: number, dy: number): string {
-  if (dx === 0 && dy === 0) return d.text()
-  let out = ''
+interface MovedText { parts: string[]; values: number[]; axes: number[]; same: number[] }
+
+/** The cut of a path data (`MovedText`): each symbol shape at each size is cut once. */
+function movedText(d: PathData): MovedText {
+  const parts: string[] = []
+  const values: number[] = []
+  const axes: number[] = []
+  const same: number[] = []
+  let cur = ''
   let k = 0
   for (let c = 0; c < d.letters.length; c++) {
     const letter = d.letters[c]!
-    out += letter
+    cur += letter
     const n = d.counts[c]!
     const relative = letter === 'h' || letter === 'v'
     for (let j = 0; j < n; j++, k++) {
       const value = d.values[k]!
+      if (j) cur += ','
       // (an arc's end point moves, its radii and flags do not; every other absolute argument alternates x, y)
       const axis = relative ? 0 : letter === 'A' ? (j === 5 ? 1 : j === 6 ? 2 : 0) : j % 2 === 0 ? 1 : 2
-      const text = axis === 0 ? (d.odd?.get(k) ?? String(value)) : round3(axis === 1 ? value + dx : value + dy)
-      out += j ? ',' + text : text
+      if (axis === 0) { cur += d.odd?.get(k) ?? String(value); continue }
+      parts.push(cur)
+      cur = ''
+      let twin = -1
+      for (let i = 0; i < values.length; i++) if (axes[i] === axis && Object.is(values[i], value)) { twin = i; break }
+      values.push(value)
+      axes.push(axis)
+      same.push(twin)
     }
+  }
+  parts.push(cur)
+  return { parts, values, axes, same }
+}
+
+const MOVED = new WeakMap<PathData, MovedText>()
+let lastData: PathData | undefined
+let lastMoved: MovedText | undefined
+/** The texts of one symbol's coordinates (filled per symbol). */
+const COORDS: string[] = []
+
+/**
+ * The text with every absolute coordinate moved by (dx, dy) and rounded to 3 digits, the other arguments (radii, flags,
+ * relative deltas) as written, every command with its letter: the path `translatePathData(d.text(), dx, dy)` makes of it (which
+ * shares a repeated letter). Requires `d.finite`. (Written from the cut text: one join a coordinate, and a coordinate the shape
+ * repeats -- a circle's centre line, a square's sides -- converted once.)
+ */
+function dataTranslated(d: PathData, dx: number, dy: number): string {
+  if (dx === 0 && dy === 0) return d.text()
+  let m: MovedText
+  if (d === lastData) m = lastMoved!
+  else {
+    let found = MOVED.get(d)
+    if (found === undefined) MOVED.set(d, (found = movedText(d)))
+    lastData = d
+    lastMoved = m = found
+  }
+  const { parts, values, axes, same } = m
+  let out = parts[0]!
+  for (let i = 0; i < values.length; i++) {
+    const twin = same[i]!
+    const text = twin >= 0 ? COORDS[twin]! : round3(axes[i] === 1 ? values[i]! + dx : values[i]! + dy)
+    COORDS[i] = text
+    out += text + parts[i + 1]!
   }
   return out
 }
@@ -219,9 +267,17 @@ const DENSE_SYMBOL_CHUNK = 256
  */
 interface DenseChunk {
   from: number; to: number; first: SceneItem; last: SceneItem; desc: DomDesc; gen: number | undefined; stamped: boolean; d: string; open: boolean
-  /** A batch of translucent, blended or stroked symbols apart from one another (`overlap-batch.ts`): what ended it is the item after it. */
-  disjoint?: { stop: SceneItem | undefined }
+  /** A run of translucent, blended or stroked symbols in layers (`overlap-batch.ts`): one descriptor a layer. */
+  layered?: LayeredRun
 }
+
+/**
+ * A run that reached the end of the items keeps its `layers`, which an append goes on filling; one that ended at an item keeps that
+ * item (`stop`) instead, and is reused while it and the run's items are unchanged. Per layer: `sizes` its member count, `firsts` the
+ * index in the items of its first member, `ds` its path data once it holds two members ('' while it holds one, which is drawn as its
+ * own element), `descs` its descriptor.
+ */
+interface LayeredRun { layers: SymbolLayers | null; stop: SceneItem | undefined; sizes: number[]; firsts: number[]; ds: string[]; descs: DomDesc[] }
 
 /**
  * Whether every item of a chunk is clean (`isClean`), proved without reading them when the items array is one the engine
@@ -292,7 +348,7 @@ function denseSymbolItems(items: SceneItem[], chunkSize: number): DomDesc[] {
     // is skipped. Only the growing tail chunk is ever re-scanned, which keeps an
     // append at one pass of cheap flag reads instead of two property-heavy ones.
     const full = cachedChunks?.get(from)
-    if (full && full.disjoint === undefined && full.first === first && full.to - from === chunkSize && full.to <= items.length
+    if (full && full.layered === undefined && full.first === first && full.to - from === chunkSize && full.to <= items.length
       && items[full.to - 1] === full.last) {
       if (chunkClean(items, full, from, full.to)) {
         full.desc.clean = true
@@ -306,7 +362,7 @@ function denseSymbolItems(items: SceneItem[], chunkSize: number): DomDesc[] {
     // ended: its own items need neither the batchable / paint scan nor translating again (see the full-chunk case above), so
     // an append costs the appended items, not the tail chunk.
     const open = cachedChunks?.get(from)
-    const resume = open !== undefined && open.disjoint === undefined && open.open && open.first === first && open.to <= items.length && items[open.to - 1] === open.last
+    const resume = open !== undefined && open.layered === undefined && open.open && open.first === first && open.to <= items.length && items[open.to - 1] === open.last
       && chunkClean(items, open, from, open.to) ? open : null
     let to = resume !== null ? resume.to : i + 1
     while (to < items.length && to - from < chunkSize) {
@@ -318,7 +374,7 @@ function denseSymbolItems(items: SceneItem[], chunkSize: number): DomDesc[] {
       to++
     }
     const cached = cachedChunks?.get(from)
-    if (cached && cached.disjoint === undefined && cached.to === to && cached.first === first) {
+    if (cached && cached.layered === undefined && cached.to === to && cached.first === first) {
       if (resume === cached || chunkClean(items, cached, from, to)) {
         cached.desc.clean = true
         chunks.set(from, cached)
@@ -348,13 +404,10 @@ function denseSymbolItems(items: SceneItem[], chunkSize: number): DomDesc[] {
   return out
 }
 
-/** The batch under construction (one at a time: reset for each). */
-const DISJOINT = new DisjointBatch()
-
 /**
- * An item a disjoint batch may carry: a symbol at a finite position and size, upright, with a paint that does not depend on its own
+ * An item a layered run may carry: a symbol at a finite position and size, upright, with a paint that does not depend on its own
  * box, and no accessible name of its own (a `description` is the item's aria-label and role: vega's SVG gives each such item an
- * element for it, and so does a batch of none).
+ * element for it, and so does a run of none).
  */
 function disjointMember(it: SceneItem): boolean {
   const x = it.x
@@ -364,42 +417,87 @@ function disjointMember(it: SceneItem): boolean {
     && disjointBatchable(it, isGradientPaint)
 }
 
+/** A symbol's piece of a batch's path data: its shape at its size, moved to its position. */
+function symbolPiece(it: SceneItem): string {
+  const r = Math.sqrt((it.size as number) ?? SYMBOL_DEFAULT_SIZE) / 2
+  return symbolTranslated(symbolGeometry((it as Record<string, unknown>).shape as string | undefined, r), it.x as number, it.y as number, translatePathData)
+}
+
 /**
- * The batch of symbols from `from` that `batchableSymbol` refuses for their paint (translucent, blended, filled and stroked):
- * consecutive items of one paint whose ink boxes (`overlap-batch.ts`) are pairwise apart, so that one path draws the pixels the
- * elements draw one by one. Pushes its descriptor and returns the index after it; `from` itself when it would hold fewer than two
- * items (the caller gives that one an element of its own). A batch built before is reused when its items, and the item that ended
- * it, are unchanged.
+ * The run of symbols from `from` that `batchableSymbol` refuses for their paint (translucent, blended, filled and stroked): the
+ * longest stretch of consecutive items of one paint that `disjointMember` accepts and the layers can hold, drawn as its layers in
+ * order (`overlap-batch.ts`), one path a layer of at most `chunkSize` symbols, a layer of one as that item's own element. Nothing
+ * outside the stretch moves: any other item ends it and keeps its place. Pushes the descriptors and returns the index after the
+ * run; `from` itself when it would hold fewer than two items (the caller gives that one an element of its own).
+ *
+ * A run built before whose items are all unchanged (`chunkClean`) goes on from where it ended, with the layers it had: the items
+ * after it that join (an append) go into the layers the rule gives, and only the layers they join are written again.
  */
 function disjointSymbolRun(items: SceneItem[], from: number, chunkSize: number, cachedChunks: Map<number, DenseChunk> | null,
   chunks: Map<number, DenseChunk>, out: DomDesc[]): number {
   const first = items[from]!
   if (!disjointMember(first)) return from
   const cached = cachedChunks?.get(from)
-  if (cached !== undefined && cached.disjoint !== undefined && cached.first === first && cached.to <= items.length
-    && items[cached.to - 1] === cached.last
-    && (cached.disjoint.stop === undefined ? cached.to === items.length : items[cached.to] === cached.disjoint.stop && isClean(cached.disjoint.stop))
-    && chunkClean(items, cached, from, cached.to)) {
-    cached.desc.clean = true
-    chunks.set(from, cached)
-    out.push(cached.desc)
-    return cached.to
+  const prior = cached !== undefined && cached.layered !== undefined && cached.first === first && cached.to <= items.length
+    && items[cached.to - 1] === cached.last && chunkClean(items, cached, from, cached.to) ? cached.layered : undefined
+  if (prior !== undefined && prior.layers === null && prior.stop !== undefined && items[cached!.to] === prior.stop && isClean(prior.stop)) {
+    // (the same items, ended by the same unchanged item: the same layers)
+    for (let l = 0; l < prior.sizes.length; l++) {
+      if (prior.sizes[l] === 1) prior.descs[l] = symbolItemDesc(items[prior.firsts[l]!]!)
+      else prior.descs[l]!.clean = true
+      out.push(prior.descs[l]!)
+    }
+    chunks.set(from, cached!)
+    return cached!.to
   }
-  const to = disjointEnd(DISJOINT, items, from, chunkSize, (it) => disjointMember(it) && (it === first || (samePaint(first, it) && !batchablePaint(it))))
+  const resume = prior !== undefined && prior.layers !== null && prior.layers.count === cached!.to - from ? prior : undefined
+  const joins = (it: SceneItem): boolean => disjointMember(it) && samePaint(first, it) && !batchablePaint(it)
+  // (a run of one is no run: nothing is set up for it)
+  if (resume === undefined && !(from + 1 < items.length && joins(items[from + 1]!))) return from
+  let layers: SymbolLayers
+  if (resume !== undefined) layers = resume.layers!
+  else {
+    layers = RUN_LAYERS ??= new SymbolLayers()
+    layers.reset(chunkSize, items.length - from)
+  }
+  const before = resume !== undefined ? resume.sizes : []
+  const start = resume !== undefined ? cached!.to : from
+  let to = start
+  while (to < items.length && (to === from || joins(items[to]!)) && layers.add(items[to]!) >= 0) to++
   if (to - from < 2) return from
-  let d = ''
-  let stamped = true
-  for (let j = from; j < to; j++) {
+  const firsts = resume !== undefined ? resume.firsts.slice() : []
+  const ds = resume !== undefined ? resume.ds.slice() : []
+  const descs = resume !== undefined ? resume.descs.slice() : []
+  let stamped = resume !== undefined ? cached!.stamped : true
+  for (let j = start; j < to; j++) {
     const it = items[j]!
     if (it.__gen == null) stamped = false
-    const r = Math.sqrt((it.size as number) ?? SYMBOL_DEFAULT_SIZE) / 2
-    d += symbolTranslated(symbolGeometry((it as Record<string, unknown>).shape as string | undefined, r), it.x as number, it.y as number, translatePathData)
+    const l = layers.layerOf(j - from)
+    if (l === firsts.length) { firsts.push(j); ds.push(''); continue }
+    // (a layer's path is made when its second member comes: its first, then the others, in their order)
+    ds[l] = (ds[l] === '' ? symbolPiece(items[firsts[l]!]!) : ds[l]!) + symbolPiece(it)
   }
-  const desc: DomDesc = { tag: 'path', attrs: pairs((w) => { w.t('d', d); paintAttrs(first, w) }) }
-  chunks.set(from, { from, to, first, last: items[to - 1]!, desc, gen: CURRENT_GEN, stamped, d, open: false, disjoint: { stop: items[to] } })
-  out.push(desc)
+  const sizes = layers.sizes.slice()
+  for (let l = 0; l < sizes.length; l++) {
+    if (sizes[l] === 1) descs[l] = symbolItemDesc(items[firsts[l]!]!)
+    else if (l < before.length && sizes[l] === before[l]) descs[l]!.clean = true
+    else {
+      const d = ds[l]!
+      // (a fresh descriptor: the patcher compares against the one it last applied)
+      descs[l] = { tag: 'path', attrs: pairs((w) => { w.t('d', d); paintAttrs(first, w) }) }
+    }
+    out.push(descs[l]!)
+  }
+  // (a run that reached the end keeps its layers for an append to fill; the scratch layers then belong to it)
+  const open = to === items.length
+  if (open && layers === RUN_LAYERS) RUN_LAYERS = null
+  const layered: LayeredRun = { layers: open ? layers : null, stop: items[to], sizes, firsts, ds, descs }
+  chunks.set(from, { from, to, first, last: items[to - 1]!, desc: descs[0]!, gen: CURRENT_GEN, stamped, d: '', open: false, layered })
   return to
 }
+
+/** The layers a run is built in (filled run after run), unless a run that reached the end of its items took them. */
+let RUN_LAYERS: SymbolLayers | null = null
 
 function symbolItemDesc(it: SceneItem): DomDesc {
   return cachedDesc(it, () => {

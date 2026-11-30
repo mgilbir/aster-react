@@ -41,7 +41,7 @@ import {
 } from './render.js'
 import { withSceneOutput } from './scene-output.js'
 import { paintOrder, scopeInPaintOrder } from './paint-order.js'
-import { DisjointBatch, disjointEnd } from './overlap-batch.js'
+import { SymbolLayers, layerMembers } from './overlap-batch.js'
 import { areaGeometry, lineGeometry, rectData, symbolGeometry, trailGeometry } from './geometry.js'
 import { arcSegs, curveExactSegs, drawCurveExact, segsOf, symbolExactSegs } from './geometry-read.js'
 
@@ -1198,10 +1198,12 @@ function runPath(ctx: CanvasLike): RunPath | null {
  * paints. Batch consecutive same-paint items into one path so a 100k-point
  * repaint is one fill/stroke per run instead of one per item.
  */
+/** The layers a run of symbols is built in, run after run (`renderSymbolRuns` paints a run's layers before it starts the next). */
+const RUN_LAYERS = new SymbolLayers()
+
 function renderSymbolRuns(items: SceneItem[], ctx: CanvasLike, defs: SceneDefs[] | undefined): void {
   let run: SceneItem[] = []
   let key = ''
-  const batch = new DisjointBatch()
   const paintEach = (its: SceneItem[]): void => {
     for (const it of its) {
       const x = it.x || 0
@@ -1250,15 +1252,36 @@ function renderSymbolRuns(items: SceneItem[], ctx: CanvasLike, defs: SceneDefs[]
     const first = its[0]!
     // (one path per run only where it paints what one path per item paints: an opaque, unblended run that fills or strokes, not
     // both -- render.ts `batchablePaint`, as the SVG batches; a run shares its paint key, so its first item speaks for it. A run
-    // that is not, goes in one path per stretch of items whose ink is apart, in order: overlap-batch.ts)
+    // that is not, goes in layers of items whose ink is apart, one path a layer, the layers in order: overlap-batch.ts)
     if (first.angle || its.some((it) => isGradientPaint(it.fill) || isGradientPaint(it.stroke))) paintEach(its)
     else if (batchablePaint(first)) paintAsOne(its)
     else {
+      const layers = RUN_LAYERS
+      layers.reset(0, its.length)
       let from = 0
-      while (from < its.length) {
-        const to = disjointEnd(batch, its, from, its.length, () => true)
-        if (to - from < 2) { paintEach([its[from]!]); from++ } else { paintAsOne(from === 0 && to === its.length ? its : its.slice(from, to)); from = to }
+      for (let i = 0; i < its.length; i++) {
+        if (layers.add(its[i]!) >= 0) continue
+        // (a symbol the layers cannot hold -- its ink unbounded, or too large for the grid -- is painted alone where it stands,
+        // after the layers of the items before it and before those of the items after it)
+        paintLayers(its, from, layers)
+        paintEach([its[i]!])
+        layers.reset(0, its.length - i - 1)
+        from = i + 1
       }
+      paintLayers(its, from, layers)
+    }
+  }
+  /** The layers of `its[from...]`, in order: a layer of one item as that item, a larger one as one path. */
+  const paintLayers = (its: SceneItem[], from: number, layers: SymbolLayers): void => {
+    if (layers.count === 0) return
+    if (layers.count === 1) { paintEach([its[from]!]); return }
+    if (layers.sizes.length === 1) { paintAsOne(from === 0 && layers.count === its.length ? its : its.slice(from, from + layers.count)); return }
+    const { order, start } = layerMembers(layers)
+    for (let l = 0; l < layers.sizes.length; l++) {
+      const layer: SceneItem[] = []
+      for (let k = start[l]!; k < start[l + 1]!; k++) layer.push(its[from + order[k]!]!)
+      if (layer.length === 1) paintEach(layer)
+      else paintAsOne(layer)
     }
   }
   for (const it of items) {
