@@ -28,6 +28,12 @@
  *                                                                      median, 12x, would have been too close)
  *   DOM patch vs full SVG serialization    3.3x -  5.8x   floor 1.6x  (about half of the slowest run)
  *
+ * The append floor reads the per-update ratios of the updates in which the garbage collector ran in neither timed section (perf_hooks
+ * `gc` entries): over every update the reading said where collections landed -- a full evaluation is about 2.3 ms without a young
+ * collection and 4 to 5 ms with one, and an append right after one costs about 0.1 ms more than one before it. Both readings are printed. The 8x
+ * floor was calibrated on the reading over every update; what floor the collection-free reading calls for is the maintainer's decision
+ * (the measurements: docs/PERFORMANCE.md, "The append gate and the collector").
+ *
  * Every gated ratio is the MEDIAN OF PER-PAIR RATIOS, where the two members of a pair are timed back to back
  * in the same loop iteration (dense: in the same round). A ratio of two medians taken in separate phases let
  * machine load skew numerator and denominator differently (the dense ratio read 164x-198x under load against
@@ -40,9 +46,9 @@
  *
  * Run: pnpm bench:incremental [--points=5000] [--batch=1] [--reps=100] [--vega=1]
  */
-import { performance } from 'node:perf_hooks'
+import { performance, PerformanceObserver } from 'node:perf_hooks'
 import { ensureBuilt } from './ensure-built.js'
-import { summarize, pairedRatio, table, fmt } from './stats.js'
+import { summarize, pairedRatio, pairedRatioWithout, collectedIn, table, fmt, type Span } from './stats.js'
 import { cli } from '../../../scripts/lib/cli.mjs'
 
 cli({ url: import.meta.url, flags: { batch: 'eq', 'dense-points': 'eq', 'max-append-growth': 'eq', points: 'eq', reps: 'eq', vega: 'eq', 'min-append': 'eq', 'min-replace': 'eq', 'min-dom': 'eq', 'min-dense': 'eq' } })
@@ -107,6 +113,10 @@ async function main(): Promise<void> {
   const chart = compileChart(spec as never)
   const fullTimes: number[] = []
   const incTimes: number[] = []
+  // (when each timed section ran, and when the garbage collector did: see `appendGated` below)
+  const fullSpans: Span[] = []
+  const incSpans: Span[] = []
+  const gcs: Span[] = []
   let svgRows = points
 
   // Warmup both paths.
@@ -158,6 +168,10 @@ async function main(): Promise<void> {
   }
   const vegaTimes: number[] = []
 
+  const gcObserver = new PerformanceObserver((list) => {
+    for (const e of list.getEntries()) gcs.push([e.startTime, e.startTime + e.duration])
+  })
+  gcObserver.observe({ entryTypes: ['gc'] })
   for (let i = 0; i < reps; i++) {
     const appended = rows(batch, points + i * batch)
     const next = [...rows(points + i * batch), ...appended]
@@ -165,12 +179,16 @@ async function main(): Promise<void> {
 
     const t0 = performance.now()
     evaluateChart(chart, { data: { t: next } })
-    fullTimes.push(performance.now() - t0)
+    const t0end = performance.now()
+    fullTimes.push(t0end - t0)
+    fullSpans.push([t0, t0end])
 
     const t1 = performance.now()
     stream.push({ append: { t: appended } })
     const flush = stream.flush()
-    incTimes.push(performance.now() - t1)
+    const t1end = performance.now()
+    incTimes.push(t1end - t1)
+    incSpans.push([t1, t1end])
     if (!flush) throw new Error('stream flush produced no scene')
 
     if (smallStream) {
@@ -191,6 +209,19 @@ async function main(): Promise<void> {
   const inc = summarize(incTimes)
   // Paired: each update times full and incremental back to back, so load cancels in the per-update ratio.
   const ratio = pairedRatio(fullTimes, incTimes).median
+  // The gated reading: the same per-update ratios, over the updates in which the garbage collector ran in neither timed section. A young
+  // collection lands in whichever section fills the young generation -- mostly a full evaluation, 2.3 ms without one and 4 to 5 ms with
+  // one -- and an append right after a collection costs more than one before it, so the ratio over every update read where the
+  // collector ran (a change that made the full evaluation faster moved collections out of it and lowered the ratio). A run with fewer
+  // than a third of its updates free of collections is read over all of them, and says so.
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  for (const e of gcObserver.takeRecords()) gcs.push([e.startTime, e.startTime + e.duration])
+  gcObserver.disconnect()
+  const collected = fullSpans.map((span, i) => collectedIn([span, incSpans[i]!], gcs).some(Boolean))
+  const clean = pairedRatioWithout(fullTimes, incTimes, collected)
+  const appendGated = clean.pairs >= Math.ceil(reps / 3) ? clean.median : ratio
+  const gatedOver = clean.pairs >= Math.ceil(reps / 3)
+    ? `the ${clean.pairs} of ${reps} updates without a collection` : `all ${reps} updates: only ${clean.pairs} ran without a collection`
   const vega = vegaTimes.length ? summarize(vegaTimes) : null
   const expectedVegaRows = points + batch * (reps + 1) // includes the warmup append
   const vegaRows = vegaView ? vegaView.data('t').length : 0
@@ -210,6 +241,7 @@ async function main(): Promise<void> {
               ['aster vs vega (median)', `${(vega.median / Math.max(inc.median, 1e-9)).toFixed(2)}x`, '—', '—']] as string[][])
           : []),
         ['speedup vs full (median of per-update ratios)', `${ratio.toFixed(2)}x`, '—', '—'],
+        [`speedup vs full, updates without a collection (${clean.pairs} of ${reps})`, clean.pairs ? `${clean.median.toFixed(2)}x` : '—', '—', '—'],
         ...(smallTimes.length
           ? ([[`append at ${points} vs at ${smallPoints} pts (median of per-update ratios)`, `${pairedRatio(incTimes, smallTimes).median.toFixed(2)}x`, '—', '—']] as string[][])
           : []),
@@ -266,12 +298,12 @@ async function main(): Promise<void> {
     process.exitCode = 1
   }
 
-  if (!(ratio > 1) || ratio < minAppend) {
-    console.error(`\n[incremental] FAIL: incremental append is ${ratio.toFixed(2)}x cheaper than full re-evaluation; floor ${minAppend}x`)
+  if (!(appendGated > 1) || appendGated < minAppend) {
+    console.error(`\n[incremental] FAIL: incremental append is ${appendGated.toFixed(2)}x cheaper than full re-evaluation; floor ${minAppend}x (median of the per-update ratios over ${gatedOver})`)
     process.exitCode = 1
     return
   }
-  console.log(`\n[incremental] pass: append is ${ratio.toFixed(2)}x cheaper (median, floor ${minAppend}x), final rows ${svgRows}`)
+  console.log(`\n[incremental] pass: append is ${appendGated.toFixed(2)}x cheaper (median over ${gatedOver}; ${ratio.toFixed(2)}x over every update), floor ${minAppend}x, final rows ${svgRows}`)
   if (smallTimes.length) {
     const growth = pairedRatio(incTimes, smallTimes).median
     if (growth > maxGrowth) {
