@@ -119,7 +119,7 @@ describe('the layers', () => {
         if (name !== 'one spot') { expect(l, `${round}.${n}`).toBe(rule); exact++ }
         boxes.push(box)
         layerOf.push(l)
-        expect(layers.layerOf(layerOf.length - 1)).toBe(l)
+        expect(layers.layerOf[layerOf.length - 1]).toBe(l)
       }
     }
     expect(exact).toBeGreaterThan(3000)
@@ -127,8 +127,7 @@ describe('the layers', () => {
 
   it('a layer holds at most its bound; the next layer above with room takes the rest', () => {
     const r = mulberry32(11)
-    const layers = new SymbolLayers()
-    layers.reset(16, 0)
+    const layers = new SymbolLayers(16)
     const items = Array.from({ length: 400 }, () => ({ x: r() * 2000, y: r() * 2000, size: 30, fill: 'red', fillOpacity: 0.5 }) as unknown as SceneItem)
     const boxes: number[][] = []
     const layerOf: number[] = []
@@ -141,6 +140,14 @@ describe('the layers', () => {
     }
     expect(Math.max(...layers.sizes)).toBe(16)
     expect(layers.sizes.reduce((a, b) => a + b, 0)).toBe(400)
+  })
+
+  it('a full layer above a layer with room is stepped over too', () => {
+    // one large symbol, then six small ones over it, apart from one another: each belongs one above the large one, a layer of four
+    const layers = new SymbolLayers(4)
+    expect(layers.add({ x: 100, y: 100, size: 10000, fill: 'red', fillOpacity: 0.5 } as unknown as SceneItem)).toBe(0)
+    const over = [[60, 60], [100, 60], [140, 60], [60, 140], [100, 140], [140, 140]].map(([x, y]) => layers.add({ x, y, size: 16, fill: 'red', fillOpacity: 0.5 } as unknown as SceneItem))
+    expect(over).toEqual([1, 1, 1, 1, 2, 2])
   })
 
   it('no two members of a layer ink the same pixel, and of two symbols that ink one pixel the later is in a later layer', { timeout: 60_000 }, () => {

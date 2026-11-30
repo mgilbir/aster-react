@@ -41,7 +41,7 @@ import {
 } from './render.js'
 import { withSceneOutput } from './scene-output.js'
 import { paintOrder, scopeInPaintOrder } from './paint-order.js'
-import { SymbolLayers, layerMembers } from './overlap-batch.js'
+import { SymbolLayers } from './overlap-batch.js'
 import { areaGeometry, lineGeometry, rectData, symbolGeometry, trailGeometry } from './geometry.js'
 import { arcSegs, curveExactSegs, drawCurveExact, segsOf, symbolExactSegs } from './geometry-read.js'
 
@@ -1198,9 +1198,6 @@ function runPath(ctx: CanvasLike): RunPath | null {
  * paints. Batch consecutive same-paint items into one path so a 100k-point
  * repaint is one fill/stroke per run instead of one per item.
  */
-/** The layers a run of symbols is built in, run after run (`renderSymbolRuns` paints a run's layers before it starts the next). */
-const RUN_LAYERS = new SymbolLayers()
-
 function renderSymbolRuns(items: SceneItem[], ctx: CanvasLike, defs: SceneDefs[] | undefined): void {
   let run: SceneItem[] = []
   let key = ''
@@ -1256,32 +1253,22 @@ function renderSymbolRuns(items: SceneItem[], ctx: CanvasLike, defs: SceneDefs[]
     if (first.angle || its.some((it) => isGradientPaint(it.fill) || isGradientPaint(it.stroke))) paintEach(its)
     else if (batchablePaint(first)) paintAsOne(its)
     else {
-      const layers = RUN_LAYERS
-      layers.reset(0, its.length)
+      let layers = new SymbolLayers()
       let from = 0
-      for (let i = 0; i < its.length; i++) {
-        if (layers.add(its[i]!) >= 0) continue
-        // (a symbol the layers cannot hold -- its ink unbounded, or too large for the grid -- is painted alone where it stands,
-        // after the layers of the items before it and before those of the items after it)
-        paintLayers(its, from, layers)
-        paintEach([its[i]!])
-        layers.reset(0, its.length - i - 1)
+      for (let i = 0; i <= its.length; i++) {
+        if (i < its.length && layers.add(its[i]!) >= 0) continue
+        // (the layers of the items so far, in order; then a symbol the layers cannot hold -- its ink unbounded, or too large for the
+        // grid -- alone where it stands)
+        const byLayer: SceneItem[][] = []
+        layers.layerOf.forEach((l, k) => (byLayer[l] ??= []).push(its[from + k]!))
+        for (const layer of byLayer) {
+          if (layer.length > 1) paintAsOne(layer)
+          else paintEach(layer)
+        }
+        if (i < its.length) paintEach([its[i]!])
+        layers = new SymbolLayers()
         from = i + 1
       }
-      paintLayers(its, from, layers)
-    }
-  }
-  /** The layers of `its[from...]`, in order: a layer of one item as that item, a larger one as one path. */
-  const paintLayers = (its: SceneItem[], from: number, layers: SymbolLayers): void => {
-    if (layers.count === 0) return
-    if (layers.count === 1) { paintEach([its[from]!]); return }
-    if (layers.sizes.length === 1) { paintAsOne(from === 0 && layers.count === its.length ? its : its.slice(from, from + layers.count)); return }
-    const { order, start } = layerMembers(layers)
-    for (let l = 0; l < layers.sizes.length; l++) {
-      const layer: SceneItem[] = []
-      for (let k = start[l]!; k < start[l + 1]!; k++) layer.push(its[from + order[k]!]!)
-      if (layer.length === 1) paintEach(layer)
-      else paintAsOne(layer)
     }
   }
   for (const it of items) {
