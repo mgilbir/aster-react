@@ -240,32 +240,38 @@ function checkObject(o: Entries, t: Type): Problem | undefined {
   if (n === 1 && t.maps.length === 0) return checkShape(o, shapeAt(t.shapes[0]!))
   // (several alternatives: the object is the one that has the most of its keys and all of its required ones - the others are
   // properties vega-lite ignores there; it passes if one of those takes it. When none does, the refusal is the one of the alternative
-  // that got furthest into the object, or else of the one whose properties the keys fit best)
-  const tiers = new Map<number, number[]>()
+  // that got furthest into the object, or else of the one whose properties the keys fit best: its keys that the alternative has and its
+  // required keys that are there, then whether the alternative has the first key - the one a spec writes first says what the object is,
+  // `field` on an `x2`, `repeat` on a view. `known[i]`: how many of the keys the i-th alternative has; -1 when it lacks a required one)
+  const keys = o.keys
+  const known: number[] = []
   let closest = -1
   let closestFit = -1
   for (const si of t.shapes) {
     const s = shapeAt(si)
-    const [known, complete, fit] = keysFit(o, s)
-    if (complete && (strictKeys === 0 || known === o.keys.length)) {
-      const tier = tiers.get(known)
-      if (tier === undefined) tiers.set(known, [si])
-      else tier.push(si)
-    }
+    let k = 0
+    for (const key of keys) if (s.additional !== -1 || s.props.has(key)) k++
+    let required = 0
+    for (const r of s.required) if (keys.includes(r)) required++
+    const fit = (k + required) * 2 + (keys.length > 0 && (s.additional !== -1 || s.props.has(keys[0]!)) ? 1 : 0)
+    known.push(required === s.required.length && (strictKeys === 0 || k === keys.length) ? k : -1)
     if (fit > closestFit) { closest = si; closestFit = fit }
   }
   // (the alternatives that have the most of its keys first; the next ones only when those are not what the object is - each refused
   // a required constant of theirs, a `type` that names another kind)
   let best: Problem | undefined
-  for (const known of [...tiers.keys()].sort((a, b) => b - a)) {
+  for (let k = keys.length; k >= 0; k--) {
+    let tier = false
     let allWeak = true
-    for (const si of tiers.get(known)!) {
-      const p = checkShape(o, shapeAt(si))
+    for (let i = 0; i < known.length; i++) {
+      if (known[i] !== k) continue
+      tier = true
+      const p = checkShape(o, shapeAt(t.shapes[i]!))
       if (p === undefined) return undefined
       if (!p.weak) allWeak = false
       if (better(p, best)) best = p
     }
-    if (!allWeak) break
+    if (tier && !allWeak) break
   }
   for (const m of t.maps) {
     const p = checkMap(o, m)
@@ -274,20 +280,6 @@ function checkObject(o: Entries, t: Type): Problem | undefined {
   }
   if (best !== undefined) return best
   return closest >= 0 ? checkShape(o, shapeAt(closest)) : problem(() => `must be ${expected(t)}, got ${show(v)}`)
-}
-
-/**
- * How `s` fits `v`: how many of `v`'s keys `s` has, whether `v` has all of `s`'s required keys, and a score for the refusal of an
- * object no alternative takes (its keys that `s` has and its required keys that are there, then whether `s` has the first key: the
- * one a spec writes first says what the object is - `field` on an `x2`, `repeat` on a view).
- */
-function keysFit(o: Entries, s: Shape): [known: number, complete: boolean, fit: number] {
-  let known = 0
-  for (const k of o.keys) if (s.additional !== -1 || s.props.has(k)) known++
-  const first = o.keys.length > 0 && (s.additional !== -1 || s.props.has(o.keys[0]!)) ? 1 : 0
-  let required = 0
-  for (const r of s.required) if (has(o, r)) required++
-  return [known, required === s.required.length, (known + required) * 2 + first]
 }
 
 /**
