@@ -47,19 +47,30 @@ interface Print {
   rows: readonly unknown[]
   length: number
   /** per sampled row: its index, the row, its first fields and their values */
-  picks: Array<{ at: number; row: unknown; fields: string[]; values: unknown[] }>
+  picks: Pick[]
 }
 
-type Pick = Print['picks'][number]
+/**
+ * A sampled row: its index, the row, and its first fields and their values (a getter is present, never called). A row that was frozen
+ * when it was picked can never hold anything else (freezing cannot be undone): it is never read again, and its fields are read only
+ * if a print of it is compared with one made before it was frozen (`fieldsOf`).
+ */
+interface Pick {
+  at: number
+  row: unknown
+  frozen: boolean
+  fields: string[] | undefined
+  values: unknown[] | undefined
+}
 
 /**
  * The print of `rows`. A pick of `before` (an earlier print) at the same index whose row is the very object it was and prints as it
  * did is that pick, not a new one: the print is the same, read field by field as a new one is, and an array that grew by a few rows
- * (a stream's flush) allocates only the picks that moved. Picks are never written once made.
+ * (a stream's flush) allocates only the picks that moved.
  */
 function printOf(rows: readonly unknown[], before?: Print): Print {
   const n = rows.length
-  const picks: Print['picks'] = []
+  const picks: Pick[] = []
   const count = Math.min(n, SAMPLE_ROWS)
   const old = before?.picks
   let j = 0
@@ -77,43 +88,66 @@ function printOf(rows: readonly unknown[], before?: Print): Print {
   return { rows, length: n, picks }
 }
 
-/** A row's pick: its index, the row, its first fields and their values (a getter is present, never called). */
+/** A row's pick (see `Pick`): a frozen row's fields are read when they are first needed, which reads what they are now. */
 function pickOf(at: number, row: unknown): Pick {
-  const fields: string[] = []
-  const values: unknown[] = []
-  if (row !== null && typeof row === 'object') {
-    for (const f of Object.keys(row)) {
-      if (fields.length === SAMPLE_FIELDS) break
-      const d = Object.getOwnPropertyDescriptor(row, f)
-      fields.push(f)
-      values.push(d === undefined ? undefined : 'value' in d ? d.value : ACCESSOR)
+  if (row !== null && typeof row === 'object' && Object.isFrozen(row)) return { at, row, frozen: true, fields: undefined, values: undefined }
+  const p: Pick = { at, row, frozen: false, fields: undefined, values: undefined }
+  fieldsOf(p)
+  return p
+}
+
+/** The fields of a pick and their values, read from its row as it is now (once: a pick that is not frozen reads them when made). */
+function fieldsOf(p: Pick): { fields: string[]; values: unknown[] } {
+  if (p.fields === undefined || p.values === undefined) {
+    const fields: string[] = []
+    const values: unknown[] = []
+    const row = p.row
+    if (row !== null && typeof row === 'object') {
+      for (const f of Object.keys(row)) {
+        if (fields.length === SAMPLE_FIELDS) break
+        const d = Object.getOwnPropertyDescriptor(row, f)
+        fields.push(f)
+        values.push(d === undefined ? undefined : 'value' in d ? d.value : ACCESSOR)
+      }
     }
+    p.fields = fields
+    p.values = values
   }
-  return { at, row, fields, values }
+  return p as { fields: string[]; values: unknown[] }
 }
 
-/** Whether `row` (the row of pick `p`) holds the fields and values `p` read from it: what `pickOf` would read now, read as it reads. */
+/**
+ * Whether `row` (the very row of pick `p`) holds the fields and values `p` read from it: what `pickOf` would read now, read as it
+ * reads. A row frozen when it was picked does.
+ */
 function printsAsBefore(p: Pick, row: unknown): boolean {
-  if (row === null || typeof row !== 'object') return true
-  let j = 0
-  for (const f in row) {
-    if (!Object.hasOwn(row, f)) continue
-    if (j === SAMPLE_FIELDS) break
-    if (f !== p.fields[j]) return false
+  if (p.frozen || row === null || typeof row !== 'object') return true
+  const { fields, values } = fieldsOf(p)
+  const keys = Object.keys(row)
+  const n = Math.min(keys.length, SAMPLE_FIELDS)
+  if (n !== fields.length) return false
+  for (let j = 0; j < n; j++) {
+    const f = keys[j]!
+    if (f !== fields[j]) return false
     const d = Object.getOwnPropertyDescriptor(row, f)
-    if (!Object.is(d === undefined ? undefined : 'value' in d ? d.value : ACCESSOR, p.values[j])) return false
-    j++
+    if (!Object.is(d === undefined ? undefined : 'value' in d ? d.value : ACCESSOR, values[j])) return false
   }
-  return j === p.fields.length
+  return true
 }
 
+/** Whether print `b`, made after `a`, prints as `a` does. */
 function samePrint(a: Print, b: Print): boolean {
   if (a.length !== b.length || a.picks.length !== b.picks.length) return false
   for (let i = 0; i < a.picks.length; i++) {
     const p = a.picks[i]!
     const q = b.picks[i]!
-    if (p.at !== q.at || !Object.is(p.row, q.row) || p.fields.length !== q.fields.length) return false
-    for (let j = 0; j < p.fields.length; j++) if (p.fields[j] !== q.fields[j] || !Object.is(p.values[j], q.values[j])) return false
+    if (p.at !== q.at || !Object.is(p.row, q.row)) return false
+    // (the same pick; or a row frozen when `a` picked it, which `b` picked later: it holds what it held)
+    if (p === q || p.frozen) continue
+    const x = fieldsOf(p)
+    const y = fieldsOf(q)
+    if (x.fields.length !== y.fields.length) return false
+    for (let j = 0; j < x.fields.length; j++) if (x.fields[j] !== y.fields[j] || !Object.is(x.values[j], y.values[j])) return false
   }
   return true
 }

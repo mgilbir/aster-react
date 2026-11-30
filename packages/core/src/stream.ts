@@ -21,7 +21,7 @@
  *
  * The stream owns a `ChartSession` and a spec. It never mutates the spec.
  */
-import { createChartSession, noteDeepFrozen, type ChartSession } from './session.js'
+import { createChartSession, evaluateWatchingHostRows, noteDeepFrozen, type ChartSession } from './session.js'
 import { installPart, partLoaded } from './engine-parts.js'
 import { applyPipelineWithPulse } from './incremental-engine.js'
 import { dict } from './util.js'
@@ -30,7 +30,6 @@ import { dataInputOf } from './spec-structure.js'
 import { diffRows, pulseChangeOf, type DataPulse, type DatasetPulse, type PulseChangeInput, type PulseRange, type RowDiff } from './pulse.js'
 import { AsterLimitError, type SpecLimits } from './limits.js'
 import { notATuple } from './data-format.js'
-import { checkChartRows } from './row-watch.js'
 import type { TextMetricsProvider } from './text-metrics.js'
 import type { RuntimeInput, SceneRoot, VgSpec } from './types.js'
 
@@ -827,12 +826,8 @@ export function createChartStream(given: VgSpec, options: StreamOptions = {}): C
       if (Object.keys(dataPulse).length) input.dataPulse = dataPulse
       if (Object.keys(dataChanges).length) input.dataChanges = dataChanges
       if (changedDatasets.length) input.changedDatasets = changedDatasets
-      try {
-        if (process.env.NODE_ENV !== 'production') checkChartRows(hostWatch, given, { ...(options.initial?.logger ? { logger: options.initial.logger } : {}) })
-      } catch (e) {
-        if (typeof process !== 'undefined') throw e
-      }
-      scene = session!.evaluate(spec, input)
+      // (the rows of the host's spec are looked at by the development row watch with the session's own: see evaluateWatchingHostRows)
+      scene = evaluateWatchingHostRows(session!, spec, input, { owner: hostWatch, spec: given, input: initial?.logger ? { logger: initial.logger } : {} })
     } catch (err) {
       rollback()
       throw err

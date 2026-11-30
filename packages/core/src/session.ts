@@ -33,6 +33,7 @@ import { expressionRegistryEpoch } from './expression.js'
 import { assertSpecDepth, checkSpecLimits, checkSceneLimits, createLimitClock, withLimits, activeMeter } from './limits.js'
 import { diffRows, type DataPulse } from './pulse.js'
 import { checkChartRows } from './row-watch.js'
+import type { Logger } from './logger.js'
 import type { CompiledChart, RuntimeInput, SceneRoot, VgSpec } from './types.js'
 
 /**
@@ -392,6 +393,24 @@ export interface ChartSessionOptions {
   runningView?: boolean
 }
 
+/** The rows a stream's host spec holds, to be watched by the evaluation about to start (see `evaluateWatchingHostRows`). */
+interface HostRows { owner: object; spec: unknown; input: { logger?: Logger } }
+let hostRows: HostRows | undefined
+
+/**
+ * `session.evaluate(spec, input)`, with the rows of `host.spec` -- the spec a stream was made from, which the stream evaluates a copy of --
+ * looked at by the development row watch (row-watch.ts) under `host.owner`, as the evaluation's own rows are, just before them and
+ * under the same check of the build: a stream's flush reads the environment once. Internal (stream.ts).
+ */
+export function evaluateWatchingHostRows(session: ChartSession, spec: VgSpec, input: RuntimeInput, host: HostRows): SceneRoot {
+  hostRows = host
+  try {
+    return session.evaluate(spec, input)
+  } finally {
+    hostRows = undefined
+  }
+}
+
 /** What a session that is no running view adds to an evaluation's input (see `continued`): nothing. */
 const NOTHING_RETAINED: Partial<RuntimeInput> = Object.freeze({})
 
@@ -536,9 +555,15 @@ export function createChartSession(options: ChartSessionOptions = {}): ChartSess
 
   const evaluateOnce = (spec: VgSpec, input: RuntimeInput = {}): SceneRoot => {
     const clock = activeMeter()?.clock ?? createLimitClock(input.limits)
-    // (development builds: rows changed in place since the last evaluation are warned about, see row-watch.ts)
+    // (development builds: rows changed in place since the last evaluation are warned about, see row-watch.ts; a stream's flush has
+    // the rows of its host's spec looked at first, under the same check: see `evaluateWatchingHostRows`)
+    const host = hostRows
+    hostRows = undefined
     try {
-      if (process.env.NODE_ENV !== 'production') checkChartRows(session, spec, input as never)
+      if (process.env.NODE_ENV !== 'production') {
+        if (host !== undefined) checkChartRows(host.owner, host.spec, host.input)
+        checkChartRows(session, spec, input as never)
+      }
     } catch (e) {
       if (typeof process !== 'undefined') throw e
     }
