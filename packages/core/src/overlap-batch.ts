@@ -53,8 +53,13 @@ export class SymbolLayers {
   /** Box tests made (the guard on the work per symbol reads it). */
   tests = 0
 
-  /** `cap`: the most members a layer may hold. */
-  constructor(private readonly cap = 1e9) {}
+  /**
+   * `cap`: the most members a layer may hold. `ordered`: never below the last layer, so that the layers are stretches of the run in
+   * its order (the run cut where a symbol meets one of the stretch). A canvas paints those faster: one fill of a stretch of nearby
+   * symbols costs less than one of a layer of symbols spread over the whole plot (measured in Chromium, 1 000 translucent symbols:
+   * 46 stretches 3.7 to 3.9 ms, 9 layers 4.0 to 4.3 ms), while an SVG element costs more than its path's length.
+   */
+  constructor(private readonly cap = 1e9, private readonly ordered = false) {}
 
   /**
    * Take `it` in as the next member and return its layer; -1, with nothing changed, when its ink cannot be bounded or spans more of
@@ -87,7 +92,7 @@ export class SymbolLayers {
       }
     }
     // the first layer above it with room (full layers are mostly the lowest ones, which `low` steps over)
-    let layer = Math.max(under + 1, this.low)
+    let layer = Math.max(under + 1, this.low, this.ordered ? this.sizes.length - 1 : 0)
     while (sizes[layer]! >= cap) layer++
     const index = layerOf.length
     layerOf.push(layer)

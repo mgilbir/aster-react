@@ -236,6 +236,40 @@ describe('the layers', () => {
   const runScene = (items: SceneItem[]): SceneRoot =>
     ({ width: W, height: H, padding: { top: 0, left: 0, right: 0, bottom: 0 }, items: [{ marktype: 'symbol', role: 'mark', items }] }) as unknown as SceneRoot
 
+  it('ordered: the layers are stretches of the run, cut where a symbol meets one of the stretch', () => {
+    const r = mulberry32(2)
+    const items = Array.from({ length: 1000 }, () => ({ x: 5 + r() * 590, y: 5 + r() * 390, size: 80, fill: 'steelblue', stroke: 'white', strokeWidth: 1 }) as unknown as SceneItem)
+    const layers = new SymbolLayers(undefined, true)
+    const boxes: number[][] = []
+    for (const it of items) {
+      const l = layers.add(it)
+      const box = padded(it)!
+      const last = layers.layerOf.length - 2
+      if (last >= 0) {
+        const top = layers.layerOf[last]!
+        // (the same stretch unless it meets a member of it, then the next)
+        const meets = boxes.some((b, j) => layers.layerOf[j] === top && meet(box, b))
+        expect(l).toBe(meets ? top + 1 : top)
+      }
+      boxes.push(box)
+    }
+    expect(layers.sizes.length).toBeGreaterThan(30)
+  })
+
+  it('canvas: a run of 1 000 stroked symbols is painted in stretches, a fill and a stroke each', () => {
+    const r = mulberry32(1)
+    const items = Array.from({ length: 1000 }, () => ({ x: 5 + r() * 230, y: 5 + r() * 230, size: 20, fill: 'steelblue', stroke: 'white', strokeWidth: 1 }) as unknown as SceneItem)
+    const c = new AlphaCanvas(W, H)
+    let fills = 0
+    const f = c.fill.bind(c)
+    c.fill = (...a: Parameters<AlphaCanvas['fill']>) => { fills++; return f(...a) }
+    renderSceneToCanvas(runScene(items), c)
+    const layers = new SymbolLayers(undefined, true)
+    for (const it of items) layers.add(it)
+    expect(fills).toBe(layers.sizes.length)
+    expect(fills).toBeLessThan(1000 / 4)
+  })
+
   it('canvas: a run painted in layers puts the pixels of one fill and stroke per symbol, whatever it overlaps', { timeout: 60_000 }, () => {
     const r = mulberry32(37)
     let batched = 0

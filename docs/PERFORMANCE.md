@@ -71,7 +71,8 @@ the browser).
   same-paint symbol runs batch into one fill or one stroke when that paints what one path per item paints (opaque,
   unblended, filled or stroked but not both; a translucent, blended or filled-and-stroked run is painted in layers, each
   symbol in the layer above every earlier one whose ink box meets its own, one path a layer: symbols of a layer cannot share
-  a pixel and overlapping ones keep their order; about 10 layers for 1 000 random symbols), and append-only streamed scenes paint just the new mark items.
+  a pixel and overlapping ones keep their order; about 10 SVG elements for 1 000 random symbols; the canvas keeps the layers to
+  stretches of the run, which it fills faster), and append-only streamed scenes paint just the new mark items.
 - **Incremental scales**: continuous and discrete domains are reused when a changeset provably cannot move
   them; append-only continuous updates patch the min/max census in O(appended) instead of rescanning. A discrete
   scale over data (ordinal colour, shape, size, strokeDash; band; point) keeps its object when its rows change and its

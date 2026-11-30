@@ -1249,11 +1249,11 @@ function renderSymbolRuns(items: SceneItem[], ctx: CanvasLike, defs: SceneDefs[]
     const first = its[0]!
     // (one path per run only where it paints what one path per item paints: an opaque, unblended run that fills or strokes, not
     // both -- render.ts `batchablePaint`, as the SVG batches; a run shares its paint key, so its first item speaks for it. A run
-    // that is not, goes in layers of items whose ink is apart, one path a layer, the layers in order: overlap-batch.ts)
+    // that is not, goes in stretches of items whose ink is apart, one path a stretch, in order: overlap-batch.ts `ordered`)
     if (first.angle || its.some((it) => isGradientPaint(it.fill) || isGradientPaint(it.stroke))) paintEach(its)
     else if (batchablePaint(first)) paintAsOne(its)
     else {
-      let layers = new SymbolLayers()
+      let layers = new SymbolLayers(undefined, true)
       let from = 0
       for (let i = 0; i <= its.length; i++) {
         if (i < its.length && layers.add(its[i]!) >= 0) continue
@@ -1266,7 +1266,7 @@ function renderSymbolRuns(items: SceneItem[], ctx: CanvasLike, defs: SceneDefs[]
           else paintEach(layer)
         }
         if (i < its.length) paintEach([its[i]!])
-        layers = new SymbolLayers()
+        layers = new SymbolLayers(undefined, true)
         from = i + 1
       }
     }
