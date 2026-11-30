@@ -119,6 +119,11 @@ const selectors: Record<'view' | 'scope', TextTable<SelectorTexts>> = {
   view: new TextTable('view selectors', 1024, 1_000_000), scope: new TextTable('scope selectors', 1024, 1_000_000),
 }
 
+/** What vega's code throws reading `key` off a null or undefined `v`. */
+const unread = (v: null | undefined, key: string | undefined): TypeError => new TypeError(`Cannot read properties of ${v} (reading '${key}')`)
+/** A refusal of the spec carrying what was thrown: its message, or its text. */
+const parseError = (e: unknown): SpecParseError => new SpecParseError(e instanceof Error ? e.message : String(e), { cause: e })
+
 /** The text of an expression given as a value of any type: a string as it is, anything else as its JSON. */
 const textOf = (v: unknown): string => (typeof v === 'string' ? v : stringValue(v) + '')
 
@@ -232,7 +237,7 @@ class Check {
         flow.connect(target, [hn])
       }
     } catch (e) {
-      throw new SpecParseError(e instanceof Error ? e.message : String(e), { cause: e })
+      throw parseError(e)
     }
   }
 
@@ -272,7 +277,7 @@ class Check {
       try {
         defs = parseEventSelectorString(selector, source)
       } catch (cause) {
-        throw new SpecParseError(cause instanceof Error ? cause.message : String(cause), { cause })
+        throw parseError(cause)
       }
       const texts: string[] = []
       this.collecting = texts
@@ -493,7 +498,7 @@ class Check {
   /** `parseSubParameter`: an object of the kind whose key it has, read through that kind's parameters. */
   private subParameters(item: unknown, kinds: NonNullable<TransformParam['sub']>, lambdas: string[]): void {
     const keys = Object.keys(kinds[0]?.key ?? {})
-    if (item == null) throw new TypeError(`Cannot read properties of ${item} (reading '${keys[0]}')`)
+    if (item == null) throw unread(item, keys[0])
     const o = item as Rec
     const kind = kinds.find((k) => Object.keys(k.key).every((key) => k.key[key] === o[key]))
     if (kind === undefined) throw new SpecParseError('Unsupported parameter: ' + stringValue(item))
@@ -583,7 +588,7 @@ class Check {
     const operators: Rec[] = []
     const streams: unknown[] = []
     for (const e of specList(events)) {
-      if (e == null) throw new TypeError(`Cannot read properties of ${e} (reading 'signal')`)
+      if (e == null) throw unread(e, 'signal')
       if (isObject(e) && (e.signal || e.scale)) operators.push(e)
       else streams.push(e)
     }
@@ -600,7 +605,7 @@ class Check {
       update = 'encode(item(),' + stringValue(h.encode) + ')'
     }
     if (typeof update === 'string') this.expression(update)
-    else if (update == null) throw new TypeError(`Cannot read properties of ${update} (reading 'expr')`)
+    else if (update == null) throw unread(update, 'expr')
     else {
       const u = update as Rec
       if (u.expr != null) this.expression(u.expr)
@@ -909,7 +914,7 @@ const propertyText = (p: unknown): string | null => (isObject(p) ? (() => { cons
 const colorText = (type: string, parts: unknown[]): string | null => {
   const texts: string[] = []
   for (const p of parts) {
-    if (p == null) throw new TypeError(`Cannot read properties of ${p === null ? 'null' : 'undefined'} (reading 'gradient')`)
+    if (p == null) throw unread(p, 'gradient')
     const t = entryCode(p)
     if (t === null) return null
     texts.push(t === VNULL ? '' : t)

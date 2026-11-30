@@ -259,11 +259,18 @@ interface LayeredRun { layers: SymbolLayers; firsts: number[]; ds: string[]; des
  * ones it was built from, all encoded at or before that generation, none at this one. Any other array is read item by item.
  */
 function chunkClean(items: SceneItem[], chunk: DenseChunk, from: number, to: number): boolean {
-  const a = items as SceneItem[] & { __engineItems?: true; __editGen?: number }
-  if (a.__engineItems === true && CURRENT_GEN != null && chunk.gen != null && chunk.gen < CURRENT_GEN && chunk.stamped
-    && (a.__editGen === undefined || a.__editGen <= chunk.gen)) return true
+  if (untouchedSince(items, chunk)) return true
   for (let j = from; j < to; j++) if (!isClean(items[j]!)) return false
   return true
+}
+/**
+ * Whether `items` is an array the engine advances in place that nothing was replaced in since `built` was made from it, in an
+ * earlier generation, of items that all carried one (`stamped`): see `chunkClean`.
+ */
+function untouchedSince(items: SceneItem[], built: { gen?: number | null; stamped: boolean }): boolean {
+  const a = items as SceneItem[] & { __engineItems?: true; __editGen?: number }
+  return a.__engineItems === true && CURRENT_GEN != null && built.gen != null && built.gen < CURRENT_GEN && built.stamped
+    && (a.__editGen === undefined || a.__editGen <= built.gen)
 }
 interface DenseCache { items: SceneItem[]; chunkSize: number; chunks: Map<number, DenseChunk> }
 // Cached per items array of a scene group: the runtime reuses the items array for
@@ -471,9 +478,7 @@ function symbolItems(items: SceneItem[]): { descs: DomDesc[]; appendFrom?: { pre
   // `chunkClean`): the items there are the ones the descriptors were built for, all clean now. Only the appended items are
   // read; the descriptors built last time for items of that generation are clean from this one on, as the full walk below
   // would mark them.
-  const a = items as SceneItem[] & { __engineItems?: true; __editGen?: number }
-  if (reuse !== null && a.__engineItems === true && CURRENT_GEN != null && reuse.gen != null && reuse.gen < CURRENT_GEN && reuse.stamped
-    && (a.__editGen === undefined || a.__editGen <= reuse.gen) && items.length >= reuse.keys.length) {
+  if (reuse !== null && untouchedSince(items, reuse) && items.length >= reuse.keys.length) {
     const { keys, descs } = reuse
     for (const i of reuse.dirty) descs[i]!.clean = true
     const dirty: number[] = []
@@ -1063,9 +1068,9 @@ function patchEl(el: Element, desc: DomDesc): void {
   }
   // Removals (have > want) and appends (want > have) — walk the tail via links.
   if (have > want.length) {
-    // Position cur at child index `want.length` (start of the tail to remove).
-    let tail = el.firstElementChild
-    for (let i = 0; i < want.length && tail != null; i++) tail = tail.nextElementSibling
+    // (the loop above left `cur` at child index `want.length`, the start of the tail to remove: a replacement takes the place of
+    // the child it replaces, and the sibling after it was read first)
+    let tail = cur
     while (tail != null) {
       const next = tail.nextElementSibling
       el.removeChild(tail)

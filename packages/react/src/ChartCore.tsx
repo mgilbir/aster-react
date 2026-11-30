@@ -21,7 +21,7 @@ import { validateDataChanges } from './dataChanges.js'
 import { SCALE_INFO_KEY, scalesFromSerialized, type SerializedScale } from './serialScales.js'
 import { SignalBinds, type SignalBindDef } from './binds.js'
 import {
-  checkSizeProp, createEventSignalStore, useControlledSignals, useDataInput, useLatest, useStableLogger, useStablePolicy, type EventSignalStore,
+  checkSizeProp, createEventSignalStore, sameDatasets, useControlledSignals, useDataInput, useLatest, useStableLogger, useStablePolicy, type EventSignalStore,
 } from './inputs.js'
 // The incremental DOM patcher ships as the `@aster-charts/core/dom` addon, which every chart needs. The canvas
 // renderer and the hit/signal event loop are NOT imported here: they arrive as the `canvas` and
@@ -163,18 +163,6 @@ function sameDatum(a: unknown, b: unknown): boolean {
     || subset(b as Record<string, unknown>, a as Record<string, unknown>)
 }
 
-/**
- * Whether `data` holds other rows than `prev`: a dataset added, removed, or given another rows array (`dataChanges` comes
- * with a new array). A `data` object made anew on every render with the same arrays is the same data.
- */
-function datasetsChanged(data: Record<string, unknown[]> | undefined, prev: Record<string, unknown[]> | undefined): boolean {
-  if (data === prev) return false
-  const a = data ?? {}
-  const b = prev ?? {}
-  const keys = Object.keys(a)
-  if (keys.length !== Object.keys(b).length) return true
-  return keys.some((k) => !Object.hasOwn(b, k) || a[k] !== b[k])
-}
 
 /** Two row lists with the same content (a store's few tuples, compared when a timer rewrote it). */
 function sameRows(a: unknown[] | undefined, b: unknown[]): boolean {
@@ -184,6 +172,12 @@ function sameRows(a: unknown[] | undefined, b: unknown[]): boolean {
 }
 
 /** True when the spec has `signal.on` event streams. */
+/** A value made on the first render and kept for the component's life (one ref, as the hook order counts it). */
+function useOnce<T>(make: () => T): T {
+  const ref = React.useRef<T | null>(null)
+  return (ref.current ??= make())
+}
+
 function hasEventStreams(scene: SceneRoot | null): boolean {
   const defs = (scene as { compiled?: { signalDefs?: Array<{ on?: unknown[] }> } } | null)?.compiled?.signalDefs
   return defs?.some((d) => (d.on?.length ?? 0) > 0) ?? false
@@ -421,9 +415,7 @@ function ChartView({
   const [dragRect, setDragRect] = React.useState<{ x: number; y: number; width: number; height: number } | null>(null)
   // The tooltip under the pointer: a store of its own, read by <ChartTooltip>, so a pointer move that only moves the tooltip renders
   // the tooltip and not the chart.
-  const tooltipStoreRef = React.useRef<TooltipStore | null>(null)
-  tooltipStoreRef.current ??= createTooltipStore()
-  const tooltipStore = tooltipStoreRef.current
+  const tooltipStore = useOnce(createTooltipStore)
   const [internalView, setInternalView] = React.useState<ViewDomain | null>(null)
   const [internalSelection, setInternalSelection] = React.useState<SelectValue | null>(null)
   const [hiddenLegend, setHiddenLegend] = React.useState<Map<string, HiddenLegendEntry>>(() => new Map())
@@ -528,9 +520,7 @@ function ChartView({
   const domainRaw = React.useMemo(() => viewToDomainRaw(currentView, positional), [currentView, positional])
 
   // The signal values events wrote, merged with the controlled `signals` prop when read (see `useControlledSignals`).
-  const signalStoreRef = React.useRef<EventSignalStore | null>(null)
-  if (signalStoreRef.current == null) signalStoreRef.current = createEventSignalStore()
-  const signalStore = signalStoreRef.current
+  const signalStore: EventSignalStore = useOnce(createEventSignalStore)
   const eventSignals = React.useSyncExternalStore(signalStore.subscribe, signalStore.get, signalStore.get)
   const mergedSignals = useControlledSignals(signals, eventSignals)
   const mergedSignalsRef = useLatest(mergedSignals)
@@ -544,15 +534,11 @@ function ChartView({
   // event loop reports their rows, which are kept here and handed back as inputs, so a store is a dataset like any
   // other and the evaluation after an edit is the one a fresh chart with those rows computes. They belong to the
   // spec they were edited under.
-  const dataStoreRef = React.useRef<DataStore | null>(null)
-  if (dataStoreRef.current == null) dataStoreRef.current = createDataStore()
-  const dataStore = dataStoreRef.current
+  const dataStore: DataStore = useOnce(createDataStore)
   const editedData = React.useSyncExternalStore(dataStore.subscribe, dataStore.get, dataStore.get) as Record<string, unknown[]>
   // The snapshots of the edited datasets that a `timer` stream made (a Vega-Lite `time` animation's next frame): a scene
   // they cause is a change of data that a `transition` animates, where an edit by input (a brush) is drawn at once.
-  const timerEditsRef = React.useRef<WeakSet<object> | null>(null)
-  timerEditsRef.current ??= new WeakSet()
-  const timerEdits = timerEditsRef.current
+  const timerEdits = useOnce(() => new WeakSet<object>())
   const inputData = React.useMemo(
     () => (Object.keys(editedData).length ? { ...(data ?? {}), ...editedData } : data),
     [data, editedData],
@@ -844,9 +830,7 @@ function ChartView({
   }, [reportProblem])
   // The animator draws into the <svg> and knows what it shows. Every draw goes through it (or tells it), so a
   // `transition` set later starts from the true picture.
-  const animatorRef = React.useRef<SceneAnimator | null>(null)
-  animatorRef.current ??= createSceneAnimator((svg, sc) => patchSceneDom(svg, sc, { denseMarks: false }), reportTransitionError)
-  const animator = animatorRef.current
+  const animator: SceneAnimator = useOnce(() => createSceneAnimator((svg, sc) => patchSceneDom(svg, sc, { denseMarks: false }), reportTransitionError))
   // the interpolation module loads as soon as the prop is set, so the first change of data can animate
   React.useEffect(() => {
     if (transitionOn) loadTransitions().catch((e: unknown) => reportTransitionError(toError(e)))
@@ -912,7 +896,7 @@ function ChartView({
           if (options !== null && !denseSvg && !domDenseRef.current) {
             const prev = committedInputsRef.current
             const dataChanged = prev !== null && (
-              datasetsChanged(data, prev.data as typeof data) || spec !== prev.spec
+              !sameDatasets(data, prev.data as typeof data) || spec !== prev.spec
               || (sceneOverride !== undefined && sceneOverride !== prev.sceneOverride)
               || (editedData !== prev.edited && timerEdits.has(editedData)))
             animator.draw(existing, displayScene, dataChanged ? options : null)
@@ -1675,7 +1659,7 @@ function ChartView({
     // dependent signal updates; otherwise (`interactive={false}`, `<SvgChart>`
     // without `interaction`) the value is applied as a signal override.
     // Listeners are notified either way.
-    // (as a bound input writes it: `setBoundSignal`, whose store is `signalStoreRef`'s, made once)
+    // (as a bound input writes it: `setBoundSignal`, whose store is made once)
     setSignal: (name, value) => { if (mountedRef.current) setBoundSignal(name, value) },
     getSignals: () => (mountedRef.current ? { ...mergedSignalsRef.current } : {}),
     }

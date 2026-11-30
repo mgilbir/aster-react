@@ -1573,9 +1573,7 @@ function scopedProjections(mark: CompiledMark, ctx: EvalContext, params: Record<
       registry.set(p.name, buildProjectionOf(inScope, p, true))
     } catch (e) {
       // (vega logs the one error that stopped the pass; what the pass would have found after it never ran)
-      refuseUnrecoverable(e)
-      ctx.failed = true
-      ctx.abort.failures.push({ path, axis: 0, projection: true, error: e })
+      failPass(ctx, { path, axis: 0, projection: true }, e)
       return { registry, failed: true }
     }
   }
@@ -3985,14 +3983,9 @@ function buildContentPass(
       // (its channels read what they read: the mark's key, which holds every name they hold, is as it was)
       const channels = ctx.prev?.channels.get(mark)
       if (channels !== undefined) ctx.draft.channels.set(mark, channels)
-      // (a named mark's items are what a later mark of `from: {data: <name>}` reads, as `evaluateMark` leaves them)
-      if (typeof mark.name === 'string') {
-        ctx.markItems.set(mark.name, (group.items ?? []) as SceneItem[])
-        ctx.markContainers.set(mark.name, group as unknown as { marktype: string; items: SceneItem[] })
-      }
-      // (its items are not encoded again: their gradients are the group's)
-      const keptGradients = GROUP_GRADIENTS.get(group)
-      if (keptGradients !== undefined) addDefs(ctx, keptGradients)
+      // (a named mark's items are what a later mark of `from: {data: <name>}` reads, as `evaluateMark` leaves them; its items are
+      // not encoded again: their gradients are the group's)
+      keepInstanceMark(mark, ctx, group)
       // (the numbers its items hold are kept with them)
       const key = numberedKey(mark, ctx)
       const kept = ctx.prev?.numbered.get(key)
@@ -5672,7 +5665,7 @@ function historyRun(
   } else if (!sameTuples(was.origins, given)) return undefined
   const params = historyParams(ctx, transforms)
   if (params === null || params.length !== was.params.length) return undefined
-  const changed = params.map((p, k) => p.length !== was.params[k]!.length || p.some((v, i) => !sameParam(v, was.params[k]![i])))
+  const changed = changedParams(params, was)
   const { runs, modified } = rerunsOf(plan, changed, upstream)
   ctx.modifiedFields.set(name, modified)
   // (only a pipeline that reads what a later step writes shows what its tuples carry; any other is the function of its input it was)
@@ -5712,7 +5705,7 @@ function historyRun(
     steps.push(rows)
   }
   const state: DatasetState = { fp, inputLength: given.length, steps, stepState: new Map(), historic: true }
-  state.history = { inputs: pinAll(inputs), ...(source !== undefined ? { origins: originsOf(rows) } : {}), params, rows, order }
+  state.history = historyOf(inputs, source, rows, params, order)
   stepCounts.ran += transforms.length
   return { rows, state }
 }
@@ -5771,6 +5764,16 @@ const sameParam = (a: unknown, b: unknown): boolean => Object.is(a, b) || (a !==
  * tuples were made in). A pipeline that took no history run notes what it modified for the datasets derived from it: everything its
  * steps write when its tuples are new (they are vega's added tuples), else what vega's run modifies.
  */
+/** A dataset's history: its inputs (or, derived by `source`, the tuples its rows stand for), what its steps read, its rows and their order. */
+function historyOf(inputs: readonly unknown[], source: string | undefined, rows: Row[], params: unknown[][], order: Float64Array | null): TupleHistory {
+  return { inputs: pinAll(inputs), ...(source !== undefined ? { origins: originsOf(rows) } : {}), params, rows, order }
+}
+
+/** For each step, whether the signal values it read are not the ones it read before (see `sameParam`). */
+function changedParams(params: readonly (readonly unknown[])[], was: TupleHistory): boolean[] {
+  return params.map((p, k) => p.length !== was.params[k]!.length || p.some((v, i) => !sameParam(v, was.params[k]![i])))
+}
+
 function recordHistory(
   ctx: EvalContext, name: string, transforms: readonly CompiledTransform[], inputs: readonly unknown[], source: string | undefined, given: readonly Row[],
   rows: Row[], state: DatasetState, prevDS: DatasetState | undefined,
@@ -5779,7 +5782,7 @@ function recordHistory(
   const plan = vegaPlan(transforms)
   const params = plan === null ? null : historyParams(ctx, transforms)
   if (plan === null || params === null) return
-  state.history = { inputs: pinAll(inputs), ...(source !== undefined ? { origins: originsOf(rows) } : {}), params, rows, order: historyPlan(transforms) === null ? null : creationOrder(given, rows) }
+  state.history = historyOf(inputs, source, rows, params, historyPlan(transforms) === null ? null : reorder(given, null, rows))
   // (what this run modified, when its tuples are the ones before: a derived dataset may carry its own history over them)
   const was = prevDS?.history
   const fromSource = source === undefined ? NO_FIELDS : ctx.modifiedFields.get(source) ?? null
@@ -5788,27 +5791,17 @@ function recordHistory(
   const same = was !== undefined && upstream !== null && !ctx.affected.has(name)
     && (source === undefined ? samePins(was.inputs, inputs) : sameTuples(was.origins, given)) && was.params.length === params.length
   if (!same) return
-  const changed = params.map((p, k) => p.length !== was!.params[k]!.length || p.some((v, i) => !sameParam(v, was!.params[k]![i])))
+  const changed = changedParams(params, was!)
   ctx.modifiedFields.set(name, rerunsOf(plan, changed, upstream!).modified)
 }
 
-/** The order the tuples of `rows` were made in (their index among `given`, by the tuple they stand for); null when one is not among them. */
-function creationOrder(given: readonly Row[], rows: readonly Row[]): Float64Array | null {
+/**
+ * The order the tuples of `out` were made in, `out` being the rows a step made of `rows` (whose order is `order`, or their index
+ * when null): by the tuple each stands for; null when one is not among them.
+ */
+function reorder(rows: readonly Row[], order: Float64Array | null, out: readonly Row[]): Float64Array | null {
   const made = new Map<object, number>()
-  for (let i = 0; i < given.length; i++) made.set(tupleOrigin(given[i]!), i)
-  const order = new Float64Array(rows.length)
-  for (let i = 0; i < rows.length; i++) {
-    const at = made.get(tupleOrigin(rows[i]!))
-    if (at === undefined) return null
-    order[i] = at
-  }
-  return order
-}
-
-/** The order the tuples of `out` were made in, `out` being the rows a step made of `rows` (whose order is `order`): by the tuple each stands for. */
-function reorder(rows: readonly Row[], order: Float64Array, out: readonly Row[]): Float64Array | null {
-  const made = new Map<object, number>()
-  for (let i = 0; i < rows.length; i++) made.set(tupleOrigin(rows[i]!), order[i]!)
+  for (let i = 0; i < rows.length; i++) made.set(tupleOrigin(rows[i]!), order === null ? i : order[i]!)
   const next = new Float64Array(out.length)
   for (let i = 0; i < out.length; i++) {
     const at = made.get(tupleOrigin(out[i]!))
@@ -6627,13 +6620,18 @@ function reusablePulse(
   if (key === undefined || prev.markKeys.get(mark) !== key) return null
   if (prev.fp !== ctx.draft.fp) {
     // (signals changed: none the mark reads, and the other datasets it reads must be as they were; see canReuseMarkGroup)
-    if (!followsChanges(ctx) || !cleanPass(ctx) || markReadsOf(mark, ctx.chart) === null) return null
-    for (const n of deps.names) if (n !== source && !sameRows(ctx, n)) return null
+    if (!followsChanges(ctx) || !cleanPass(ctx) || markReadsOf(mark, ctx.chart) === null || !othersSame(deps, source, ctx)) return null
   }
   for (const name of markScaleNames(mark, ctx.chart)) {
     if (ctx.scales.get(name) !== prev.scales.get(name)) return null
   }
   return pulse
+}
+
+/** Whether every dataset a mark reads besides `source` holds the rows it held in the evaluation before. */
+function othersSame(deps: { names: Iterable<string> }, source: string, ctx: EvalContext): boolean {
+  for (const n of deps.names) if (n !== source && !sameRows(ctx, n)) return false
+  return true
 }
 
 /** The bounds of one item of a mark, in the frame of the mark's group (vega's `item.bounds`). */
@@ -6734,8 +6732,7 @@ function reencodeChannels(mark: CompiledMark, ctx: EvalContext, prevGroup: Scene
   if (prev === undefined || record === undefined || prevGroup == null || record.encode !== encode || !samePin(record.rows, rows) || record.items.length !== rows.length) return null
   if (!cleanPass(ctx) || !followsChanges(ctx) || !sameRows(ctx, source) || mark.transform?.length || mark.sort || mark.type === 'image' || forceBound(mark, ctx.chart)) return null
   const deps = markDepsOf(mark, ctx.chart)
-  if (deps.allData) return null
-  for (const n of deps.names) if (n !== source && !sameRows(ctx, n)) return null
+  if (deps.allData || !othersSame(deps, source, ctx)) return null
   const channels = Object.keys(encode)
   if (channels.length !== record.keys.length) return null
   const changed: string[] = []
@@ -7090,21 +7087,8 @@ function markItemsOf(
       const reencoded = topLevel && encodeRows === rows && !meter && !reencodes ? reencodeChannels(mark, ctx, prevGroup, source, rows, update) : null
       if (reencoded !== null) {
         items = reencoded
-      } else if (meter) {
-        // Same loop with the clock sampled every 1024 items (limits ON only).
-        items = new Array<SceneItem>(encodeRows.length)
-        for (let i = 0; i < encodeRows.length; i++) {
-          const copy = copyTuple(encodeRows[i]!)
-          markTuple(copy)
-          const datum = PRIMITIVE_TUPLE in copy ? tupleDatum(copy) as Row : copy
-          const res = resolveEncodeSet(update, datum, ctx, mark.type, mark)
-          res.datum = datum
-          res.__gen = gen
-          items[i] = res
-          meter.tick('mark encoding')
-        }
       } else {
-        items = encodeRows.map((row) => {
+        const encodeRow = (row: Row): SceneItem => {
           const copy = copyTuple(row)
           markTuple(copy)
           // (a primitive tuple is the primitive itself to its item, as in vega)
@@ -7113,7 +7097,15 @@ function markItemsOf(
           res.datum = datum
           res.__gen = gen
           return res
-        })
+        }
+        if (meter) {
+          // Same loop with the clock sampled every 1024 items (limits ON only).
+          items = new Array<SceneItem>(encodeRows.length)
+          for (let i = 0; i < encodeRows.length; i++) {
+            items[i] = encodeRow(encodeRows[i]!)
+            meter.tick('mark encoding')
+          }
+        } else items = encodeRows.map(encodeRow)
       }
       if (topLevel && encodeRows === rows) recordChannels(mark, ctx, update, rows, items)
     }

@@ -373,22 +373,13 @@ function aggregatePulse(
   const from = input.from!
   const oldLen = input.to?.length ?? -1
   if (prevState.rowKey.length !== oldLen) return null
-  const dirty = new Set<string>()
-  for (let i = 0; i < from.length; i++) if (from[i]! < 0) dirty.add(groupKeyOf(rows[i]!, groupby))
-  if (input.to) for (let i = 0; i < input.to.length; i++) if (input.to[i]! < 0) dirty.add(prevState.rowKey[i]!)
   const modified = isModified(input)
-  for (const i of modified) {
-    if (i < 0 || i >= rows.length) return null
-    dirty.add(groupKeyOf(rows[i]!, groupby))
-    const old = from[i]!
-    if (old >= 0 && old < prevState.rowKey.length) dirty.add(prevState.rowKey[old]!)
-  }
+  const dirty = dirtyGroups(rows, groupby, from, input, prevState, modified)
+  if (dirty === null) return null
 
-  const rowKey = new Array<string>(rows.length)
   const keyToIdx = new Map<string, number[]>()
   for (let i = 0; i < rows.length; i++) {
     const k = groupKeyOf(rows[i]!, groupby)
-    rowKey[i] = k
     let arr = keyToIdx.get(k)
     if (!arr) keyToIdx.set(k, (arr = []))
     arr.push(i)
@@ -403,7 +394,6 @@ function aggregatePulse(
   const out: Row[] = []
   const outFrom: number[] = []
   const changed: number[] = []
-  const outIdx = new Map<string, number>()
   for (const k of outOrder) {
     const idxs = keyToIdx.get(k)!
     const oldIdx = prevState.outIdx.get(k)
@@ -415,7 +405,6 @@ function aggregatePulse(
       if (oldRow && rowsEqual(next, oldRow)) next = oldRow
     }
     const at = out.length
-    outIdx.set(k, at)
     outByKey.set(k, next)
     out.push(next)
     if (oldIdx != null) {
@@ -432,6 +421,23 @@ function aggregatePulse(
   return { rows: out, pulse: pulseOfMapping(outFrom, to, changed), state }
 }
 
+/**
+ * The groups a pulse touches: those of the rows it adds, of the old rows it removes, and of each modified row, before and after
+ * (null when a modified index is no row).
+ */
+function dirtyGroups(rows: Row[], groupby: string[], from: number[], input: StepPulse, prevState: AggState, modified: Set<number>): Set<string> | null {
+  const dirty = new Set<string>()
+  for (let i = 0; i < from.length; i++) if (from[i]! < 0) dirty.add(groupKeyOf(rows[i]!, groupby))
+  if (input.to) for (let i = 0; i < input.to.length; i++) if (input.to[i]! < 0) dirty.add(prevState.rowKey[i]!)
+  for (const i of modified) {
+    if (i < 0 || i >= rows.length) return null
+    dirty.add(groupKeyOf(rows[i]!, groupby))
+    const old = from[i]!
+    if (old >= 0 && old < prevState.rowKey.length) dirty.add(prevState.rowKey[old]!)
+  }
+  return dirty
+}
+
 /** Incremental joinaggregate: 1:1 with the input; only dirty groups re-derive. */
 function joinAggregatePulse(
   rows: Row[], t: CompiledTransform, tctx: StepTransformContext, sourceName: string,
@@ -442,16 +448,9 @@ function joinAggregatePulse(
   const from = input.from!
   const oldLen = input.to?.length ?? -1
   if (prevState.rowKey.length !== oldLen) return null
-  const dirty = new Set<string>()
-  for (let i = 0; i < from.length; i++) if (from[i]! < 0) dirty.add(groupKeyOf(rows[i]!, groupby))
-  if (input.to) for (let i = 0; i < input.to.length; i++) if (input.to[i]! < 0) dirty.add(prevState.rowKey[i]!)
   const modified = isModified(input)
-  for (const i of modified) {
-    if (i < 0 || i >= rows.length) return null
-    dirty.add(groupKeyOf(rows[i]!, groupby))
-    const old = from[i]!
-    if (old >= 0 && old < prevState.rowKey.length) dirty.add(prevState.rowKey[old]!)
-  }
+  const dirty = dirtyGroups(rows, groupby, from, input, prevState, modified)
+  if (dirty === null) return null
   const keyToIdx = new Map<string, number[]>()
   for (let i = 0; i < rows.length; i++) {
     const k = groupKeyOf(rows[i]!, groupby)
@@ -511,7 +510,6 @@ function aggregateAppendPulse(
   const outByKey = new Map(prevState.outByKey)
   const outIdx = new Map<string, number>()
   const out: Row[] = []
-  const outFrom: number[] = []
   const changed: number[] = []
   for (const k of outOrder) {
     const oldIdx = prevState.outIdx.get(k)
@@ -527,16 +525,13 @@ function aggregateAppendPulse(
     outIdx.set(k, at)
     outByKey.set(k, next)
     out.push(next)
-    if (oldIdx != null) {
-      outFrom.push(oldIdx)
-      if (next !== oldRow) changed.push(at)
-    } else outFrom.push(-1)
+    if (oldIdx != null && next !== oldRow) changed.push(at)
   }
   const state: AggState = {
     groupby, rowKey, keyToIdx, outOrder, outIdx, outByKey,
     groupStart: prevState.groupStart, groupSize: prevState.groupSize, out,
   }
-  void sourceName; void tctx; void outFrom
+  void sourceName; void tctx
   return { rows: out, pulse: appendPulse(prev.length, out.length, changed), state }
 }
 

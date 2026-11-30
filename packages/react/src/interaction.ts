@@ -175,11 +175,8 @@ export function selectionToPixels(
   const xScale = names.x != null ? info.scales.get(names.x) : undefined
   const yScale = names.y != null ? info.scales.get(names.y) : undefined
 
-  // Helper to call scale(value) for continuous scales
-  const scaleVal = (s: unknown, v: number): number => {
-    if (s == null) return NaN
-    return (s as { (arg: number): number })(v)
-  }
+  // Helper to call scale(value) for continuous scales (only called with a scale: see the guards below)
+  const scaleVal = (s: unknown, v: number): number => (s as { (arg: number): number })(v)
 
   let x = info.padding.left
   let y = info.padding.top

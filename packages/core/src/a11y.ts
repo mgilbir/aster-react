@@ -176,9 +176,7 @@ function summaryBox(group: SceneGroup, items: SceneItem[], gx: number, gy: numbe
 let READ_VALUE = 0
 let READ_LOW = 0
 let READ_LABEL: string | undefined
-/** The pieces of the caption being read (scratch, emptied after each datum; a tree made inside a tree's callback has its own). */
-const LABEL_PARTS: string[] = []
-/** How many `buildA11yTree` calls are running (a host's callback -- `isSelected`, a field's `toString` -- may make another tree). */
+/** How many `buildA11yTree` calls are running (a host's callback -- `isSelected`, a field's `toString` -- may make another tree: see `occurrencesFor`). */
 let depth = 0
 
 /**
@@ -196,7 +194,7 @@ function readDatum(rec: Record<string, unknown>, label: boolean): boolean {
   let h2 = 0x41c6ce57
   let any = false
   let n = label ? 0 : 4
-  const parts = depth > 1 ? [] : LABEL_PARTS
+  const parts: string[] = []
   for (const k of Object.keys(rec)) {
     const v = rec[k]
     const type = typeof v
@@ -238,7 +236,6 @@ function readDatum(rec: Record<string, unknown>, label: boolean): boolean {
   }
   // (joined, not added up: one flat text kept with the node, where a sum is a tree of the pieces)
   READ_LABEL = parts.length ? parts.join('') : undefined
-  parts.length = 0
   // (hash53's final mix: the key is `d` and this number in base 36, see svg-defs.ts)
   h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909)
   h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909)
