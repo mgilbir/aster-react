@@ -2,7 +2,7 @@
  * The ids and captions of the accessible tree's mark nodes, made in one pass over each datum (perf lane `a11y`, 2026-11-30): they
  * are the values the tree gave before, for every kind of field, and the work that made them twice is not done again.
  */
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { base36, buildA11yTree } from './a11y.js'
 import { hash53 } from './svg-defs.js'
 import type { SceneRoot } from './types.js'
@@ -144,5 +144,16 @@ describe('the work a mark item node costs', () => {
     const counted = items(50).map((it) => ({ ...it, datum: new Proxy(it.datum as object, { ownKeys: (t) => { asked++; return Reflect.ownKeys(t) } }) }))
     buildA11yTree(sceneOf(counted), new Map(), { summaryThreshold: 1e9 })
     expect(asked).toBe(50)
+  })
+
+  it('counts repeated data without a map entry per item', () => {
+    const spy = vi.spyOn(Map.prototype, 'set')
+    try {
+      const tree = buildA11yTree(sceneOf(items(1000)), new Map(), { summaryThreshold: 1e9 })
+      expect(tree.nodes.length).toBe(1000)
+      expect(spy.mock.calls.length).toBeLessThan(50)
+    } finally {
+      spy.mockRestore()
+    }
   })
 })
