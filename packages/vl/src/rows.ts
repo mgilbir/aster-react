@@ -34,6 +34,9 @@ export const MAX_SPEC_DEPTH = 1000
 /** Rows: the `values` of a `data` object (a view's `data`, a lookup's `from.data`) and every entry of `datasets`. */
 const isPayload = (parentKey: string, key: string): boolean => (parentKey === 'data' && key === 'values') || parentKey === 'datasets'
 
+/** The mark of an object whose copy is being made (cloneSpecStructure). */
+const OPEN: unique symbol = Symbol('open')
+
 const isPlain = (v: object): boolean => {
   if (Array.isArray(v)) return true
   const proto = Object.getPrototypeOf(v)
@@ -50,52 +53,40 @@ const isPlain = (v: object): boolean => {
  */
 export function cloneSpecStructure(input: unknown, payloads: RowPayloads, arming?: SpecArming, plainAtRoot?: ReadonlySet<string>): Obj {
   if (input === null || typeof input !== 'object' || Array.isArray(input)) throw new VLCompileError('a Vega-Lite spec must be a JSON object')
-  // (what is copied as plain data is remembered apart: one object of the input is never both armed and plain in the copy)
+  // (what is copied as plain data is remembered apart: one object of the input is never both armed and plain in the copy. An object
+  // being copied - from the root down to here - is remembered as OPEN until its copy is made: one met again then is a cycle. Plain
+  // copying only happens below the root's plain properties, so an object open in the armed copy can be met again there, never the
+  // other way round)
   const memoArmed = new Map<object, unknown>()
   const memoPlain = new Map<object, unknown>()
-  // (the objects being copied, from the root down to here: one met again among them is a cycle)
-  const open = new Set<object>()
-  let depth = 0
   // (inside a property copied as plain data)
   let plain = false
-  const copy = (v: unknown, parentKey: string, key: string): unknown => {
-    if (v !== null && typeof v === 'object' && isPayload(parentKey, key)) {
-      payloads.add(v)
-      return v
-    }
-    if (v !== null && typeof v === 'object') {
-      if (open.has(v)) throw new VLCompileError('a Vega-Lite spec cannot contain itself (it holds a cycle)')
-      if (depth >= MAX_SPEC_DEPTH) throw new VLCompileError(`a Vega-Lite spec nested deeper than ${MAX_SPEC_DEPTH} is not supported`)
-    }
-    if (v === null || typeof v !== 'object' || (plain ? memoPlain : memoArmed).has(v)) return copyValue(v, key)
-    open.add(v)
-    depth++
-    try {
-      return copyValue(v, key)
-    } finally {
-      depth--
-      open.delete(v)
-    }
-  }
-  const copyValue = (v: unknown, key: string): unknown => {
+  // (a throw ends the whole copy, so nothing below restores `plain` or the OPEN marks on the way out of one)
+  const copy = (v: unknown, parentKey: string, key: string, depth: number): unknown => {
     if (v === null || typeof v !== 'object') {
       // (structuredClone refuses functions and symbols wherever they are)
       if (typeof v === 'function' || typeof v === 'symbol') return structured(v)
       return v
     }
+    if (isPayload(parentKey, key)) {
+      payloads.add(v)
+      return v
+    }
     const memo = plain ? memoPlain : memoArmed
     const seen = memo.get(v)
+    if (seen === OPEN || (plain && memoArmed.get(v) === OPEN)) throw new VLCompileError('a Vega-Lite spec cannot contain itself (it holds a cycle)')
+    if (depth >= MAX_SPEC_DEPTH) throw new VLCompileError(`a Vega-Lite spec nested deeper than ${MAX_SPEC_DEPTH} is not supported`)
     if (seen !== undefined) return seen
     if (!isPlain(v)) {
       const out = structured(v)
       memo.set(v, out)
       return out
     }
+    memo.set(v, OPEN)
     const arms = arming !== undefined && !plain
     if (Array.isArray(v)) {
       const out: unknown[] = new Array(v.length)
-      for (let i = 0; i < v.length; i++) if (i in v) out[i] = copy(v[i], key, '')
-      // (a cycle is refused before it is met again, so an object is remembered once it is made)
+      for (let i = 0; i < v.length; i++) if (i in v) out[i] = copy(v[i], key, '', depth + 1)
       memo.set(v, out)
       if (arms) arming.array(out)
       return out
@@ -108,20 +99,18 @@ export function cloneSpecStructure(input: unknown, payloads: RowPayloads, arming
     for (let i = 0; i < keys.length; i++) {
       const k = keys[i]!
       // (the root's plain properties: their whole value is copied as data)
-      const enter = plainAtRoot !== undefined && depth === 1 && plainAtRoot.has(k) && !plain
-      if (enter) plain = true
-      try {
-        values[i] = copy((v as Obj)[k], key, k)
-      } finally {
-        if (enter) plain = false
-      }
+      if (plainAtRoot !== undefined && depth === 0 && !plain && plainAtRoot.has(k)) {
+        plain = true
+        values[i] = copy((v as Obj)[k], key, k, depth + 1)
+        plain = false
+      } else values[i] = copy((v as Obj)[k], key, k, depth + 1)
     }
     if (arms) arming.object(out, keys, values)
     else for (let i = 0; i < keys.length; i++) out[keys[i]!] = values[i]
     memo.set(v, out)
     return out
   }
-  const root = copy(input, '', '') as Obj
+  const root = copy(input, '', '', 0) as Obj
   if (arming !== undefined) arming.root(root)
   return root
 }

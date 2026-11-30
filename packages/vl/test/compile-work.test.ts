@@ -10,6 +10,8 @@ import { consumeAll, consumeWalks, ignore, withConsumption } from '../src/consum
 import { namesReadCount, refuseUndeclaredNames } from '../src/declared.js'
 import { dict } from '../src/names.js'
 import { checkSchema, plansMade } from '../src/schema.js'
+import { cloneSpecStructure } from '../src/rows.js'
+import { ARMING } from '../src/consume.js'
 
 const enc = { x: { field: 'x', type: 'quantitative' }, y: { field: 'y', type: 'quantitative' }, color: { field: 'g', type: 'nominal' } }
 const SPECS: Record<string, Record<string, unknown>> = {
@@ -72,5 +74,29 @@ describe('the consumption check walks only what holds something', () => {
       consumeAll({ x: 1 })
       expect(consumeWalks() - before).toBe(1)
     })
+  })
+})
+
+describe('the copy of the spec remembers each object once', () => {
+  it('copying a spec keeps no set of open objects beside its memo (a cycle is found through the memo)', () => {
+    const adds = { n: 0 }
+    const plainAtRoot = new Set(['config'])
+    const payloads = new Set<object>()
+    const add = Set.prototype.add
+    Set.prototype.add = function (this: Set<unknown>, v: unknown) { adds.n++; return add.call(this, v) } as typeof add
+    try {
+      for (const spec of Object.values(SPECS)) withConsumption(() => cloneSpecStructure(spec, payloads, ARMING, plainAtRoot))
+    } finally {
+      Set.prototype.add = add
+    }
+    expect(adds.n).toBe(0)
+  })
+  it('a cycle, also one through the config, is still refused', () => {
+    const spec: Record<string, any> = { ...SPECS.point, config: {} }
+    spec.config.me = spec
+    expect(() => withConsumption(() => cloneSpecStructure(spec, new Set(), ARMING, new Set(['config'])))).toThrow(/cannot contain itself/)
+    const inner: Record<string, any> = { a: {} }
+    inner.a.b = inner
+    expect(() => withConsumption(() => cloneSpecStructure({ ...SPECS.point, usermeta: inner }, new Set(), ARMING, new Set(['config'])))).toThrow(/cannot contain itself/)
   })
 })
