@@ -210,9 +210,12 @@ describe('the screen\'s own analysis is bounded by the evaluation (child process
     marks: [{ type: 'rect', from: { data: 't' } }] }`
   it('forty distinct heavy patterns under maxTimeMs 200 stop within the budget, not after 40 analyses', async () => {
     // (two bounds apply under maxTimeMs and the first to run out stops it: the clock, or the evaluation's step budget; which of the
-    // two it is depends on how fast the machine runs the analysis, so the test holds the guarantee, not the bound)
+    // two it is depends on how fast the machine runs the analysis, so the test holds the guarantee, not the bound. The clock is read
+    // by the screen every CLOCK_EVERY steps and by each transform before it runs: when the deadline passes after an analysis's last
+    // tick, it is the next formula's own check that stops the evaluation, and the error names the transform. Seen once on CI's latest
+    // Node, 2026-11-30. The guarantee is the assertion below: the evaluation stops within the budget)
     const r = await attack(`core.renderSpec(${spec(40)}, { limits: { maxTimeMs: 200 } })`)
-    expectLimit(r, /maxTimeMs exceeded during regular expression screening|regexSafety: the screen's analysis of this evaluation's patterns passed \d+ steps/)
+    expectLimit(r, /maxTimeMs exceeded during (regular expression screening|transform formula)|regexSafety: the screen's analysis of this evaluation's patterns passed \d+ steps/)
     expect(r.cpuMs).toBeLessThan(200 + SLACK_MS)
   }, 30_000)
   it('without maxTimeMs, the analysis of all the patterns of an evaluation is bounded by SCREEN_STEPS', async () => {
