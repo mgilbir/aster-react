@@ -148,18 +148,10 @@ export function translatePathData(d: string, dx: number, dy: number): string {
     }
     for (let k = 1; k < c.length; k++) {
       const v = c[k] as number
-      if (k > 1) out += ','
-      let moves = false
-      let axisX = true
-      if (absolute) {
-        switch (type) {
-          case 'a': moves = k >= 6; axisX = k === 6; break // rx ry rotation large-arc sweep x y: only the endpoint moves
-          case 'h': moves = true; break
-          case 'v': moves = true; axisX = false; break
-          default: moves = true; axisX = k % 2 === 1
-        }
-      }
-      out += moves ? round3(v + (axisX ? dx : dy)) : String(v)
+      // (the axis the argument moves on: 1 x, 2 y, 0 none -- a relative one; an arc's rx ry rotation large-arc sweep, only its end
+      // point moves; every other absolute argument alternates x, y)
+      const axis = !absolute ? 0 : type === 'a' ? (k === 6 ? 1 : k === 7 ? 2 : 0) : type === 'h' ? 1 : type === 'v' ? 2 : 2 - (k % 2)
+      out += (k > 1 ? ',' : '') + (axis ? round3(v + (axis === 1 ? dx : dy)) : String(v))
     }
   }
   return out
@@ -670,6 +662,16 @@ function linkedFirst(items: SceneItem[], desc: DomDesc): DomDesc {
   return items.length ? linked(items[0]!, desc) : desc
 }
 
+/**
+ * The descriptors of items drawn as one element each, `tag` with the attributes `write` writes, in the items' order, an item `keep`
+ * refuses left out: each item's is cached (`cachedDesc`), and made only for an item whose descriptor is rebuilt.
+ */
+function itemElements(items: readonly SceneItem[], tag: string, write: (it: SceneItem, w: AttrSink) => void, keep?: (it: SceneItem) => boolean): DomDesc[] {
+  const out: DomDesc[] = []
+  for (const it of items) if (!keep || keep(it)) out.push(cachedDesc(it, () => linked(it, { tag, attrs: pairs((w) => write(it, w)), clean: isClean(it) })))
+  return out
+}
+
 function markItems(group: SceneGroup, type: string, options?: DomRenderOptions): DomDesc[] {
   // (a line, an area and a trail are one element drawn through the items in their order; the items of the other marks are one
   // element each, in the order vega paints them: paint-order.ts -- a reordered copy, which the caches keyed by the engine's array
@@ -696,63 +698,27 @@ function markItems(group: SceneGroup, type: string, options?: DomRenderOptions):
       if (appendFrom) APPEND_OF.set(descs, appendFrom)
       return descs
     }
-    case 'rect': {
+    case 'rect':
       // vega paints a rect only when it has a fill or stroke, in item order.
-      const out: DomDesc[] = []
-      for (let i = 0; i < items.length; i++) {
-        const it = items[i]!
-        if (!rectIsPainted(it)) continue
-        // (the path is built only for an item whose descriptor is rebuilt: a clean item's is reused as it is)
-        out.push(cachedDesc(it, () => linked(it, { tag: 'path', attrs: pairs((w) => rectPathAttrs(it, rectItemPath(it)!, w)), clean: isClean(it) })))
-      }
-      return out
-    }
-    case 'circle': {
-      const out: DomDesc[] = []
-      for (const it of items) {
-        if (it.x == null || it.y == null) continue
-        out.push(cachedDesc(it, () => linked(it, { tag: 'circle', attrs: pairs((w) => circleAttrs(it, w)), clean: isClean(it) })))
-      }
-      return out
-    }
+      // (the path is built only for an item whose descriptor is rebuilt: a clean item's is reused as it is)
+      return itemElements(items, 'path', (it, w) => rectPathAttrs(it, rectItemPath(it)!, w), rectIsPainted)
+    case 'circle':
+      return itemElements(items, 'circle', circleAttrs, (it) => it.x != null && it.y != null)
     case 'rule':
-      return items.map((it) => cachedDesc(it, () => {
+      return itemElements(items, 'line', (it, w) => {
         const [x, y, x2, y2] = ruleEnds(it)
-        return linked(it, {
-          tag: 'line',
-          attrs: pairs((w) => { itemDatumAttr(it, w); lineElementAttrs(x, y, x2, y2, it, w) }),
-          clean: isClean(it),
-        })
-      }))
-    case 'text': {
-      const out: DomDesc[] = []
-      for (const it of items) {
-        const d = cachedDesc(it, () => {
-          const t = textDesc(it)
-          return linked(it, t)
-        })
-        out.push(d)
-      }
-      return out
-    }
+        itemDatumAttr(it, w)
+        lineElementAttrs(x, y, x2, y2, it, w)
+      })
+    case 'text':
+      return items.map((it) => cachedDesc(it, () => linked(it, textDesc(it))))
     case 'path':
-    case 'shape': {
-      const out: DomDesc[] = []
-      for (const it of items) {
-        out.push(cachedDesc(it, () => linked(it, { tag: 'path', attrs: pairs((w) => pathItemAttrs(it, w, type)), clean: isClean(it) })))
-      }
-      return out
-    }
-    case 'image': {
-      const out: DomDesc[] = []
-      for (const it of items) {
-        if ((it as { urlDenied?: boolean }).urlDenied) continue
-        out.push(cachedDesc(it, () => linked(it, { tag: 'image', attrs: pairs((w) => imageAttrs(it, w)), clean: isClean(it) })))
-      }
-      return out
-    }
+    case 'shape':
+      return itemElements(items, 'path', (it, w) => pathItemAttrs(it, w, type))
+    case 'image':
+      return itemElements(items, 'image', imageAttrs, (it) => !(it as { urlDenied?: boolean }).urlDenied)
     case 'arc':
-      return items.map((it) => cachedDesc(it, () => linked(it, { tag: 'path', attrs: pairs((w) => arcItemAttrs(it, w)), clean: isClean(it) })))
+      return itemElements(items, 'path', arcItemAttrs)
     default:
       return []
   }
@@ -836,9 +802,7 @@ function runDesc(n: SvgRun, clips: ClipCollector, options: DomRenderOptions | un
 }
 
 function sameRun(a: readonly SceneGroup[], b: readonly SceneGroup[]): boolean {
-  if (a.length !== b.length) return false
-  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false
-  return true
+  return a.length === b.length && a.every((g, i) => g === b[i])
 }
 
 /** The descriptors of a structure tree (render.ts `childNodes`), attributes before children as the string renderer writes them. */
