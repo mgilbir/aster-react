@@ -68,8 +68,11 @@ interface Rec {
 }
 
 interface Tracking {
-  /** the armed spec */
-  root: object | undefined
+  /**
+   * the armed spec's record (not the spec: the compile edits its copy in place and hangs what it makes on it, which the refusal does not
+   * need - it walks the spec as it was, through the records - and which this would keep alive to the end of the compile)
+   */
+  root: Rec | undefined
   /** how many armed properties are not consumed yet */
   unread: number
   /** each armed array -> its elements as they were armed (the compile may edit the array; the refusal walks the spec as it was) */
@@ -79,14 +82,40 @@ interface Tracking {
 
 let active: Tracking | undefined
 
-/** Where an object keeps its record: one hidden (non-enumerable, symbol-keyed) property. */
-const REC = Symbol('aster.vl.consume')
-type Tracked = { [REC]?: Rec }
-const recOf = (obj: object): Rec | undefined => (obj as Tracked)[REC]
-
-function attach(obj: object, rec: Rec): void {
-  Object.defineProperty(obj, REC, { value: rec, writable: true, enumerable: false, configurable: true })
+/**
+ * Where an object keeps its record: a private field stamped onto it (the base constructor returns the object it is given, so the
+ * subclass's field lands on that object). It is invisible to everything a compile does with the object - `Object.keys`, a spread,
+ * `JSON.stringify`, its symbols - and putting it there is an ordinary property add, not a `defineProperty`.
+ */
+class ReturnsItsArgument {
+  constructor(o: object) {
+    return o as ReturnsItsArgument
+  }
 }
+class Recorded extends ReturnsItsArgument {
+  #rec: Rec
+  private constructor(o: object, rec: Rec) {
+    super(o)
+    this.#rec = rec
+  }
+
+  static attach(o: object, rec: Rec): void {
+    if (#rec in o) (o as Recorded).#rec = rec
+    else new Recorded(o, rec)
+  }
+
+  static of(o: object): Rec | undefined {
+    return #rec in o ? (o as Recorded).#rec : undefined
+  }
+
+  /** The record of the object an accessor was read on (`o`, or, read through a prototype, the object below it that has one). */
+  static at(o: object): Rec {
+    while (!(#rec in o)) o = Object.getPrototypeOf(o) as object
+    return (o as Recorded).#rec
+  }
+}
+const recOf = Recorded.of
+const attach = Recorded.attach
 
 /** Run `f` (one compile pass) with consumption tracking: `ARMING` and the primitives act on this pass's spec. */
 export function withConsumption<T>(f: () => T): T {
@@ -116,28 +145,31 @@ function consumeAt(r: Rec, i: number): void {
   if (trace !== undefined) trace(pathOf(o.t, o, j), new Error().stack)
 }
 
-/** One accessor per key name, shared by every tracked object (objects of one shape share one hidden class): it reads the object's record. */
-const ACCESSORS = new Map<string, PropertyDescriptor>()
-function accessorFor(key: string): PropertyDescriptor {
-  let d = ACCESSORS.get(key)
+/**
+ * One accessor per key name and entry index, shared by every tracked object (objects of one shape share one hidden class): it reads
+ * entry `i` of the object's record, which is the key's live entry (the accessor of a key is put on its object with its newest entry).
+ */
+const ACCESSORS = new Map<string, PropertyDescriptor[]>()
+function accessorFor(key: string, i: number): PropertyDescriptor {
+  let byIndex = ACCESSORS.get(key)
+  if (byIndex === undefined) ACCESSORS.set(key, (byIndex = []))
+  let d = byIndex[i]
   if (d === undefined) {
     d = {
       enumerable: true,
       configurable: true,
-      get(this: Tracked): unknown {
-        const r = this[REC]!
-        const i = r.keys.lastIndexOf(key)
+      get(this: object): unknown {
+        const r = Recorded.at(this)
         if ((r.flags[i]! & DONE) === 0 && (active !== r.t || r.t.peeking === 0)) consumeAt(r, i)
         return r.values[i]
       },
       // (a write: the property becomes ordinary data, and what it held is not consumed by it)
-      set(this: Tracked, v: unknown): void {
-        const r = this[REC]!
-        r.flags[r.keys.lastIndexOf(key)]! |= STALE
+      set(this: object, v: unknown): void {
+        Recorded.at(this).flags[i]! |= STALE
         Object.defineProperty(this, key, { value: v, writable: true, enumerable: true, configurable: true })
       },
     }
-    ACCESSORS.set(key, d)
+    byIndex[i] = d
   }
   return d
 }
@@ -189,7 +221,7 @@ export const ARMING: SpecArming = {
       } else {
         flags[i] = TRACKED
         t.unread++
-        Object.defineProperty(out, key, accessorFor(key))
+        Object.defineProperty(out, key, accessorFor(key, i))
       }
     }
   },
@@ -201,7 +233,7 @@ export const ARMING: SpecArming = {
     t.arrays.set(a, { elements: a.slice(), holds: h })
   },
   root(o) {
-    if (active !== undefined) active.root = o
+    if (active !== undefined) active.root = recOf(o)
   },
 }
 
@@ -278,6 +310,9 @@ function liveEntry(t: Tracking, r: Rec | undefined, obj: Obj, key: string): numb
   if (r === undefined || r.t !== t) return -1
   const i = r.keys.lastIndexOf(key)
   if (i < 0 || (r.flags[i]! & STALE) !== 0 || (i < r.armed && (r.flags[i]! & TRACKED) === 0)) return -1
+  // (what is consumed stays consumed: a copy of it, or a later read, has nothing left to record, so the property is data from here on)
+  const consumed = i < r.armed ? (r.flags[i]! & CONSUMED) !== 0 : (r.from![i]!.flags[r.at![i]!]! & CONSUMED) !== 0
+  if (consumed) return -1
   return peekAt(t, obj, key) === r.values[i] ? i : -1
 }
 
@@ -296,7 +331,7 @@ function track(t: Tracking, dst: Obj, key: string, value: unknown, r: Rec, i: nu
   d.flags.push(0)
   ;(d.from ??= [])[k] = o
   ;(d.at ??= [])[k] = j
-  Object.defineProperty(dst, key, accessorFor(key))
+  Object.defineProperty(dst, key, accessorFor(key, k))
 }
 
 /** Copy `src[key]` onto `dst[as]`, still standing for what `src[key]` stands for. */
@@ -415,10 +450,18 @@ export function ignoreUnread(obj: Obj, why: string, only?: readonly string[]): v
   }
 }
 
+/** How many walks `consumeAll` has made (a test counts them: a value with nothing below it takes none). */
+export function consumeWalks(): number {
+  return walks
+}
+let walks = 0
+
 /** Consume everything below `node`: it is forwarded to Vega as it is. */
 export function consumeAll(node: unknown): void {
   const t = active
-  if (t === undefined) return
+  // (a value that holds nothing - most of what `ignore` is given is absent or a scalar - has nothing below it to consume)
+  if (t === undefined || node === null || typeof node !== 'object') return
+  walks++
   const seen = new Set<object>()
   const visit = (n: unknown): void => {
     if (n === null || typeof n !== 'object' || seen.has(n)) return
@@ -452,14 +495,16 @@ function walkArmed(t: Tracking, f: (r: Rec, i: number, path: string) => void): v
       return
     }
     const r = recOf(node)
-    if (r === undefined || r.t !== t) return
+    if (r !== undefined && r.t === t) entries(r, path)
+  }
+  const entries = (r: Rec, path: string): void => {
     for (let i = 0; i < r.armed; i++) {
       const at = path ? `${path}.${r.keys[i]!}` : r.keys[i]!
       f(r, i, at)
       if ((r.flags[i]! & TRACKED) === 0) visit(r.values[i], at)
     }
   }
-  visit(t.root, '')
+  if (t.root !== undefined && t.root.t === t) entries(t.root, '')
 }
 
 /** The path of the armed entry `j` of `o`. */
