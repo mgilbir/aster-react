@@ -357,38 +357,12 @@ export const HARD_MAX_SPEC_NODES = 5_000_000
  * `values` arrays (inline data rows are data, not spec structure) and costs one pass over the spec's objects.
  */
 export function assertSpecDepth(spec: unknown): void {
-  const nodes: unknown[] = [spec]
-  const depths: number[] = [0]
-  let visited = 0
-  while (nodes.length) {
-    const v = nodes.pop()
-    const d = depths.pop()!
-    if (v === null || typeof v !== 'object') continue
-    if (d > HARD_MAX_SPEC_DEPTH) {
-      throw limitViolation(`maxDepth ${d} > ${HARD_MAX_SPEC_DEPTH} (spec nesting; a built-in ceiling that applies even without limits, or the spec contains a cycle)`)
-    }
-    if (++visited > HARD_MAX_SPEC_NODES) {
-      throw limitViolation(`spec size > ${HARD_MAX_SPEC_NODES} objects (a built-in ceiling that applies even without limits; the spec may share sub-objects)`)
-    }
-    if (Array.isArray(v)) {
-      for (let i = 0; i < v.length; i++) {
-        const x = v[i]
-        if (x !== null && typeof x === 'object') { nodes.push(x); depths.push(d + 1) }
-      }
-    } else {
-      for (const key in v as Record<string, unknown>) {
-        const x = (v as Record<string, unknown>)[key]
-        if (x === null || typeof x !== 'object') continue
-        if (key === 'values' && Array.isArray(x)) continue
-        nodes.push(x)
-        depths.push(d + 1)
-      }
-    }
-  }
+  // (one walk for both: what it says of the values is for the session's skeleton)
+  assertSpecDepthIsPlain(spec)
 }
 
 /**
- * {@link assertSpecDepth} (the same walk: the same objects in the same order, the same errors), answering as well whether every value
+ * {@link assertSpecDepth}'s walk (the objects it visits, in its order, with its errors), answering as well whether every value
  * it met is plain JSON data that `JSON.stringify` writes as itself -- for the session's skeleton (session.ts `skeletonOf`), which can
  * then be written without a replacer. Plain: a finite number other than `-0`; a string that does not start with a NUL; a boolean,
  * `null`, or a property holding `undefined` (JSON leaves it out); no `undefined` (or hole) in an array; no function, symbol or bigint;

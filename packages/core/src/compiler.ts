@@ -137,7 +137,7 @@ export function compileChart(givenSpec: VgSpec): CompiledChart {
   const out: Partial<CompiledChart> = {}
   const asks = tupleQuestions(tuples)
   if (asks !== undefined) out.callsIsTuple = asks
-  if (tuples.compares) out.comparesTuples = true
+  if (tuples & COMPARES) out.comparesTuples = true
   if (regexSites.length) out.regexSites = regexSites
   if (unitIndexed.length) out.unitIndexed = unitIndexed
   out.autosize = autosize
@@ -212,7 +212,7 @@ function compileProjection(pr: Record<string, unknown>, config?: Record<string, 
  * in one walk of the spec and its config. The words of the spec are looked at, not the rows of its inline data (`values` arrays), so
  * a large dataset costs nothing; a mention outside an expression only makes the evaluation do bookkeeping it need not.
  *
- * - `asks` / `asksFacet`: an expression asks `isTuple` of something that may be one of the tuples (the evaluation must register the
+ * - `ASKS` / `ASKS_FACET`: an expression asks `isTuple` of something that may be one of the tuples (the evaluation must register the
  *   tuples it makes, see `withTuples`), or only asks it of `facet`. Two questions Vega-Lite asks in every selection need no
  *   registration, and do not count:
  *   - `isTuple(group())`: `group()` is only defined in an event handler (vega throws without an event), where it gives the event
@@ -220,19 +220,19 @@ function compileProjection(pr: Record<string, unknown>, config?: Record<string, 
  *   - `isTuple(facet)`, when every signal named `facet` is Vega-Lite's (`{}`, then `isTuple(facet) ? facet : group(...).datum` on
  *     events): its value is then `{}` or a facet cell's datum, registered whatever the evaluation. A host can still set the signal;
  *     `'facet'` says the evaluation looks at the value it is given (see `registersTuples` in runtime.ts).
- * - `compares`: an expression compares two values that may be objects: an equality operator neither of whose operands is a literal,
+ * - `COMPARES`: an expression compares two values that may be objects: an equality operator neither of whose operands is a literal,
  *   one of them a bare name (`datum === src`, `item != hovered`). Over-counting costs only the bookkeeping of `withTupleOrigins`; a
  *   comparison it misses would compare copies of one row as different objects.
  *
  * What a text says is kept by the text (specs repeat their expressions, hosts recompile equal specs), and the facts of the default
  * config, which nobody can change (it is deeply frozen), are found once.
  */
-interface TupleFacts { asks: boolean; asksFacet: boolean; facetSignalsVl: boolean; compares: boolean }
-
-/** What one text says: `isTuple` asked of something else than `group()` / `facet`, asked of `facet`, two objects compared. */
+/** The facts, as bits: `isTuple` asked of something else than `group()` / `facet`, asked of `facet`, two objects compared (what a text
+ * says), a signal named `facet` that is not Vega-Lite's. */
 const ASKS = 1
 const ASKS_FACET = 2
 const COMPARES = 4
+const NOT_VL = 8
 const textFacts = new TextTable<number>('tuple facts', 4096, 1_000_000)
 /** What finding the facts has cost so far (read by compile-work.test.ts): walks of a spec, walks of a config, texts looked into. */
 export const tupleFactWork = { walks: 0, configWalks: 0, texts: 0 }
@@ -284,81 +284,71 @@ function facetSignalNotVl(sig: Record<string, unknown>): boolean {
     || on.some((h) => h.encode !== undefined) || !updates.every((u) => typeof u === 'string' && VL_FACET.test(u.trim()))
 }
 
-const noFacts = (): TupleFacts => ({ asks: false, asksFacet: false, facetSignalsVl: true, compares: false })
 /** the facts of the default config, found once (nobody can change it: it is deeply frozen) */
-let defaultConfigFacts: TupleFacts | undefined
+let defaultConfigFacts: number | undefined
 
 /**
- * The facts of a spec whose merged config is `config` (see `TupleFacts`): one walk of the spec, with the config in the place the
- * compiled spec has it (`{...spec, config}`). A signal named `facet` is looked at only while no `isTuple` question that counts in
- * any case has been met in that order (so a facet signal whose `on` holds `null` throws only then, as when these were two walks).
+ * The facts of a spec whose merged config is `config` (see above): one walk of the spec, with the config in the
+ * place the compiled spec has it (`{...spec, config}`). A signal named `facet` is looked at only while no `isTuple` question that
+ * counts in any case has been met in that order (so a facet signal whose `on` holds `null` throws only then, as when these were two
+ * walks).
  */
-function tupleFacts(spec: Record<string, unknown>, config: Record<string, unknown>): TupleFacts {
+function tupleFacts(spec: Record<string, unknown>, config: Record<string, unknown>): number {
   tupleFactWork.walks++
-  let facts = noFacts()
+  let facts = 0
+  let configMet = false
   const seen = new Set<unknown>()
+  const walkConfig = (): void => {
+    configMet = true
+    if (config !== defaultMergedConfig()) { tupleFactWork.configWalks++; walk(config, false); return }
+    if (seen.has(config)) return
+    if (defaultConfigFacts === undefined) {
+      tupleFactWork.configWalks++
+      const outer = facts
+      facts = 0
+      walk(config, false)
+      defaultConfigFacts = facts
+      facts = outer
+    }
+    seen.add(config)
+    facts |= defaultConfigFacts & (facts & ASKS ? ~NOT_VL : ~0)
+  }
   const walk = (v: unknown, inSignals: boolean): void => {
     if (typeof v === 'string') {
       // (a text with neither `isTuple` nor `==` / `!=` in it says nothing: no lookup)
       if (!v.includes('isTuple') && !v.includes('==') && !v.includes('!=')) return
       let bits = textFacts.get(v)
       if (bits === undefined) textFacts.set(v, (bits = factsOfText(v)))
-      if (bits & ASKS) facts.asks = true
-      if (bits & ASKS_FACET) facts.asksFacet = true
-      if (bits & COMPARES) facts.compares = true
+      facts |= bits
       return
     }
     if (v === null || typeof v !== 'object' || seen.has(v)) return
     seen.add(v)
     if (Array.isArray(v)) {
-      const signals = inSignals && !facts.asks
+      const signals = inSignals && !(facts & ASKS)
       for (const x of v) {
-        if (signals && x !== null && typeof x === 'object' && facetSignalNotVl(x as Record<string, unknown>)) facts.facetSignalsVl = false
+        if (signals && x !== null && typeof x === 'object' && facetSignalNotVl(x as Record<string, unknown>)) facts |= NOT_VL
         walk(x, false)
       }
       return
     }
     const o = v as Record<string, unknown>
     for (const k of Object.keys(o)) {
+      if (o === spec && k === 'config') { walkConfig(); continue }
       const x = o[k]
       // (a dataset's inline rows are data, not expressions: never read -- a host's row may be read only where the chart draws it)
       if (k === 'values' && Array.isArray(x)) continue
       walk(x, k === 'signals' && Array.isArray(x))
     }
   }
-  const walkConfig = (): void => {
-    if (config !== defaultMergedConfig()) { tupleFactWork.configWalks++; walk(config, false); return }
-    if (seen.has(config)) return
-    if (defaultConfigFacts === undefined) {
-      tupleFactWork.configWalks++
-      const outer = facts
-      facts = noFacts()
-      walk(config, false)
-      defaultConfigFacts = facts
-      facts = outer
-    }
-    seen.add(config)
-    const cf = defaultConfigFacts
-    if (!facts.asks && !cf.facetSignalsVl) facts.facetSignalsVl = false
-    if (cf.asks) facts.asks = true
-    if (cf.asksFacet) facts.asksFacet = true
-    if (cf.compares) facts.compares = true
-  }
-  seen.add(spec)
-  let configMet = false
-  for (const k of Object.keys(spec)) {
-    if (k === 'config') { configMet = true; walkConfig(); continue }
-    const x = spec[k]
-    if (k === 'values' && Array.isArray(x)) continue
-    walk(x, k === 'signals' && Array.isArray(x))
-  }
+  walk(spec, false)
   if (!configMet) walkConfig()
   return facts
 }
 
-function tupleQuestions(facts: TupleFacts): true | 'facet' | undefined {
-  if (facts.asks || (facts.asksFacet && !facts.facetSignalsVl)) return true
-  return facts.asksFacet ? 'facet' : undefined
+function tupleQuestions(facts: number): true | 'facet' | undefined {
+  if (facts & ASKS || (facts & ASKS_FACET && facts & NOT_VL)) return true
+  return facts & ASKS_FACET ? 'facet' : undefined
 }
 
 /**
@@ -409,8 +399,7 @@ function frameEncodeOf(spec: VgSpec): { frameEncode: NonNullable<CompiledChart['
   }
   Object.assign(enter, ownEnter)
   Object.assign(update, ownUpdate)
-  const keys = (set: Record<string, unknown>): Set<string> => new Set(Object.keys(set).filter((k) => set[k] != null))
-  const program = spatialDefaults || own !== undefined ? spatialProgramOf('group', keys(enter), keys(update)) : undefined
+  const program = spatialDefaults || own !== undefined ? spatialProgramOf('group', channelsOf(enter), channelsOf(update)) : undefined
   if (program === undefined && !spatialDefaults) {
     if (own === undefined && Object.keys(aria).length === 0) return undefined
     return { frameEncode: { ...aria, ...ownEnter, ...ownUpdate } as NonNullable<CompiledChart['frameEncode']> }
@@ -707,31 +696,33 @@ function compileTitle(value: unknown, config?: Record<string, unknown>): Compile
     ? { signal: String((raw as { signal: unknown }).signal) }
     : typeof raw === 'string' ? raw : Array.isArray(raw) ? raw.map(String) : String(raw ?? ''))
   const text = textOf(spec.text)
-  const fontSize = (spec.fontSize as number | undefined) ?? (cfg.fontSize as number | undefined) ?? (sty.fontSize as number | undefined) ?? 11
+  /** the title's own value, else the config's (else the style's): vega-parser's `lookup` */
+  const pick = (k: string, style?: Record<string, unknown>): unknown => (style ? spec[k] ?? cfg[k] ?? style[k] : spec[k] ?? cfg[k])
+  const fontSize = (pick('fontSize', sty) as number | undefined) ?? 11
   return {
     text,
     // (lines or a signal, as the text: not one string of them, `"line1,line2"` / `"[object Object]"`)
     subtitle: spec.subtitle != null ? textOf(spec.subtitle) : undefined,
-    orient: (spec.orient as CompiledTitle['orient']) ?? (cfg.orient as CompiledTitle['orient']) ?? 'top',
-    anchor: (spec.anchor as CompiledTitle['anchor']) ?? (cfg.anchor as CompiledTitle['anchor']) ?? 'middle',
-    offset: (spec.offset as number | undefined) ?? (cfg.offset as number | undefined) ?? 4,
-    subtitlePadding: (spec.subtitlePadding as number | undefined) ?? (cfg.subtitlePadding as number | undefined) ?? 3,
+    orient: (pick('orient') as CompiledTitle['orient']) ?? 'top',
+    anchor: (pick('anchor') as CompiledTitle['anchor']) ?? 'middle',
+    offset: (pick('offset') as number | undefined) ?? 4,
+    subtitlePadding: (pick('subtitlePadding') as number | undefined) ?? 3,
     fontSize,
-    fontWeight: (spec.fontWeight as CompiledTitle['fontWeight']) ?? (cfg.fontWeight as CompiledTitle['fontWeight']) ?? (sty.fontWeight as CompiledTitle['fontWeight']),
-    font: (spec.font as string | undefined) ?? (cfg.font as string | undefined) ?? (sty.font as string | undefined),
-    fontStyle: (spec.fontStyle as string | undefined) ?? (cfg.fontStyle as string | undefined) ?? (sty.fontStyle as string | undefined),
+    fontWeight: pick('fontWeight', sty) as CompiledTitle['fontWeight'],
+    font: pick('font', sty) as string | undefined,
+    fontStyle: pick('fontStyle', sty) as string | undefined,
     color: (spec.color as string | undefined) ?? (cfg.color as string | undefined) ?? (sty.fill as string | undefined) ?? '#000',
-    baseline: (spec.baseline as string | undefined) ?? (cfg.baseline as string | undefined),
-    align: (spec.align as string | undefined) ?? (cfg.align as string | undefined),
-    angle: (spec.angle as number | undefined) ?? (cfg.angle as number | undefined),
-    subtitleColor: (spec.subtitleColor as string | undefined) ?? (cfg.subtitleColor as string | undefined),
-    subtitleFontSize: (spec.subtitleFontSize as number | undefined) ?? (cfg.subtitleFontSize as number | undefined),
-    subtitleFontWeight: (spec.subtitleFontWeight as string | number | undefined) ?? (cfg.subtitleFontWeight as string | number | undefined),
-    dx: (spec.dx as number | undefined) ?? (cfg.dx as number | undefined),
-    dy: (spec.dy as number | undefined) ?? (cfg.dy as number | undefined),
-    limit: (spec.limit as number | undefined) ?? (cfg.limit as number | undefined),
-    lineBreak: (spec.lineBreak as string | undefined) ?? (cfg.lineBreak as string | undefined),
-    frame: (spec.frame as string | undefined) ?? (cfg.frame as string | undefined),
+    baseline: pick('baseline') as string | undefined,
+    align: pick('align') as string | undefined,
+    angle: pick('angle') as number | undefined,
+    subtitleColor: pick('subtitleColor') as string | undefined,
+    subtitleFontSize: pick('subtitleFontSize') as number | undefined,
+    subtitleFontWeight: pick('subtitleFontWeight') as string | number | undefined,
+    dx: pick('dx') as number | undefined,
+    dy: pick('dy') as number | undefined,
+    limit: pick('limit') as number | undefined,
+    lineBreak: pick('lineBreak') as string | undefined,
+    frame: pick('frame') as string | undefined,
     ...((spec.aria ?? cfg.aria) === false ? { aria: false } : {}),
     encode: spec.encode as CompiledTitle['encode'],
     own: spec,

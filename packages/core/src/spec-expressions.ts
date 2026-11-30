@@ -553,7 +553,7 @@ class Check {
     if (!operators.length) return
     let source: string
     if (operators.length > 1) {
-      const text = '[' + operators.map((o) => (o.scale ? 'scale("' + (o.scale as string) + '")' : (o.signal as string))).join(',') + ']'
+      const text = operatorsText(operators)
       source = 'lambda:' + text
       this.make('lambda', source)
       for (const id of this.readsOf(text)) this.edge(id, source)
@@ -590,7 +590,7 @@ class Check {
     }
     // several operators are one: the expression that makes an array of them
     const sources: unknown[] = operators.length > 1
-      ? [{ signal: '[' + operators.map((o) => (o.scale ? 'scale("' + (o.scale as string) + '")' : (o.signal as string))).join(',') + ']' }]
+      ? [{ signal: operatorsText(operators) }]
       : operators
     if (streams.length) sources.push(streams.length > 1 ? { merge: streams } : streams[0])
 
@@ -662,7 +662,7 @@ class Check {
     // a guide that holds no signal, no encode, nothing but values has no expression to read
     const keys = Object.keys(g)
     // (a parameter of the guide's data vega looks up in the config when the guide has none: see CONFIG_VALUES)
-    const fromConfig = (kind === 'axis' || kind === 'legend') && this.configMayGive(kind, g)
+    const fromConfig = (kind === 'axis' || kind === 'legend') && (this.config !== defaultMergedConfig() || (defaultConfigGives ??= configGives(this.config)))
       ? CONFIG_VALUES[kind].filter((key) => g[key] == null).map((key) => [key, kind === 'axis' ? axisValue(g, key, (name) => this.scope.scaleType(name), this.config)
         : isRecord(this.config.legend) ? this.config.legend[key] : undefined] as const).filter(([, v]) => isObject(v))
       : []
@@ -696,18 +696,6 @@ class Check {
     }
   }
 
-  /**
-   * Whether the config can give a guide of this kind an object for one of its `CONFIG_VALUES` (`axisValue` / the legend block), so
-   * that they are looked up at all: see `guideConfigFacts`.
-   */
-  private configMayGive(kind: 'axis' | 'legend', g: Rec): boolean {
-    const f = (this.configFacts ??= guideConfigFacts(this.config))
-    if (kind === 'legend') return f.legendObject
-    if (f.axisObject) return true
-    const orient = g.orient
-    return isRecord(orient) && !!orient.signal && f.axisOrientKey
-  }
-  private configFacts: GuideConfigFacts | undefined
 
   /** The `{signal}`s a guide property holds, each as the entry of a channel. */
   private guideEntries(node: unknown, depth = 0): void {
@@ -853,6 +841,9 @@ class Check {
   }
 }
 
+/** Several operators that trigger a handler, as the one expression vega makes of them: the array of them (`[a, scale("x")]`). */
+const operatorsText = (operators: readonly Rec[]): string => '[' + operators.map((o) => (o.scale ? 'scale("' + (o.scale as string) + '")' : (o.signal as string))).join(',') + ']'
+
 /** The properties and encode blocks of a legend that belong to the marks of its entries (symbols and labels), as against its title and frame. */
 const ENTRY_PARTS = /^(symbol|label|entries$)/
 /** What a signal that pushes to an outer scope may not say (its value is the outer signal's). */
@@ -935,27 +926,19 @@ const CONFIG_VALUES: Readonly<Record<'axis' | 'legend', readonly string[]>> = {
 }
 
 /**
- * What a config can give the guides through `CONFIG_VALUES`: whether a block of it whose name starts with `axis` (every block
- * `axisValue` reads: `axis`, `axisX` / `axisY`, `axisBand`, the block of an orient, whatever the orient says) holds one of the axis's
- * keys with an object; whether one of the six orient blocks holds one of them at all (an axis whose `orient` is a signal is then
- * given a signal object); whether the legend block holds `symbolLimit` with an object. A key a block inherits counts (`axisValue`
- * reads a block as `block[name]` in one place). The default config's (deeply frozen) are found once.
+ * Whether a config may give a guide something through `CONFIG_VALUES` (else no guide looks them up): one of a block whose name starts
+ * with `axis` (every block `axisValue` reads, whatever an axis's orient says) holds one of the axis's keys at all (an orient that is a
+ * signal makes any of them a signal object), or the legend block holds one with an object. A key a block inherits counts. Asked of
+ * the default config (deeply frozen) once; any other config's guides look them up.
  */
-interface GuideConfigFacts { axisObject: boolean; axisOrientKey: boolean; legendObject: boolean }
-let defaultGuideConfigFacts: GuideConfigFacts | undefined
-function guideConfigFacts(cfg: Rec): GuideConfigFacts {
-  if (cfg === defaultMergedConfig() && defaultGuideConfigFacts !== undefined) return defaultGuideConfigFacts
-  const holdsObject = (block: unknown, keys: readonly string[]): boolean => isRecord(block) && keys.some((k) => k in block && isObject(block[k]))
-  let axisObject = false
-  for (const name in cfg) if (name.startsWith('axis') && holdsObject(cfg[name], CONFIG_VALUES.axis)) { axisObject = true; break }
-  const facts: GuideConfigFacts = {
-    axisObject,
-    axisOrientKey: [cfg.axisTop, cfg.axisBottom, cfg.axisLeft, cfg.axisRight, cfg.axisX, cfg.axisY].some((b) => isRecord(b) && CONFIG_VALUES.axis.some((k) => Object.hasOwn(b, k))),
-    legendObject: holdsObject(cfg.legend, CONFIG_VALUES.legend),
+function configGives(cfg: Rec): boolean {
+  for (const name in cfg) {
+    const block = cfg[name]
+    if (isRecord(block) && (name.startsWith('axis') ? CONFIG_VALUES.axis.some((k) => k in block) : name === 'legend' && CONFIG_VALUES.legend.some((k) => isObject(block[k])))) return true
   }
-  if (cfg === defaultMergedConfig()) defaultGuideConfigFacts = facts
-  return facts
+  return false
 }
+let defaultConfigGives: boolean | undefined
 
 export function entryText(spec: unknown): string | null {
   const code = entryCode(spec)
