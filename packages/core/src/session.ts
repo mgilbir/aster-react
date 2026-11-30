@@ -62,6 +62,10 @@ function dataRefKey(v: unknown): string {
 
 /** What a top-level dataset's inline rows are reduced to in a skeleton. */
 const ROWS_MARKER = '\u0000rows'
+/** The marker as `keepDistinct` writes it (a string that starts with a NUL is written with a second tag before it). */
+const TAGGED_ROWS_MARKER = `\u0000s${ROWS_MARKER}`
+/** What stands for the marker while a skeleton's copy is looked through (an empty object: nothing `writesAsPlainJson` refuses). */
+const NO_ROWS: object = Object.freeze({})
 /** What a skeleton starts with when the spec cannot be written as text (a cycle, a function): it is different every time. */
 const UNCACHEABLE = '\u0000uncacheable'
 /** Makes each such skeleton its own (a clock would repeat inside one millisecond: two calls would then be answered alike). */
@@ -186,11 +190,16 @@ export function skeletonOf(spec: VgSpec): string {
   // A dataset's rows are not part of the chart's shape, but whether it HAS rows is: without them it is the dataset's `url`
   // (or `source`) that supplies them, a different chart (and one `urlData: 'refuse'` refuses). So rows are reduced to a marker,
   // and a missing or empty `values` is kept as it is.
+  // (the copies made here hold an empty object where the marker goes while the copy is looked through, see below)
+  const marked: Array<{ values: unknown }> = []
   const strip = (d: unknown): unknown => {
     if (!d || typeof d !== 'object') return d
     const values = (d as { values?: unknown }).values
     // (a `{signal}` values is code, part of the chart: it stays as it is)
-    return values && valuesSignal(values) === undefined ? { ...(d as object), values: ROWS_MARKER } : d
+    if (!values || valuesSignal(values) !== undefined) return d
+    const copy = { ...(d as object), values: NO_ROWS as unknown }
+    marked.push(copy)
+    return copy
   }
   if (Array.isArray(data)) {
     stripped = data.map(strip)
@@ -199,8 +208,11 @@ export function skeletonOf(spec: VgSpec): string {
   }
   const copy = { ...(spec as Record<string, unknown>), data: stripped }
   try {
-    // (the replacer changes nothing of a spec that holds none of what it tags: see writesAsPlainJson)
-    return (writesAsPlainJson(copy) ? JSON.stringify(copy) : JSON.stringify(copy, skeletonReplacer)) ?? ''
+    // The replacer changes nothing of a spec that holds none of what it tags (see writesAsPlainJson) but the marker, a string that
+    // starts with a NUL, which it writes tagged: such a spec is written plainly, with the marker as the replacer writes it.
+    const plain = writesAsPlainJson(copy)
+    for (const m of marked) m.values = plain ? TAGGED_ROWS_MARKER : ROWS_MARKER
+    return (plain ? JSON.stringify(copy) : JSON.stringify(copy, skeletonReplacer)) ?? ''
   } catch {
     // Non-serializable spec (cycles/functions): no caching, always re-evaluate.
     return `${UNCACHEABLE}:${refId(spec as object)}:${++uncacheableCount}`
