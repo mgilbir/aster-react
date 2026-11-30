@@ -378,10 +378,10 @@ machine was shared (load average 2 to 40): numbers are CPU time for the Node pat
 - a stream append (10 000 rows): +13% in a production build, +22% in a development one (and +27% over a stream's first 30 appends, which `bench:incremental` measures: the append-versus-full ratio gate reads 10.2x to 11.4x against its 8x floor on a quiet machine, 7.9x once in
   five loaded runs). Spread over about twenty per-evaluation additions of the runtime work of this release, none above 1.5 us.
 - the accessible tree: +21% for a chart of at most 150 items (0.24 -> 0.29 ms), +83% for 15 000 items in summary mode (4.2 -> 7.7 ms): each item's box is its exact vega bounds, and its id the hash of its datum.
-- `compileChart` +25% (59 -> 74 us) and Vega-Lite `compile` +33% to +42% for facet, layer and parameter specs (0.24 to 0.34 -> 0.32 to 0.47 ms; point +1%, hconcat +7%): the schema and consumption checks and the compile-time expression vetting; once per spec.
+- Vega-Lite `compile` +33% to +42% for facet, layer and parameter specs (0.24 to 0.34 -> 0.32 to 0.47 ms; point +1%, hconcat +7%): the schema and consumption checks; once per spec. (`compileChart` itself is now faster than before the audit: 0.055 -> 0.039 ms, one walk of the spec for its tuple facts instead of two, the default config walked once per process.)
 - the first operations of a process: importing `core` +14% (89 -> 102 ms CPU), the first Vega-Lite compile 18 -> 27 ms, and a larger code base takes about three times as many operations to reach the speed main reaches in 100.
 - a scatter of translucent or stroked symbols draws one element per batch of symbols whose ink cannot overlap (about 45 elements for 1 000 random symbols, against 4 on main, which batched overlapping ones wrongly): Chromium first render 2.6 -> 3.2 ms and update 2.9 -> 3.5 ms (+21% to +23%, from +80% and +100% when each symbol had its own element; quiet machine, five rotating triples). The remaining 0.6 ms is the 45 elements against 4 and the box of each symbol. A symbol with a `description` (every Vega-Lite mark has one) keeps its element, so a Vega-Lite scatter is not batched this way.
-- a repeated `evaluate` with identical inputs 0.05 -> 0.10 ms, a brush with an unrelated signal write 0.31 -> 0.43 ms, `<Chart>`'s line update in Chromium 2.15 -> 2.40 ms (+12%, quiet machine, six rotating triples; a CPU profile of 120 updates puts it all in compile and evaluate, React's render and commit are level: 0.01 ms; the +29% of a loaded run did not repeat).
+- a repeated `evaluate` with identical inputs +14% (+24% in a production build; it was +80%: the skeleton of a plain spec is now written by JSON without a replacer, and what remains is the walk that bounds the spec's depth and size before its text is made), a brush with an unrelated signal write 0.31 -> 0.43 ms, `<Chart>`'s line update in Chromium 2.15 -> 2.40 ms (+12%, quiet machine, six rotating triples; a CPU profile of 120 updates puts it all in compile and evaluate, React's render and commit are level: 0.01 ms; the +29% of a loaded run did not repeat).
 
 **Steady state, long loops, three rounds, alternating processes**
 
@@ -399,7 +399,7 @@ machine was shared (load average 2 to 40): numbers are CPU time for the Node pat
 | dense SVG append patch, 100k symbols (jsdom) | 0.131 | 0.328 | 0.123 | -6% |
 | a11y tree, 15k items, default summary | 4.18 | 5.97 | 7.66 | +83% |
 | a11y tree, 15k items, every item a node | 38.6 | 69.5 | 54.7 | +42% |
-| compileChart (core) | 0.0593 | 0.0745 | 0.074 | +25% |
+| compileChart (core; performance lane, 5 rotating triples) | 0.0548 | 0.0728 | 0.0389 | -29% |
 | VL compile: point (fresh spec objects, median) | 0.158 | 0.164 | 0.159 | +1% |
 | VL compile: facet (fresh, median) | 0.244 | 0.373 | 0.347 | +42% |
 | VL compile: layer (fresh, median) | 0.24 | 0.336 | 0.32 | +33% |
