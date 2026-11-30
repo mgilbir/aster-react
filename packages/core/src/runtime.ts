@@ -284,7 +284,7 @@ interface IncrementalState {
   /** The arrays the host gave the datasets (see `hostPulse`: a pulse is taken relative to these). */
   hostRows: Map<string, readonly unknown[]>
   /**
-   * What stands for this state in the scene it made (`SCENE_STATES`): a caller that hands that scene back as `previousScene` says its
+   * What stands for this state in the scene it made (`SCENE_META`): a caller that hands that scene back as `previousScene` says its
    * hints are relative to the rows this state was given.
    */
   token: object
@@ -386,8 +386,13 @@ interface SceneRows { histories?: ReadonlyMap<string, History> }
 
 /** Committed state per compiled chart. Never stored on the IR itself. */
 const STATES = new WeakMap<CompiledChart, IncrementalState>()
-/** The token of the state each committed evaluation's scene was made with (see `hintBases`). */
-const SCENE_STATES = new WeakMap<SceneRoot, object>()
+/**
+ * What the engine knows of each scene it made, in one record per scene (one weak entry, written when the scene is made): the token of the
+ * state a committed evaluation's scene was made with (see `hintBases`), whether a view layout computed its padding (see
+ * `retainedPadding`) and whether it continues no view (see `continuesNoView`).
+ */
+interface SceneMeta { token: object | undefined; autosized: boolean; uncontinued: boolean }
+const SCENE_META = new WeakMap<SceneRoot, SceneMeta>()
 /** No arrays: the hints of a caller whose previous scene is not the chart's committed state are relative to none of its rows. */
 const NO_BASES: ReadonlyMap<string, unknown> = new Map()
 
@@ -401,7 +406,7 @@ function hintBases(chart: CompiledChart, input: RuntimeInput): ReadonlyMap<strin
   const scene = input.previousScene
   if (scene === undefined) return undefined
   const committed = STATES.get(chart)
-  return committed !== undefined && (scene !== null && typeof scene === 'object') && SCENE_STATES.get(scene) === committed.token ? committed.hostRows : NO_BASES
+  return committed !== undefined && (scene !== null && typeof scene === 'object') && SCENE_META.get(scene)?.token === committed.token ? committed.hostRows : NO_BASES
 }
 
 /** One evaluation's view of the committed state (shared across fit-loop passes). */
@@ -1231,7 +1236,7 @@ function prepareChartCtx(
   if (threw === undefined) abortAtThrowingViewLayout(ctx)
   abortAtThrowingProjection(ctx)
   // (a view continued over rows that came or went: see `continuesItems`)
-  if (ctx.retainFrom !== undefined && (UNCONTINUED.has(ctx.retainFrom) || !continuesItems(ctx, ctx.retainFrom))) {
+  if (ctx.retainFrom !== undefined && (continuesNoView(ctx.retainFrom) || !continuesItems(ctx, ctx.retainFrom))) {
     ctx.retainFrom = undefined
     ctx.uncontinued = true
   }
@@ -1814,7 +1819,7 @@ function continuesItems(ctx: EvalContext, scene: SceneRoot): boolean {
  * them: once the item orders of the two renders part, a later evaluation cannot tell vega's from the rows, so it stays the first
  * render of its input.
  */
-const UNCONTINUED = new WeakSet<SceneRoot>()
+const continuesNoView = (scene: SceneRoot): boolean => SCENE_META.get(scene)?.uncontinued === true
 
 /** The datasets of a chart that a mark is drawn from (`from.data`, a facet's `data`), at any depth. */
 const MARK_SOURCES = new WeakMap<CompiledChart, readonly string[]>()
@@ -3791,7 +3796,7 @@ function paintOrderOf(items: SceneGroup[]): SceneGroup[] {
  */
 function retainedPadding(ctx: EvalContext, chart: CompiledChart, input: RuntimeInput): ReturnType<typeof computeGuidePadding> | undefined {
   const from = ctx.retainFrom
-  if (from === undefined || from.padding === undefined || !AUTOSIZED.has(from)) return undefined
+  if (from === undefined || from.padding === undefined || SCENE_META.get(from)?.autosized !== true) return undefined
   const auto = autosizeOf(chart, input)
   if (auto.type !== 'pad' || auto.resize === true) return undefined
   const was = from.signalParams
@@ -3799,8 +3804,6 @@ function retainedPadding(ctx: EvalContext, chart: CompiledChart, input: RuntimeI
   return { ...from.padding }
 }
 
-/** The scenes whose padding a view layout computed (or kept: see `retainedPadding`), which a view that continues them keeps. */
-const AUTOSIZED = new WeakSet<SceneRoot>()
 
 /**
  * Build the scene content (marks, axes/legends, title, trellis) and the
@@ -4213,7 +4216,9 @@ export function evaluateChartPending(
         if (committed) committed.stale = true
       } else if (done.draft) {
         STATES.set(chart, done.draft)
-        SCENE_STATES.set(scene, done.draft.token)
+        const meta = SCENE_META.get(scene)
+        if (meta !== undefined) meta.token = done.draft.token
+        else SCENE_META.set(scene, { token: done.draft.token, autosized: false, uncontinued: false })
       }
     },
   }
@@ -4513,7 +4518,9 @@ function evaluateViewPass(chart: CompiledChart, hostInput: RuntimeInput, txn: Ev
         ? height + padding.top + padding.bottom
         : height + base.top + base.bottom
 
-  const scene: SceneRoot = {
+  // (assigned, not spread, in the order the keys always had: a scene is made for every evaluation)
+  const frameOf = ctx.chart as unknown as { frameFill?: string; frameStrokeWidth?: number; frameFillOpacity?: number; frameOpacity?: number; frameStrokeDash?: number[]; frameCornerRadius?: number; frameClip?: boolean }
+  const scene = {
     width: sceneWidth,
     height: sceneHeight,
     // the frame background is the root group's own box: the view's width x height
@@ -4523,25 +4530,30 @@ function evaluateViewPass(chart: CompiledChart, hostInput: RuntimeInput, txn: Ev
     // (`background` is a view signal: a spec that declares one sets the background through it; one with no value leaves the spec's)
     background: ctx.signalParams.background !== undefined && (chart.signalDefs ?? []).some((d) => d.name === 'background') ? backgroundText(ctx.signalParams.background) : ctx.chart.background,
     frameStroke: ctx.chart.frameStroke,
-    frameFill: (ctx.chart as unknown as { frameFill?: string }).frameFill,
-    ...(ctx.chart.frameFillTransparent ? { frameFillTransparent: true as const } : {}),
-    frameStrokeWidth: (ctx.chart as unknown as { frameStrokeWidth?: number }).frameStrokeWidth,
-    frameFillOpacity: (ctx.chart as unknown as { frameFillOpacity?: number }).frameFillOpacity,
-    frameOpacity: (ctx.chart as unknown as { frameOpacity?: number }).frameOpacity,
-    frameStrokeDash: (ctx.chart as unknown as { frameStrokeDash?: number[] }).frameStrokeDash,
-    frameCornerRadius: (ctx.chart as unknown as { frameCornerRadius?: number }).frameCornerRadius,
-    frameClip: (ctx.chart as unknown as { frameClip?: boolean }).frameClip,
-    frameStrokeOpacity: ctx.chart.frameStrokeOpacity,
-    frameStrokeMiterLimit: ctx.chart.frameStrokeMiterLimit,
-    frameStrokeDashOffset: ctx.chart.frameStrokeDashOffset,
-    frameStrokeCap: ctx.chart.frameStrokeCap,
-    frameStrokeJoin: ctx.chart.frameStrokeJoin,
-    // (a layout of no known type moves the view's origin by what the content overflows, and nothing else: vega-view's offset is the
-    // padding plus the origin)
-    padding: auto === 'none' || auto === 'skip' ? base : auto === 'shift' ? { top: padding.top, right: base.right, bottom: base.bottom, left: padding.left } : padding,
-    items,
-    ...(chart.description !== undefined ? { description: chart.description } : {}),
-    ...(built.frame ? { ...built.frame.paint, ...(built.frame.x !== 0 ? { frameX: built.frame.x } : {}), ...(built.frame.y !== 0 ? { frameY: built.frame.y } : {}), ...(built.frame.aria !== undefined ? { frameAria: built.frame.aria } : {}) } : {}),
+    frameFill: frameOf.frameFill,
+  } as SceneRoot & Record<string, unknown>
+  if (ctx.chart.frameFillTransparent) scene.frameFillTransparent = true
+  scene.frameStrokeWidth = frameOf.frameStrokeWidth
+  scene.frameFillOpacity = frameOf.frameFillOpacity
+  scene.frameOpacity = frameOf.frameOpacity
+  scene.frameStrokeDash = frameOf.frameStrokeDash
+  scene.frameCornerRadius = frameOf.frameCornerRadius
+  scene.frameClip = frameOf.frameClip
+  scene.frameStrokeOpacity = ctx.chart.frameStrokeOpacity
+  scene.frameStrokeMiterLimit = ctx.chart.frameStrokeMiterLimit
+  scene.frameStrokeDashOffset = ctx.chart.frameStrokeDashOffset
+  scene.frameStrokeCap = ctx.chart.frameStrokeCap
+  scene.frameStrokeJoin = ctx.chart.frameStrokeJoin
+  // (a layout of no known type moves the view's origin by what the content overflows, and nothing else: vega-view's offset is the
+  // padding plus the origin)
+  scene.padding = auto === 'none' || auto === 'skip' ? base : auto === 'shift' ? { top: padding.top, right: base.right, bottom: base.bottom, left: padding.left } : padding
+  scene.items = items
+  if (chart.description !== undefined) scene.description = chart.description
+  if (built.frame) {
+    Object.assign(scene, built.frame.paint)
+    if (built.frame.x !== 0) scene.frameX = built.frame.x
+    if (built.frame.y !== 0) scene.frameY = built.frame.y
+    if (built.frame.aria !== undefined) scene.frameAria = built.frame.aria
   }
   // Event-loop wiring (non-serialized internals)
   ;(scene as unknown as { runtime?: unknown }).runtime = ctx.runtime
@@ -4576,8 +4588,8 @@ function evaluateViewPass(chart: CompiledChart, hostInput: RuntimeInput, txn: Ev
   bindSceneUrlPolicy(scene, ctx.urlPolicy)
   if (input.textMetrics) bindSceneTextMetrics(scene, input.textMetrics)
   // (a padding the view layout found, or kept: a view that continues this scene keeps it, see `retainedPadding`)
-  if (built.autosized && signedPadding === undefined && firstPassPadding === undefined) AUTOSIZED.add(scene)
-  if (ctx.uncontinued === true) UNCONTINUED.add(scene)
+  // (and whether it continues no view: see `continuesNoView`)
+  SCENE_META.set(scene, { token: undefined, autosized: built.autosized === true && signedPadding === undefined && firstPassPadding === undefined, uncontinued: ctx.uncontinued === true })
   // (what is derived from its nodes may be kept with them from now on: see scene-registry.ts)
   noteEngineScene(scene)
   return scene
@@ -7148,7 +7160,7 @@ function markItemsOf(
     // (a channel that no encode set defines and no transform of the mark writes -- a geopath writes each item's path -- holds one
     // value on every item: the first item is judged for all; see boundFailure)
     const judged = mark.type === 'path' ? 'path' : 'shape'
-    const uniform = !(mark.transform?.length) && !Object.values(mark.encode ?? {}).some((set) => set != null && Object.prototype.hasOwnProperty.call(set, judged))
+    const uniform = uniformlyJudged(mark, judged)
     const failure = layoutContainerFailure(mark, items, ctx) ?? boundFailure(mark.type, items, markClipPath(mark, ctx), mark.type === 'shape' && !shapeIsLiteral(mark), uniform)
     if (failure !== undefined) {
       failPass(ctx, { axis: Infinity, mark: ctx.scope.mark ?? 0, afterEncode: true, ...('late' in failure && failure.late ? { lateScale: true as const } : {}) }, failure.error)
@@ -7198,23 +7210,23 @@ function markItemsOf(
 
   // Appended items extend the carried union bounds only now, after the mark
   // defaults above ran (they can change an item's stroke and so its bounds).
-  const group: SceneGroup = {
-    marktype: mark.type,
-    name: mark.name,
-    role: 'mark',
-    ...markClipOf(mark, ctx),
-    items,
-    __source: mark.from?.data,
-    ...(mark.key !== undefined ? { __keyFields: [mark.key] } : {}),
-    ...(encodesHref(mark) ? { hasLinks: true } : {}),
-    ...markContainerInfo(mark),
-    ...(unmeasuredFrom !== undefined ? { unmeasuredFrom } : {}),
-    // (the layout of an axis returns the first item's bounds, emptied, as the mark's own: it adds nothing to the view's)
-    // (the layout that reads a mark of role `title` as the title adds it to no bounds of its own: the view's, the anchors of the
-    // legends beside it. The bounds of the group item that holds the mark are the Bound pass's, which counts it: `titleRole`)
-    ...(laidAsAxis || (mark.type !== 'group' && mark.role === 'title') ? { unbounded: true } : {}),
-    ...(mark.type !== 'group' && mark.role === 'title' ? { titleRole: true } : {}),
-  }
+  // (assigned, not spread, in the order the keys always had: this is made for every mark of every evaluation)
+  const group = { marktype: mark.type, name: mark.name, role: 'mark' } as SceneGroup & Record<string, unknown>
+  const clipped = markClipOf(mark, ctx)
+  group.clip = clipped.clip
+  if (Object.hasOwn(clipped, 'clipPathD')) group.clipPathD = clipped.clipPathD
+  group.items = items
+  group.__source = mark.from?.data
+  if (mark.key !== undefined) group.__keyFields = [mark.key]
+  const own = markStatics(mark)
+  if (own.hasLinks) group.hasLinks = true
+  Object.assign(group, own.info)
+  if (unmeasuredFrom !== undefined) group.unmeasuredFrom = unmeasuredFrom
+  // (the layout of an axis returns the first item's bounds, emptied, as the mark's own: it adds nothing to the view's)
+  // (the layout that reads a mark of role `title` as the title adds it to no bounds of its own: the view's, the anchors of the
+  // legends beside it. The bounds of the group item that holds the mark are the Bound pass's, which counts it: `titleRole`)
+  if (laidAsAxis || (mark.type !== 'group' && mark.role === 'title')) group.unbounded = true
+  if (mark.type !== 'group' && mark.role === 'title') group.titleRole = true
   if (carriedBounds) {
     // (each added item measured as a fresh evaluation measures it: by the mark's type -- a text's own box, a rect's or a rule's miter)
     for (const it of addedItems) carriedBounds.union(boundTypedMark(new Bounds(), { marktype: mark.type, items: [it] } as unknown as SceneGroup))
@@ -7227,6 +7239,29 @@ function markItemsOf(
   }
   if (rowOrder !== items) ROW_ITEMS.set(group, rowOrder)
   return group
+}
+
+/**
+ * What a leaf mark's group takes from the compiled mark alone, made once per compiled mark (a compiled chart is never written): whether
+ * an encode set links its items (`encodesHref`) and what `markContainerInfo` says of it. The group copies `info`, never holds it.
+ */
+const MARK_STATICS = new WeakMap<CompiledMark, { hasLinks: boolean; info: Partial<SceneGroup> }>()
+function markStatics(mark: CompiledMark): { hasLinks: boolean; info: Partial<SceneGroup> } {
+  let own = MARK_STATICS.get(mark)
+  if (own === undefined) MARK_STATICS.set(mark, (own = { hasLinks: encodesHref(mark), info: markContainerInfo(mark) }))
+  return own
+}
+
+/**
+ * Whether a channel that no encode set of the mark defines and no transform writes (`judged`: `shape` or `path`) holds one value on every
+ * item, so the bound pass judges the first item for all (see `boundFailure`). A function of the compiled mark: made once per mark and
+ * channel.
+ */
+const UNIFORM_JUDGED = new WeakMap<CompiledMark, { shape?: boolean; path?: boolean }>()
+function uniformlyJudged(mark: CompiledMark, judged: 'shape' | 'path'): boolean {
+  let known = UNIFORM_JUDGED.get(mark)
+  if (known === undefined) UNIFORM_JUDGED.set(mark, (known = {}))
+  return known[judged] ??= !(mark.transform?.length) && !Object.values(mark.encode ?? {}).some((set) => set != null && Object.prototype.hasOwnProperty.call(set, judged))
 }
 
 /** A mark (or group subtree) with encode sets a handler can name is made again whenever the requests change. */
