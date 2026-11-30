@@ -259,8 +259,8 @@ describe('what an append writes once', () => {
     const keys: unknown[] = []
     const realSet = WeakMap.prototype.set
     const realAdd = WeakSet.prototype.add
-    vi.spyOn(WeakMap.prototype, 'set').mockImplementation(function (this: WeakMap<object, unknown>, k: object, v: unknown) { keys.push(k); return realSet.call(this, k, v) })
-    vi.spyOn(WeakSet.prototype, 'add').mockImplementation(function (this: WeakSet<object>, k: object) { keys.push(k); return realAdd.call(this, k) })
+    vi.spyOn(WeakMap.prototype, 'set').mockImplementation(function (this: WeakMap<object, unknown>, k: object, v: unknown) { keys.push(k); return realSet.call(this, k, v) } as never)
+    vi.spyOn(WeakSet.prototype, 'add').mockImplementation(function (this: WeakSet<object>, k: object) { keys.push(k); return realAdd.call(this, k) } as never)
     let scene: SceneRoot | undefined
     try {
       scene = stream.flush()!.scene
