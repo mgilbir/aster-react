@@ -127,26 +127,35 @@ export function declaredSignals(node: unknown, into: Set<string>, inTransform = 
  *
  * One walk of the spec does both jobs: it collects the declared signals and the non-global names the expressions read (with where they
  * were read), and the first read, in the order the walk met them, whose name nothing declares is the one refused. (The path of an
- * expression is made only for a name that is not a global: most expressions read none.)
+ * expression is made only for a name that is not a global: most expressions read none.) `scope`, when given, is called on each scope of
+ * the spec as the walk enters it - the root, and every group mark of a scope's `marks`, a group before the groups below it: compile.ts
+ * checks the names a scope declares there, in the same walk.
  */
-export function refuseUndeclaredNames(out: Obj): void {
+export function refuseUndeclaredNames(out: Obj, scope?: (node: Obj, where: string) => void): void {
   const declared = new Set<string>()
   const reads: Array<{ name: string; expr: string; at: Array<string | number> }> = []
   const segs: Array<string | number> = []
+  // (the walk lists keys with for-in, which reads their values faster than Object.keys over objects of as many shapes as these; an
+  // object of the output inherits Object.prototype, whose keys for-in lists too only once something has added enumerable ones)
+  const inherits = Object.keys(Object.prototype).length > 0
   const check = (expr: string): void => {
     for (const name of namesRead(expr)) reads.push({ name, expr, at: segs.slice() })
   }
-  const walk = (node: unknown, inTransform: boolean): void => {
+  // (`scopes`: the node is a scope, or the `marks` of one)
+  const walk = (node: unknown, inTransform: boolean, scopes?: boolean): void => {
     if (Array.isArray(node)) {
       for (let i = 0; i < node.length; i++) {
+        const x = node[i]
         segs.push(i)
-        walk(node[i], inTransform)
+        walk(x, inTransform, scopes && isObj(x) && x.type === 'group')
         segs.pop()
       }
       return
     }
     if (!isObj(node)) return
-    for (const k of Object.keys(node)) {
+    if (scopes) scope!(node, node === out ? 'spec' : typeof node.name === 'string' ? `group "${node.name}"` : 'group')
+    for (const k in node) {
+      if (inherits && !Object.hasOwn(node, k)) continue
       const v = node[k]
       if (k === 'signals' && Array.isArray(v)) for (const sig of v) if (isObj(sig) && typeof sig.name === 'string') declared.add(sig.name)
       if (k === 'signal' && inTransform && typeof v === 'string') declared.add(v)
@@ -164,11 +173,11 @@ export function refuseUndeclaredNames(out: Obj): void {
       } else if (k === 'value' || k === 'default' || k === 'keyvals') {
         // (a literal: `{expr: ...}` here is data a transform or a signal holds, as vega-lite writes it; a signal it declares still counts)
         if (v !== null && typeof v === 'object' && !isRows(v)) declaredSignals(v, declared)
-      } else if (v !== null && typeof v === 'object' && !isRows(v)) walk(v, k === 'transform')
+      } else if (v !== null && typeof v === 'object' && !isRows(v)) walk(v, k === 'transform', scopes && k === 'marks' && Array.isArray(v))
       segs.pop()
     }
   }
-  walk(out, false)
+  walk(out, false, !!scope)
   for (const r of reads) {
     if (declared.has(r.name)) continue
     let where = ''
