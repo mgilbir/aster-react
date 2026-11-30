@@ -11,7 +11,7 @@ import { EXPRESSION_KEYS, LEGEND_SCALE_PROPS, relabelUnits, renameDataRefs, rena
 import { refuseUndeclaredNames } from './declared.js'
 import { mergeBins, mergeChainedBins, optimizeData } from './optimize.js'
 import { tokenize } from './expr-tokens.js'
-import { VLCompileError, pushAll, flatField, datumRef as dref, genName, safeKey, splitAccessPath, dict, own, setOwn } from './names.js'
+import { VLCompileError, pushAll, flatField, datumRef as dref, genName, safeKey, splitAccessPath, dict, isObj as isObject, own, setOwn } from './names.js'
 import { validateGeoUnit, validateSpec } from './validate.js'
 import { isLiteralValue } from './schema.js'
 import { cloneSpecStructure, detachRows, isRows, jsonWithRows, sameJson, stringifyWithoutRows, withRows, type RowPayloads } from './rows.js'
@@ -121,10 +121,6 @@ const C = {
   continuousBandSize: 5,
   // vega-lite getViewConfigDiscreteStep default (20) minus 2
   defaultStep: 18,
-}
-
-function isObject(v: unknown): v is Record<string, unknown> {
-  return v !== null && typeof v === 'object' && !Array.isArray(v)
 }
 
 // --- entry -------------------------------------------------------------------

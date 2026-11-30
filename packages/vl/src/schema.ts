@@ -17,7 +17,7 @@
  * The walk does not look into inline data rows (`data.values`, `datasets`): they are data, not spec (InlineDataset).
  */
 import { ENUMS, EXPR_REF, INLINE_DATASET, NAMED, ROOT, SCHEMA_VERSION, SHAPES, TYPES } from './schema-table.js'
-import { VLCompileError } from './names.js'
+import { VLCompileError, isObj } from './names.js'
 import { suggest } from './suggest.js'
 
 /** Kinds mask bits (scripts/schema-table.mjs `K`). */
@@ -50,7 +50,6 @@ interface Shape {
 }
 
 type Obj = Record<string, unknown>
-const isObj = (v: unknown): v is Obj => v !== null && typeof v === 'object' && !Array.isArray(v)
 
 // The table is decoded an entry at a time, the first time a spec reaches it.
 const types: (Type | undefined)[] = []

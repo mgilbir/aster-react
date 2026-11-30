@@ -22,8 +22,9 @@
  * The first frame (before the first tick) is all of the data: the store is empty, so the predicate lets every row
  * through; the clock then starts and the tuples arrive.
  */
+import { isObj } from './names.js'
+
 type Obj = Record<string, unknown>
-const isObj = (v: unknown): v is Obj => v !== null && typeof v === 'object' && !Array.isArray(v)
 
 /** vega-lite's THROTTLE: the timer stream runs at 60 frames per second. */
 const THROTTLE = (1 / 60) * 1000

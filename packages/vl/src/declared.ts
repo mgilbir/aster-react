@@ -6,11 +6,10 @@
  * reference) that names a parameter that does not exist is a mistake the compile can say so about, so it does, naming the expression.
  */
 import { nextSolid, prevSolid, tokenize } from './expr-tokens.js'
-import { VLCompileError } from './names.js'
+import { VLCompileError, isObj } from './names.js'
 import { isRows } from './rows.js'
 
 type Obj = Record<string, unknown>
-const isObj = (v: unknown): v is Obj => v !== null && typeof v === 'object' && !Array.isArray(v)
 
 /** What a Vega expression may name without a signal: the root signals every view has, the datum / event / item / parent a scope gives (a group's title reads its parent), and vega's constants. */
 export const GLOBAL_NAMES: ReadonlySet<string> = new Set([

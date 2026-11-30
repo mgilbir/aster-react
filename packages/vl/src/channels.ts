@@ -1,8 +1,7 @@
 /** Which marks draw which encoding channels: vega-lite 6.4.3's channel.ts getSupportedMark and encoding.ts markChannelCompatible. */
+import { isObj as isObject } from './names.js'
 
 const ALL_MARK_TYPES = ['arc', 'area', 'bar', 'circle', 'geoshape', 'image', 'line', 'rule', 'point', 'rect', 'square', 'trail', 'text', 'tick']
-
-const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v)
 
 /** A field definition, as vega-lite tells one: it names a `field`, or it counts the records. */
 const isFieldDef = (def: unknown): def is Record<string, unknown> => isObject(def) && ('field' in def || def.aggregate === 'count')

@@ -7,10 +7,10 @@
  * signals and its mark name are asked of the unit as they are needed.
  */
 import type { StreamDef } from './event-selector.js'
-import { dict, replacePathInField } from './names.js'
+import { dict, isObj, replacePathInField } from './names.js'
 
 export type Obj = Record<string, unknown>
-export const isObj = (v: unknown): v is Obj => v !== null && typeof v === 'object' && !Array.isArray(v)
+export { isObj }
 export const asList = <T>(v: T | readonly T[] | undefined): T[] => (v === undefined ? [] : Array.isArray(v) ? [...(v as T[])] : [v as T])
 /** A JSON copy whose objects are `dict`s: a name the spec gave is an own key, whatever it is. */
 export const deepCopy = <T>(v: T): T =>

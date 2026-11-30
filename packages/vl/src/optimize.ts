@@ -15,10 +15,9 @@ import { renameDataRefs, renameExpr, renameFragment } from './embed.js'
 import { EXPRESSION_KEYS } from './embed.js'
 import { tokenize } from './expr-tokens.js'
 import { isRows, sameData, stringifyWithoutRows } from './rows.js'
-import { VLCompileError } from './names.js'
+import { VLCompileError, isObj } from './names.js'
 
 type Obj = Record<string, unknown>
-const isObj = (v: unknown): v is Obj => v !== null && typeof v === 'object' && !Array.isArray(v)
 
 /** A filter that only keeps the rows whose fields are valid numbers / dates: `isValid(f) && isFinite(+f) && ...` in any order. */
 const INVALID_TERM = /isValid\((datum\["(?:[^"\\]|\\.)*"\])\) && isFinite\(\+\1\)|\(isDate\((datum\["(?:[^"\\]|\\.)*"\])\) \|\| \(isValid\(\2\) && isFinite\(\+\2\)\)\)/g

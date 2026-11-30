@@ -12,10 +12,11 @@
  */
 import { compositeLayers, compositeMarkOf, isGiven } from './composite-marks.js'
 import { spansAChannel } from './channels.js'
+import { isObj as isPlain } from './names.js'
 import { consumeAll, consuming, derive, deriveWithout, ignoreUnread, merge, peek, pick as pickTracked, transfer } from './consume.js'
 
 type Obj = Record<string, any>
-const isObj = (v: unknown): v is Obj => v !== null && typeof v === 'object' && !Array.isArray(v)
+const isObj: (v: unknown) => v is Obj = isPlain
 
 // --- encodings -----------------------------------------------------------------------------------------------------------------
 

@@ -13,10 +13,9 @@
  *  - the children of a layer merge their components when no property conflicts, the layer then
  *    owning one projection fitted to the union of the children's data.
  */
-import { VLCompileError, flatField, pushAll } from './names.js'
+import { VLCompileError, flatField, isObj, pushAll } from './names.js'
 
 type Obj = Record<string, unknown>
-const isObj = (v: unknown): v is Obj => v !== null && typeof v === 'object' && !Array.isArray(v)
 
 export const GEO_POSITION_CHANNELS = ['longitude', 'latitude', 'longitude2', 'latitude2'] as const
 

@@ -16,7 +16,7 @@
  * compile.ts implements it and the conformance corpus pins it against
  * vega-lite 6.4.3.
  */
-import { VLCompileError, splitAccessPath } from './names.js'
+import { VLCompileError, isObj, splitAccessPath } from './names.js'
 import { markChannelCompatible, spansAChannel } from './channels.js'
 import { isTimerSelect, validateTimerSelection } from './animation.js'
 import { parseEventSelectorString } from './event-selector.js'
@@ -28,7 +28,6 @@ import { checkSchema, schemaProperties } from './schema.js'
 import { ignore } from './consume.js'
 
 type Obj = Record<string, unknown>
-const isObj = (v: unknown): v is Obj => v !== null && typeof v === 'object' && !Array.isArray(v)
 
 /** Does `mark` draw `channel`? A composite mark (boxplot, errorbar, errorband) is its parts: they decide, once it unfolds. */
 const draws = (enc: Record<string, unknown>, channel: string, mark: string): boolean =>
