@@ -7,7 +7,7 @@ and Fixed, per package. Everything built before the first release is in [Pre-rel
 
 The fixes of the 2026-11-22 codebase audit (finding IDs `C<n>` in parentheses, design tensions `T1`
 to `T5` and the maintainer's decisions `Q<n>` are the audit's). Many entries are **breaking**: each is marked and carries its **Migration**. Sizes: every
-bundle row grew with the correctness work (core entry 177.1 to 206.3 kB gzip, `<Chart>` 190.4 to 226.0, `<Chart>` + Vega-Lite 296.7 to 367.5, by the
+bundle row grew with the correctness work (core entry 177.1 to 206.0 kB gzip, `<Chart>` 190.4 to 225.9, `<Chart>` + Vega-Lite 296.7 to 367.2, by the
 budget's method on origin/main and on this tree); docs/PERFORMANCE.md has the table and the paths that cost more than before, with numbers.
 
 ### `@aster-charts/core`
@@ -368,9 +368,26 @@ budget's method on origin/main and on this tree); docs/PERFORMANCE.md has the ta
   `translatePathData` is about 20% faster; the label transform's stroked-curve workload is 21% cheaper cold and 55% warm than on origin/main. A time budget answers within its granularity on every pass over the rows (C340, C514).
 - A running view (the session `<Chart>` makes) kept every scene it continued alive (about 300 kB per update of a 1 000-point chart); a scene is collectable once
   the next one replaces it.
-- Costs that remain, with numbers in docs/PERFORMANCE.md: stream append +15% (production) and the first render of 1 000 translucent stroked symbols +23% against
-  origin/main, a Vega-Lite facet compile +32%, `compileChart` +29%, the cold import of `@aster-charts/core` +18% (the larger code), the accessible tree's cost;
-  they are the price of the checks above.
+- The performance work of 2026-11-30, after the audit's fixes (CPU against 0.4.2, alternating rounds on one machine; docs/PERFORMANCE.md has every row). Nothing the
+  audit added is checked less; each cost below is paid once where it was paid several times:
+  - `compileChart` is faster than in 0.4.2 (0.053 -> 0.038 ms; it was 0.070): one walk of the spec gathers what two walks and a regular expression per string did,
+    and the frozen default config is walked once per process.
+  - A repeated `evaluate` of the same spec object (a re-render with equal props) costs what it did in 0.4.2 (it cost twice that): the walk that bounds the spec's
+    depth and size still runs every time and reads against what it read the evaluation before; the skeleton text is written again only when a read differs
+    (a value, a key or its order, a list entry, a prototype, a `toJSON`, an enumerable key on `Object.prototype`) or the spec is not plain JSON data.
+  - `buildA11yTree` is faster than in 0.4.2 for large marks (15 000 item nodes 30 -> 26 ms, the default summary 3.1 -> 2.8 ms; they were 42 and 4.0) and within 5%
+    for a 60-bar chart (it was +39%): each datum is read once for its id and caption, the id's hash is mixed as the fields are read, and a guide's unused caption
+    is no longer built. Ids, captions and boxes of every corpus spec are identical. **Behaviour:** an axis or legend text whose `toString` throws no longer makes
+    `buildA11yTree` throw (the throw came from that unused caption; the text's box is measured as before).
+  - A run of translucent, blended or filled-and-stroked symbols is painted in layers (each symbol above every earlier one its ink box meets; one path or one
+    fill and stroke a layer) instead of a new batch at each overlap: about 10 elements for 1 000 random symbols, not 45, and the same picture.
+  - A session signal write is within 4%; `createChartStream` over a spec with 10 000 inline rows takes 3 to 5 ms, not 6 to 18.
+  - A bare `import '@aster-charts/core'` no longer loads the DOM patcher (a type re-export was emitted as an import).
+  - Bundle: the engine and the shells say once what they said several times (core entry 206.3 -> 206.0 kB gzip with the work above included; every budget ceiling
+    that moved was lowered).
+- Costs that remain against 0.4.2, with numbers in docs/PERFORMANCE.md: a stream append of 10 000 rows +10% in a production build (+3% when both builds start with
+  the same heap: the rest is where V8's first major collection falls) and +16% in a development build (the per-flush watch of the host's own rows); the cold
+  import of `@aster-charts/core` +17% and of the hit entry +10% (more source in more modules).
 
 ### `@aster-charts/react`
 
@@ -546,9 +563,20 @@ budget's method on origin/main and on this tree); docs/PERFORMANCE.md has the ta
   faceted map has no default projection type (C188).
 - Internal: the next free `data_N` of a facet with shared scales is found by a fold, not a `Math.max(...)` spread (C464); dead code removed (C558, C561, C563). `compile` reads each
   generated dataset once when it looks for unused ones and keeps the tokens of the expressions it renames and scans; the undeclared-name check is one walk of the compiled spec.
-  Compile cost against origin/main: a facet +32%, selection/params +27%, point / bar +19% / +27% (docs/PERFORMANCE.md).
+  Compile cost after the performance work of 2026-11-30, against 0.4.2 (CPU per compile over 3 000 compiles of one spec; docs/PERFORMANCE.md): hconcat -13%, selection +6%,
+  point +7%, bar +11%, facet +15%, layer +30% (facet +3% and layer +10% over 30 000: most of the rest is warm-up), the first compile of a process +29%. The checks walk a
+  spec's views once and the compiled spec once, the schema check weighs a union's alternatives once per list of keys, and field lookups share a few functions. What
+  remains is mostly the consumption check's accessors.
+- Every cache `compile` keeps from one compile to the next is bounded in entries and in what its entries hold (the schema check's plans, expression tokens, the names an
+  expression reads, the consumption check's accessors): an object with many keys used to add a schema-plan node per key, kept until its type was checked again.
 
 ### Repository and tooling
+
+#### Changed (packaging)
+
+- The published `dist` JavaScript of the three packages carries no prose comments: each build strips them after `tsc` (`scripts/strip-dist-comments.mjs`), keeping the
+  third-party licence notices and the `@__PURE__` annotations; the `.d.ts` files keep their documentation. No file is added or removed, the JavaScript in the tarballs
+  is about a third smaller, and line numbers in stack traces into `dist` change.
 
 #### Changed (breaking for contributors)
 
