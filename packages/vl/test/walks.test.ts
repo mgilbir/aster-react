@@ -151,23 +151,29 @@ describe('a spec that breaks several rules gets the refusal it got when each rul
 })
 
 describe('the checks pay for each object once', () => {
-  it('weighing the alternatives of a union type makes no map and sorts nothing', () => {
+  it('a spec checked against the schema again weighs no alternatives of a union type again; weighing makes no map and sorts nothing', () => {
     const copy = cloneSpecStructure({ data, hconcat: [unit({ encoding: { x: q('b'), y: { aggregate: 'count' }, color: n('a') } }), { layer: [unit(), unit()] }] }, new Set())
     checkSchema(copy)
     const RealMap = globalThis.Map
     const sort = vi.spyOn(Array.prototype, 'sort')
+    // (weighing asks each alternative's properties whether they have each key)
+    const has = vi.spyOn(Map.prototype, 'has')
     let maps = 0
     let sorts = -1
+    let weighed = -1
     globalThis.Map = class extends RealMap<unknown, unknown> { constructor(e?: Iterable<readonly [unknown, unknown]> | null) { super(e); maps++ } } as MapConstructor
     try {
       checkSchema(copy)
       sorts = sort.mock.calls.length
+      weighed = has.mock.calls.length
     } finally {
       globalThis.Map = RealMap
       sort.mockRestore()
+      has.mockRestore()
     }
     expect(maps).toBe(0)
     expect(sorts).toBe(0)
+    expect(weighed).toBe(0)
   })
   it('a compiled spec with no backslash in its text is not walked for the names its expressions spell with escapes', () => {
     const out = {

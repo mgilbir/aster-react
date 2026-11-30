@@ -39,7 +39,30 @@ interface Type {
   readonly strs: readonly (readonly [number | null, number | null])[]
   /** does the type take an `{"expr"}` reference? */
   readonly expr: boolean
+  /** how an object of each list of keys is weighed against the alternatives (`planOf`) */
+  plans?: PlanNode & { size: number }
 }
+
+/**
+ * How an object is weighed against a type's alternatives depends on its keys alone (and on whether the walk is in the config): the
+ * plans of a type are kept in a trie of keys, made the first time an object of those keys is met, so a spec checked again - every
+ * compile of a spec being edited - weighs nothing again. (In the config, where an alternative must have every key, it is weighed each
+ * time: a config is small, and copied as plain data.)
+ */
+interface Plan {
+  /** has the object a property of at least one of the alternatives (or none at all)? */
+  readonly knows: boolean
+  /** how many of its keys each alternative has; -1 when the alternative lacks a required key (or, in the config, a key) */
+  readonly known: readonly number[]
+  /** the alternative whose properties the keys fit best (-1: none) */
+  readonly closest: number
+}
+interface PlanNode {
+  readonly next: Map<string, PlanNode>
+  plan?: Plan
+}
+/** (a trie that grows past this many nodes - a type met with ever new lists of keys - starts again) */
+const MAX_PLAN_NODES = 128
 
 interface Shape {
   readonly props: ReadonlyMap<string, number>
@@ -235,27 +258,17 @@ function checkObject(o: Entries, t: Type): Problem | undefined {
   if (n === 0) return problem(() => `must be ${expected(t)}, got ${show(v)}`)
   // (where a value goes - a primitive, or else a DateTime, an ExprRef ... - an object that has none of their properties is not one
   // of them: `{"a": 1}` as a domain value or a datum)
-  if (((t.mask & ~NULL) !== 0 || t.enums !== undefined) && t.maps.length === 0 && !t.shapes.some((si) => knowsAny(o, shapeAt(si)))) return problem(() => `must be ${expected(t)}, got ${show(v)}`)
-  if (n === 1 && t.maps.length === 0) return checkShape(o, shapeAt(t.shapes[0]!))
+  const single = n === 1 && t.maps.length === 0
+  const valueOrObject = ((t.mask & ~NULL) !== 0 || t.enums !== undefined) && t.maps.length === 0
+  if (single && !valueOrObject) return checkShape(o, shapeAt(t.shapes[0]!))
+  const keys = o.keys
+  const plan = planOf(t, keys)
+  if (valueOrObject && !plan.knows) return problem(() => `must be ${expected(t)}, got ${show(v)}`)
+  if (single) return checkShape(o, shapeAt(t.shapes[0]!))
   // (several alternatives: the object is the one that has the most of its keys and all of its required ones - the others are
   // properties vega-lite ignores there; it passes if one of those takes it. When none does, the refusal is the one of the alternative
-  // that got furthest into the object, or else of the one whose properties the keys fit best: its keys that the alternative has and its
-  // required keys that are there, then whether the alternative has the first key - the one a spec writes first says what the object is,
-  // `field` on an `x2`, `repeat` on a view. `known[i]`: how many of the keys the i-th alternative has; -1 when it lacks a required one)
-  const keys = o.keys
-  const known: number[] = []
-  let closest = -1
-  let closestFit = -1
-  for (const si of t.shapes) {
-    const s = shapeAt(si)
-    let k = 0
-    for (const key of keys) if (s.additional !== -1 || s.props.has(key)) k++
-    let required = 0
-    for (const r of s.required) if (keys.includes(r)) required++
-    const fit = (k + required) * 2 + (keys.length > 0 && (s.additional !== -1 || s.props.has(keys[0]!)) ? 1 : 0)
-    known.push(required === s.required.length && (strictKeys === 0 || k === keys.length) ? k : -1)
-    if (fit > closestFit) { closest = si; closestFit = fit }
-  }
+  // that got furthest into the object, or else of the one whose properties the keys fit best)
+  const { known, closest } = plan
   // (the alternatives that have the most of its keys first; the next ones only when those are not what the object is - each refused
   // a required constant of theirs, a `type` that names another kind)
   let best: Problem | undefined
@@ -281,19 +294,54 @@ function checkObject(o: Entries, t: Type): Problem | undefined {
   return closest >= 0 ? checkShape(o, shapeAt(closest)) : problem(() => `must be ${expected(t)}, got ${show(v)}`)
 }
 
+/** The plan of `t` for an object of these keys (see Plan), from the type's trie, or made and kept there. */
+function planOf(t: Type, keys: readonly string[]): Plan {
+  if (strictKeys !== 0) return makePlan(t, keys)
+  let root = t.plans
+  if (root === undefined || root.size > MAX_PLAN_NODES) root = t.plans = { next: new Map(), size: 0 }
+  let node: PlanNode = root
+  for (const k of keys) {
+    let next = node.next.get(k)
+    if (next === undefined) {
+      node.next.set(k, (next = { next: new Map() }))
+      root.size++
+    }
+    node = next
+  }
+  return (node.plan ??= makePlan(t, keys))
+}
+
+/**
+ * Weigh the alternatives of `t` for an object of these keys: whether it has a property of one of them; for each, how many of its keys it
+ * has (when it has all of its required ones - and, in the config, all the keys); and the closest, for a refusal: the best score of its
+ * keys that the alternative has and its required keys that are there, then whether the alternative has the first key - the one a spec
+ * writes first says what the object is, `field` on an `x2`, `repeat` on a view.
+ */
+function makePlan(t: Type, keys: readonly string[]): Plan {
+  const known: number[] = []
+  let knows = keys.length === 0
+  let closest = -1
+  let closestFit = -1
+  for (const si of t.shapes) {
+    const s = shapeAt(si)
+    let k = 0
+    for (const key of keys) if (s.additional !== -1 || s.props.has(key)) k++
+    for (const key of keys) if (s.props.has(key)) knows = true
+    let required = 0
+    for (const r of s.required) if (keys.includes(r)) required++
+    const fit = (k + required) * 2 + (keys.length > 0 && (s.additional !== -1 || s.props.has(keys[0]!)) ? 1 : 0)
+    known.push(required === s.required.length && (strictKeys === 0 || k === keys.length) ? k : -1)
+    if (fit > closestFit) { closest = si; closestFit = fit }
+  }
+  return { knows, known, closest }
+}
+
 /**
  * Inside the config, a property the schema does not have is refused (the config is copied as plain data: nothing else notices a
  * typo there). In the spec it is left to validate.ts and the consumption check, which refuse what the compiler does not read; what it
  * reads beyond the schema is what vega-lite reads there (the differentials of conformance/test pin each).
  */
 let strictKeys = 0
-
-/** Does `v` have at least one of the properties of `s` (or none at all)? */
-function knowsAny(o: Entries, s: Shape): boolean {
-  if (o.keys.length === 0) return true
-  for (const k of o.keys) if (s.props.has(k)) return true
-  return false
-}
 
 function checkShape(o: Entries, s: Shape): Problem | undefined {
   const config = s === shapeAt(NAMED.Config)
