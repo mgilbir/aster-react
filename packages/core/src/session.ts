@@ -506,19 +506,27 @@ export function createChartSession(options: ChartSessionOptions = {}): ChartSess
       for (const [name, p] of Object.entries(input.dataPulse)) {
         if (!p.from) sameLength[name] = p.changed ?? []
         else { structural.add(name); delete sameLength[name] }
-        // (assigned, not spread: this runs for every dataset of every flush of a stream; the keys are in the same order)
-        const entry: Record<string, unknown> = { name, changed: p.changed ?? [], sameLength: !p.from, added: p.added?.[0] ?? null, removed: p.removed?.[0] ?? null }
-        if (p.from) entry.from = p.from
-        if (p.to) entry.to = p.to
-        if (p.added) entry.addedRanges = p.added
-        if (p.removed) entry.removedRanges = p.removed
-        if (p.appendOnly) { entry.appendOnly = true; entry.baseLength = p.baseLength }
-        datasets.set(name, entry as never)
+        datasets.set(name, {
+          name,
+          changed: p.changed ?? [],
+          sameLength: !p.from,
+          added: p.added?.[0] ?? null,
+          removed: p.removed?.[0] ?? null,
+          ...(p.from ? { from: p.from } : {}),
+          ...(p.to ? { to: p.to } : {}),
+          ...(p.added ? { addedRanges: p.added } : {}),
+          ...(p.removed ? { removedRanges: p.removed } : {}),
+          ...(p.appendOnly ? { appendOnly: true, baseLength: p.baseLength } : {}),
+        } as never)
       }
-      const next: RuntimeInput = { ...input }
-      if (Object.keys(sameLength).length) next.dataChanges = sameLength
-      if (structural.size || input.changedDatasets?.length) next.changedDatasets = mergeNames(structural, input.changedDatasets)
-      return { input: next, pulse: { datasets: datasets as never, structural } }
+      return {
+        input: {
+          ...input,
+          ...(Object.keys(sameLength).length ? { dataChanges: sameLength } : {}),
+          ...(structural.size || input.changedDatasets?.length ? { changedDatasets: mergeNames(structural, input.changedDatasets) } : {}),
+        },
+        pulse: { datasets: datasets as never, structural },
+      }
     }
     if (input.dataChanges) {
       return { input, pulse: pulseOfExplicit(input.dataChanges) }

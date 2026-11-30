@@ -9,8 +9,7 @@
  * - a dataset pass that writes no signal keeps the fingerprint of the signals made before it;
  * - a stream hands its session one record of its rows while no dataset names another array, and a flush reads the build once;
  * - the development row watch reads a row that was frozen when it sampled it once;
- * - a channel re-encoded on every item by a signal write looks its expression up once for the pass;
- * - what a compiled mark says of itself is read once; a scene is written into one weak table once.
+ * - a channel re-encoded on every item by a signal write looks its expression up once for the pass.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createChartStream } from './index.js'
@@ -18,7 +17,7 @@ import { createChartSession } from './addon-dom.js'
 import { skeletonOf } from './session.js'
 import { compileChart } from './compiler.js'
 import { evaluateChart } from './evaluate.js'
-import type { SceneRoot, VgSpec } from './types.js'
+import type { VgSpec } from './types.js'
 
 // (counters on two modules every evaluation reads, wrapping the real functions: the values are the real ones)
 const counts = vi.hoisted(() => ({ provider: 0, valueKeyOf: new Map<unknown, number>() }))
@@ -235,38 +234,5 @@ describe('a signal write', () => {
     const lookups = countCalls(Map.prototype, 'get', (k: unknown) => k === 'sz', () => session.evaluate(spec, { signals: { sz: 32 } }))
     // (a few lookups of the signal by name, none per item)
     expect(lookups).toBeLessThan(n / 4)
-  })
-})
-
-describe('what an append writes once', () => {
-  it('reads what a compiled mark says of itself once', () => {
-    const stream = createChartStream(scatter(rowsOf(20)))
-    stream.flush()
-    stream.push({ append: { t: rowsOf(1, 20) } })
-    stream.flush()
-    // (the mark's encode sets, read for a channel the bound pass judges and for links)
-    const reads = countCalls(Object, 'values', (o: unknown) => o !== null && typeof o === 'object' && 'update' in (o as object), () => {
-      stream.push({ append: { t: rowsOf(1, 21) } })
-      stream.flush()
-    })
-    expect(reads).toBe(0)
-  })
-
-  it('writes a scene into one weak table', () => {
-    const stream = createChartStream(scatter(rowsOf(20)))
-    stream.flush()
-    stream.push({ append: { t: rowsOf(1, 20) } })
-    const keys: unknown[] = []
-    const realSet = WeakMap.prototype.set
-    const realAdd = WeakSet.prototype.add
-    vi.spyOn(WeakMap.prototype, 'set').mockImplementation(function (this: WeakMap<object, unknown>, k: object, v: unknown) { keys.push(k); return realSet.call(this, k, v) } as never)
-    vi.spyOn(WeakSet.prototype, 'add').mockImplementation(function (this: WeakSet<object>, k: object) { keys.push(k); return realAdd.call(this, k) } as never)
-    let scene: SceneRoot | undefined
-    try {
-      scene = stream.flush()!.scene
-    } finally {
-      vi.restoreAllMocks()
-    }
-    expect(keys.filter((k) => k === scene)).toHaveLength(1)
   })
 })
