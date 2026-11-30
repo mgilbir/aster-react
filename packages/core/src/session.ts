@@ -137,15 +137,19 @@ function skeletonReplacer(this: unknown, key: string, value: unknown): unknown {
  * live state for the first and starts it afresh for the second).
  */
 export function skeletonOf(spec: VgSpec): string {
+  // (a session's spec given again: what its walk read before, and the text made of it; see `assertSpecDepthIsPlain`. When the walk
+  // reads all of it again, that text is the text: the walk still runs, with its bounds, and JSON does not)
+  const trace = skeletonTrace
+  skeletonTrace = undefined
   // (the walk the compiler makes first, before a text of the spec is: a spec that shares sub-objects, built in code, would make
   // the text exponential in the depth of the sharing; the walk refuses it past the spec-size ceiling, as compiling it would)
   // The same walk says whether the replacer below would leave every value as it is (no value JSON writes like another, no nested
   // rows, nothing but plain objects and arrays): the text is then JSON's own, with the rows marker written as the replacer writes it,
   // so it is the very text the replacer makes, at the cost of JSON alone.
-  const plain = assertSpecDepthIsPlain(spec)
+  const plain = assertSpecDepthIsPlain(spec, trace)
+  if (trace?.[0]) return trace[1] as string
   const marker = plain ? WRITTEN_ROWS_MARKER : ROWS_MARKER
   const data = (spec as { data?: unknown }).data
-  let stripped: unknown = data
   // A dataset's rows are not part of the chart's shape, but whether it HAS rows is: without them it is the dataset's `url`
   // (or `source`) that supplies them, a different chart (and one `urlData: 'refuse'` refuses). So rows are reduced to a marker,
   // and a missing or empty `values` is kept as it is.
@@ -155,19 +159,20 @@ export function skeletonOf(spec: VgSpec): string {
     // (a `{signal}` values is code, part of the chart: it stays as it is)
     return values && valuesSignal(values) === undefined ? { ...(d as object), values: marker } : d
   }
-  if (Array.isArray(data)) {
-    stripped = data.map(strip)
-  } else if (data && typeof data === 'object') {
-    stripped = strip(data)
-  }
-  const copy = { ...(spec as Record<string, unknown>), data: stripped }
+  // (`strip` leaves anything that is not an object as it is)
+  const copy = { ...(spec as Record<string, unknown>), data: Array.isArray(data) ? data.map(strip) : strip(data) }
   try {
-    return (plain ? JSON.stringify(copy) : JSON.stringify(copy, skeletonReplacer)) ?? ''
+    const text = (plain ? JSON.stringify(copy) : JSON.stringify(copy, skeletonReplacer)) ?? ''
+    if (trace) trace[1] = text
+    return text
   } catch {
     // Non-serializable spec (cycles/functions): no caching, always re-evaluate.
     return `${UNCACHEABLE}:${refId(spec as object)}:${++uncacheableCount}`
   }
 }
+
+/** The trace `skeletonOf` reads against, set by a session just before it asks (see `createChartSession`). */
+let skeletonTrace: unknown[] | undefined
 
 /** The spec's top-level datasets: its `data` list, or the one object it is. */
 function dataListOf(spec: VgSpec): Array<Record<string, unknown>> {
@@ -418,6 +423,9 @@ export function createChartSession(options: ChartSessionOptions = {}): ChartSess
   let lastChart: CompiledChart | null = null
   let lastScene: SceneRoot | null = null
   let lastSpec: VgSpec | null = null
+  // (the spec this session walks against what it read before, and that trace: see `skeletonOf`)
+  let tracedSpec: VgSpec | undefined
+  let trace: unknown[] | undefined
   let lastRaw: Map<string, unknown> | null = null
   // the datasets the engine's committed state was made from (`lastRaw` also follows evaluations that found nothing to do, whose rows
   // are equal to these: so a pulse relative to `lastRaw` is relative to these too, and they are what the session hands the engine as
@@ -452,15 +460,12 @@ export function createChartSession(options: ChartSessionOptions = {}): ChartSess
     // (a hint that cannot be what it says is refused before it is read, as the evaluation refuses it)
     checkHintShapes(input)
     if (input.dataPulse) {
-      const datasets = new Map<string, never>()
       const structural = new Set<string>()
       // `dataChanges` (same-length form) and `dataPulse` may be given together,
       // for different datasets; `dataPulse` wins per dataset. Keep both, or the
       // per-datum changes of the datasets only named in `dataChanges` are lost.
       const sameLength = dict<number[]>(input.dataChanges)
-      for (const [name, idxs] of Object.entries(input.dataChanges ?? {})) {
-        datasets.set(name, { name, changed: [...idxs], sameLength: true, added: null, removed: null } as never)
-      }
+      const datasets = pulseOfExplicit(input.dataChanges).datasets
       for (const [name, p] of Object.entries(input.dataPulse)) {
         if (!p.from) sameLength[name] = p.changed ?? []
         else { structural.add(name); delete sameLength[name] }
@@ -550,7 +555,14 @@ export function createChartSession(options: ChartSessionOptions = {}): ChartSess
     // walk that bounds its depth and the text of all of it are made for it once). Any other spec is read each time.
     // (a spec that cannot be written as text is never cached: its skeleton is made anew each time, see `skeletonOf`)
     const again = lastSpec !== null && spec === lastSpec && !lastSkeleton.startsWith(UNCACHEABLE) && isDeepFrozen(spec)
-    const skeleton = again ? lastSkeleton : skeletonOf(spec)
+    // (a spec given again that is not frozen is walked again, against what its last walk read: see `skeletonOf`. The trace is made
+    // from the second evaluation of the same object in a row on, so a spec made anew for each evaluation pays nothing for it)
+    if (spec !== tracedSpec) {
+      tracedSpec = spec
+      trace = undefined
+    } else trace ??= []
+    // (`skeletonOf` takes the trace as it starts)
+    const skeleton = again ? lastSkeleton : ((skeletonTrace = trace), skeletonOf(spec))
     const metaKey = metaKeyOf(skeleton, input)
     // (the key of everything but the data is the one just made: it is made once per evaluation)
     const key = fingerprint(spec, input, skeleton, metaKey)

@@ -370,13 +370,31 @@ export function assertSpecDepth(spec: unknown): void {
  * (an object's inherited enumerable keys), so an object of any prototype is judged by what it holds. A `values` list, which the walk
  * does not descend into, is plain only when it is empty or is the rows of a top-level dataset (an entry of `spec.data` met there, not
  * elsewhere), which the skeleton leaves out. Answering `false` is always safe (the skeleton is then written with its replacer).
+ *
+ * `trace` is what a walk of the same spec object read before (session.ts `skeletonOf`): entry 0 says whether this walk reads all of
+ * it again, entry 1 is the skeleton text made of it, and from entry 2, in the walk's order, each object it visits (or `NaN`, which
+ * equals nothing, for an object whose prototype is not a plain object's, an array's or none: one that may inherit what JSON does not
+ * write), then each value of a list, or each key of an object and its value (an object by identity). The walk reads against it: from
+ * the first entry that differs it writes the rest anew and drops the text. Entry 0 is true when it read every entry again, the spec
+ * is plain and the plain object's prototype has no enumerable key: the same objects hold the same keys and values, inherited from
+ * nowhere JSON does not read, so JSON writes the same text of them. (A spec that is not plain ends its trace in NaN.)
  */
-export function assertSpecDepthIsPlain(spec: unknown): boolean {
+export function assertSpecDepthIsPlain(spec: unknown, trace?: unknown[]): boolean {
   const nodes: unknown[] = [spec]
   // (the depth of each object to visit, times 4, plus what it is: OTHER, the top-level `data` list, an entry of it)
   const codes: number[] = [OTHER]
   let plain = true
   let visited = 0
+  let t = 2
+  let same = true
+  const note = (x: unknown): void => {
+    if (same && t < trace!.length && trace![t] === x) t++
+    else {
+      if (same) { same = false; trace!.length = t; trace![1] = undefined }
+      trace![t++] = x
+    }
+  }
+  if (trace) trace[0] = false
   while (nodes.length) {
     const v = nodes.pop()
     const code = codes.pop()!
@@ -389,16 +407,22 @@ export function assertSpecDepthIsPlain(spec: unknown): boolean {
       throw limitViolation(`spec size > ${HARD_MAX_SPEC_NODES} objects (a built-in ceiling that applies even without limits; the spec may share sub-objects)`)
     }
     if (plain && typeof (v as { toJSON?: unknown }).toJSON === 'function') plain = false
+    if (trace) {
+      const p: unknown = Object.getPrototypeOf(v)
+      note(p === Object.prototype || p === Array.prototype || p === null ? v : NaN)
+    }
     const next = (d + 1) << 2
     if (Array.isArray(v)) {
       const inner = (code & 3) === DATA_LIST ? next | DATA_ENTRY : next
       for (let i = 0; i < v.length; i++) {
         const x = v[i]
+        if (trace) note(x)
         if (x !== null && typeof x === 'object') { nodes.push(x); codes.push(inner) } else if (plain && !plainValue(x)) plain = false
       }
     } else {
       for (const key in v as Record<string, unknown>) {
         const x = (v as Record<string, unknown>)[key]
+        if (trace) { note(key); note(x) }
         if (x === null || typeof x !== 'object') {
           if (plain && x !== undefined && !plainValue(x)) plain = false
           continue
@@ -411,6 +435,12 @@ export function assertSpecDepthIsPlain(spec: unknown): boolean {
         codes.push(d === 0 && key === 'data' ? next | (Array.isArray(x) ? DATA_LIST : DATA_ENTRY) : next)
       }
     }
+  }
+  if (trace) {
+    // (a walk that read fewer entries than the one before did not read it all again)
+    if (t < trace.length) note(NaN)
+    if (!plain) trace.push(NaN)
+    trace[0] = same && plain && trace[1] !== undefined && !Object.keys(Object.prototype).length
   }
   return plain
 }
