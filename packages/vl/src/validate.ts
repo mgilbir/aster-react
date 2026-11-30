@@ -25,6 +25,7 @@ import { CALENDAR_PARTS } from './calendar.js'
 import { ignoredMarkProps } from './mark-props.js'
 import { suggest } from './suggest.js'
 import { checkSchema, schemaProperties } from './schema.js'
+import { ignore } from './consume.js'
 
 type Obj = Record<string, unknown>
 const isObj = (v: unknown): v is Obj => v !== null && typeof v === 'object' && !Array.isArray(v)
@@ -254,53 +255,93 @@ function checkFieldName(f: unknown, at: string): void {
 }
 
 
-function collectParams(node: unknown, into: Map<string, 'selection' | 'variable'>, timers?: Set<string>): void {
-  if (Array.isArray(node)) { node.forEach((n) => collectParams(n, into, timers)); return }
-  if (!isObj(node)) return
-  if (Array.isArray(node.params)) {
-    for (const p of node.params) {
-      if (isObj(p) && typeof p.name === 'string' && !into.has(p.name)) into.set(p.name, p.select !== undefined ? 'selection' : 'variable')
-      if (timers && isObj(p) && typeof p.name === 'string' && isTimerSelect(p.select)) timers.add(p.name)
-    }
-  }
-  for (const k of ['layer', 'hconcat', 'vconcat', 'concat']) collectParams(node[k], into, timers)
-  if (isObj(node.spec)) collectParams(node.spec, into, timers)
-}
-
 /** `{param}` must name a declared parameter. */
 function checkParamRef(name: unknown, at: string): void {
   if (typeof name !== 'string') mustBe(at, 'a parameter name')
   if (!st().declaredParams.has(name)) fail(at, `parameter ${JSON.stringify(name)} is not declared in \`params\``)
 }
 
-/** The channels some view of the spec (a unit, a layer's child, a cell, a repeated view) gives a field. */
-function fieldChannelsOf(root: Obj): ReadonlySet<string> {
-  const out = new Set<string>()
+/**
+ * The one walk of the spec's views that comes before validateView, for what it needs to know of the whole spec and for the checks that
+ * hold each view to the root:
+ * - the parameters every view declares (`declaredParams`, `timerNames`): a reference may come before the view that declares it. Every
+ *   object of a view list is read, a list nested in a list and a single object in place of one included (validateView refuses those
+ *   later, and a reference before them is held to what they declare);
+ * - the channels some view (a unit, a layer's child, a cell, a repeated view) gives a field (`fieldChannels`), down to MAX_VIEW_DEPTH;
+ * - what vega-lite reads of a view at the root only, consumed as ignored (consume.ts): a nested view's `background`, `padding` and
+ *   `autosize`; and the `view` background of a composition operator (its views draw their own);
+ * - the first name of a view that Vega mistakes (refusePrototypeNames), and the first view nested in the spec with the root view's own
+ *   `name`: vega-lite 6.4.3 renames that view's size signals (`r_width`) as the root's (`width`), so its scales span the root's size,
+ *   not its own, and its group is drawn at the root's (C428; DECISIONS Q9). Both are returned rather than thrown: validateView's
+ *   refusals come first, then the first, then the schema's, then the second.
+ * A view met again (a spec may share one object between views) is not walked again.
+ */
+function walkViews(spec: Obj, s: ValidationState, fieldChannels: Set<string>): { refused?: { refusal: unknown }; reused?: string } {
   const seen = new Set<object>()
-  const walk = (node: unknown, depth: number): void => {
-    if (!isObj(node) || seen.has(node) || depth > MAX_VIEW_DEPTH) return
-    seen.add(node)
-    if (isObj(node.encoding)) for (const [ch, def] of Object.entries(node.encoding)) if (([] as unknown[]).concat(def).some((d) => isObj(d) && (d.field !== undefined || d.aggregate !== undefined))) out.add(ch)
-    for (const k of ['layer', 'hconcat', 'vconcat', 'concat']) if (Array.isArray(node[k])) for (const c of node[k] as unknown[]) walk(c, depth + 1)
-    walk(node.spec, depth + 1)
+  const root = spec.name
+  const found: { refused?: { refusal: unknown }; reused?: string } = {}
+  // (`view`: the object is a view of the spec - the root, an item of a view list, a `spec` - not met inside one of the lists' oddities)
+  const visit = (node: unknown, depth: number, view: boolean, at: string): void => {
+    if (Array.isArray(node)) {
+      for (const n of node) visit(n, depth, false, '')
+      return
+    }
+    if (!isObj(node)) return
+    if (view) {
+      if (depth <= MAX_VIEW_DEPTH) {
+        if (seen.has(node)) return
+        seen.add(node)
+        if (isObj(node.encoding)) for (const [ch, def] of Object.entries(node.encoding)) if (Array.isArray(def) ? def.some(givesField) : givesField(def)) fieldChannels.add(ch)
+      }
+      if (depth > 0) {
+        for (const k of ['background', 'padding', 'autosize']) ignore(node, k, 'vega-lite reads it on the root view only')
+        if (typeof root === 'string' && root !== '' && node.name === root) found.reused ??= at
+      }
+      if (['hconcat', 'vconcat', 'concat', 'repeat'].some((k) => node[k] !== undefined) || (node.facet !== undefined && isObj(node.spec))) ignore(node, 'view', 'a composition operator draws no view background; its views draw theirs')
+      if (!found.refused) {
+        try {
+          refusePrototypeNames(node, at)
+        } catch (refusal) {
+          found.refused = { refusal }
+        }
+      }
+    }
+    if (Array.isArray(node.params)) {
+      for (const p of node.params) {
+        if (!isObj(p) || typeof p.name !== 'string') continue
+        if (!s.declaredParams.has(p.name)) s.declaredParams.set(p.name, p.select !== undefined ? 'selection' : 'variable')
+        if (isTimerSelect(p.select)) s.timerNames.add(p.name)
+      }
+    }
+    const a = (k: string): string => (at ? `${at}.${k}` : k)
+    for (const k of VIEW_LISTS) {
+      const list = node[k]
+      if (Array.isArray(list)) list.forEach((c, i) => visit(c, depth + 1, view, `${a(k)}[${i}]`))
+      else visit(list, depth + 1, false, '')
+    }
+    if (isObj(node.spec)) visit(node.spec, depth + 1, view, a('spec'))
   }
-  walk(root, 0)
-  return out
+  visit(spec, 0, true, '')
+  return found
 }
+const VIEW_LISTS = ['layer', 'hconcat', 'vconcat', 'concat'] as const
+const givesField = (d: unknown): boolean => isObj(d) && (d.field !== undefined || d.aggregate !== undefined)
 
 export function validateSpec(spec: unknown): void {
   if (!isObj(spec)) fail('', 'a Vega-Lite spec must be a JSON object')
   const saved = state
+  const fieldChannels = new Set<string>()
   state = {
     timerParams: new Set(), timerNames: new Set(), animatable: false, layerChain: true, facetDepth: 0, repeatVars: new Set(),
-    declaredParams: new Map(), paramNamesSeen: new Set(), selectionNamesSeen: new Set(), fieldChannels: fieldChannelsOf(spec),
+    declaredParams: new Map(), paramNamesSeen: new Set(), selectionNamesSeen: new Set(), fieldChannels,
   }
   try {
-    collectParams(spec, state.declaredParams, state.timerNames)
+    const { refused, reused } = walkViews(spec, state, fieldChannels)
     validateView(spec, '', true, undefined, true)
-    refusePrototypeNames(spec)
+    if (refused) throw refused.refusal
     // (and what the schema forbids, by path, wherever the checks above did not already refuse it)
     checkSchema(spec)
+    if (reused !== undefined) fail(`${reused}.name`, `a view named as the root view ("${spec.name}") is not supported: vega-lite 6.4.3 sizes it by the root's width and height, not its own; rename one of them`)
   } finally {
     state = saved
   }
@@ -348,108 +389,100 @@ const hasEscapedBackslash = (path: string): boolean => path.includes('\\\\')
 const BACKSLASH_SAFE_CHANNELS: ReadonlySet<string> = new Set(['tooltip', 'text', 'href', 'url', 'description', 'key', 'order', 'x2'])
 
 /**
- * Refuse every field, dataset, output (`as`) and parameter name of the spec that Vega mistakes: a member of Object.prototype, or a name
- * with a backslash of its own, outside the places where vega-lite's chart is the chart of an ordinary name.
+ * Refuse every field, dataset, output (`as`) and parameter name of a view (not of the views inside it: walkViews comes to each) that
+ * Vega mistakes: a member of Object.prototype, or a name with a backslash of its own, outside the places where vega-lite's chart is the
+ * chart of an ordinary name.
  */
-function refusePrototypeNames(spec: Obj): void {
-  const refuse = (at: string, what: string, name: string): never =>
-    fail(at, `a ${what} named ${JSON.stringify(name)} is not supported: Vega keeps names in plain objects and mistakes it for Object.prototype's member, so vega-lite 6.4.3's chart fails or draws without it; rename it`)
-  const refuseBackslash = (at: string, what: string, name: string): never =>
-    fail(at, `a ${what} named ${JSON.stringify(name)} is not supported here: it holds a backslash, which vega-lite 6.4.3 does not escape where it writes the name into Vega, so its chart reads another column; rename it`)
-  // (`safe`: the members allowed here; `backslashSafe`: a backslash is read right here; `literal`: a name vega-lite also writes as it is -
-  // an output - so that its every backslash is its own. A dataset's or a parameter's name is never written as a field.)
-  const check = (v: unknown, at: string, what: string, safe?: ReadonlySet<string>, backslashSafe = false, literal = false): void => {
-    if (typeof v !== 'string') return
-    if (PROTOTYPE_MEMBERS.has(v) && !safe?.has(v)) refuse(at, what, v)
-    if (!backslashSafe && what === 'field' && (literal ? v.includes('\\') : hasEscapedBackslash(v))) refuseBackslash(at, what, v)
+function refusePrototypeNames(v: Obj, at: string): void {
+  const a = (k: string): string => (at ? `${at}.${k}` : k)
+  protoData(v.data, a('data'))
+  if (isObj(v.datasets)) for (const k of Object.keys(v.datasets)) protoCheck(k, a('datasets'), 'dataset')
+  if (Array.isArray(v.transform)) v.transform.forEach((t, i) => protoTransform(t, `${a('transform')}[${i}]`))
+  if (isObj(v.encoding)) for (const [ch, def] of Object.entries(v.encoding)) protoChannelDef(def, `${a('encoding')}.${ch}`, ch)
+  if (isObj(v.facet)) {
+    if (v.facet.field !== undefined) protoChannelDef(v.facet, a('facet'))
+    else for (const [k, def] of Object.entries(v.facet)) protoChannelDef(def, `${a('facet')}.${k}`)
   }
-  const checkAll = (v: unknown, at: string, what: string, safe?: ReadonlySet<string>, backslashSafe = false): void => {
-    if (Array.isArray(v)) v.forEach((x, i) => check(x, `${at}[${i}]`, what, safe, backslashSafe))
-    else check(v, at, what, safe, backslashSafe)
+  if (Array.isArray(v.repeat)) protoLiteral(v.repeat, a('repeat'))
+  else if (isObj(v.repeat)) for (const [k, list] of Object.entries(v.repeat)) protoLiteral(list, `${a('repeat')}.${k}`)
+  if (Array.isArray(v.params)) {
+    v.params.forEach((p, i) => {
+      if (!isObj(p)) return
+      protoCheck(p.name, `${a('params')}[${i}].name`, 'parameter', PROTOTYPE_SAFE.parameter)
+      if (isObj(p.select)) protoCheckAll(p.select.fields, `${a('params')}[${i}].select.fields`, 'field')
+    })
   }
-  // (an output, or a path vega-lite also writes as a literal name - a regression's or a flatten's output, a repeated field's title and
-  // column - where any escape is lost: `a\.b` there names the column `a\.b`, and the encoding reads `a.b`)
-  const literal = (v: unknown, at: string): void => {
-    if (Array.isArray(v)) v.forEach((x, i) => literal(x, `${at}[${i}]`))
-    else check(v, at, 'field', undefined, false, true)
+}
+
+// (`safe`: the members allowed here; `backslashSafe`: a backslash is read right here; `literal`: a name vega-lite also writes as it is -
+// an output - so that its every backslash is its own. A dataset's or a parameter's name is never written as a field.)
+function protoCheck(v: unknown, at: string, what: string, safe?: ReadonlySet<string>, backslashSafe = false, literal = false): void {
+  if (typeof v !== 'string') return
+  if (PROTOTYPE_MEMBERS.has(v) && !safe?.has(v)) fail(at, `a ${what} named ${JSON.stringify(v)} is not supported: Vega keeps names in plain objects and mistakes it for Object.prototype's member, so vega-lite 6.4.3's chart fails or draws without it; rename it`)
+  if (!backslashSafe && what === 'field' && (literal ? v.includes('\\') : hasEscapedBackslash(v))) fail(at, `a ${what} named ${JSON.stringify(v)} is not supported here: it holds a backslash, which vega-lite 6.4.3 does not escape where it writes the name into Vega, so its chart reads another column; rename it`)
+}
+function protoCheckAll(v: unknown, at: string, what: string, safe?: ReadonlySet<string>, backslashSafe = false): void {
+  if (Array.isArray(v)) v.forEach((x, i) => protoCheck(x, `${at}[${i}]`, what, safe, backslashSafe))
+  else protoCheck(v, at, what, safe, backslashSafe)
+}
+// (an output, or a path vega-lite also writes as a literal name - a regression's or a flatten's output, a repeated field's title and
+// column - where any escape is lost: `a\.b` there names the column `a\.b`, and the encoding reads `a.b`)
+function protoLiteral(v: unknown, at: string): void {
+  if (Array.isArray(v)) v.forEach((x, i) => protoLiteral(x, `${at}[${i}]`))
+  else protoCheck(v, at, 'field', undefined, false, true)
+}
+// (every `field` below a predicate, a sort or a condition: vega-lite reads them by expression, or passes them on as written)
+function protoFieldsBelow(n: unknown, at: string): void {
+  if (Array.isArray(n)) { n.forEach((x, i) => protoFieldsBelow(x, `${at}[${i}]`)); return }
+  if (!isObj(n)) return
+  for (const [k, v] of Object.entries(n)) {
+    if (k === 'field') protoCheck(v, `${at}.field`, 'field', undefined, true)
+    else protoFieldsBelow(v, `${at}.${k}`)
   }
-  // (every `field` below a predicate, a sort or a condition: vega-lite reads them by expression, or passes them on as written)
-  const fieldsBelow = (n: unknown, at: string): void => {
-    if (Array.isArray(n)) { n.forEach((x, i) => fieldsBelow(x, `${at}[${i}]`)); return }
-    if (!isObj(n)) return
-    for (const [k, v] of Object.entries(n)) {
-      if (k === 'field') check(v, `${at}.field`, 'field', undefined, true)
-      else fieldsBelow(v, `${at}.${k}`)
-    }
+}
+function protoData(d: unknown, at: string): void {
+  if (!isObj(d)) return
+  protoCheck(d.name, `${at}.name`, 'dataset')
+  if (isObj(d.format) && isObj(d.format.parse)) for (const k of Object.keys(d.format.parse)) protoCheck(k, `${at}.format.parse`, 'field')
+  for (const g of ['sequence']) if (isObj(d[g])) protoLiteral((d[g] as Obj).as, `${at}.${g}.as`)
+}
+function protoChannelDef(def: unknown, at: string, channel?: string): void {
+  if (Array.isArray(def)) { def.forEach((d, i) => protoChannelDef(d, `${at}[${i}]`, channel)); return }
+  if (!isObj(def)) return
+  const binned = def.bin !== undefined && def.bin !== false && def.bin !== null && def.bin !== 'binned'
+  const safe = binned && (channel === 'x' || channel === 'y') ? PROTOTYPE_SAFE.binnedPosition : binned && channel === 'color' ? PROTOTYPE_SAFE.binnedColor : !binned && channel === 'x2' ? PROTOTYPE_SAFE.x2 : undefined
+  const plain = def.aggregate === undefined && def.timeUnit === undefined && (def.bin === undefined || def.bin === false || def.bin === null)
+  protoCheck(def.field, `${at}.field`, 'field', safe, plain && channel !== undefined && BACKSLASH_SAFE_CHANNELS.has(channel))
+  if (def.condition !== undefined) protoChannelDef(def.condition, `${at}.condition`, channel)
+  if (isObj(def.sort)) protoCheck(def.sort.field, `${at}.sort.field`, 'field')
+}
+function protoTransform(t: unknown, at: string): void {
+  if (!isObj(t)) return
+  const a = (k: string): string => `${at}.${k}`
+  // (a joinaggregate's and a window's groupby are passed on as written; an aggregate's are written as replacePathInField does)
+  const groupsAsWritten = t.joinaggregate !== undefined || t.window !== undefined
+  protoLiteral(t.as, a('as'))
+  protoCheckAll(t.groupby, a('groupby'), 'field', undefined, groupsAsWritten)
+  if (t.filter !== undefined) protoFieldsBelow(t.filter, a('filter'))
+  if (t.bin !== undefined) protoCheck(t.field, a('field'), 'field', PROTOTYPE_SAFE.binTransform)
+  else if (t.timeUnit !== undefined) protoCheck(t.field, a('field'), 'field')
+  if (t.fold !== undefined) protoCheckAll(t.fold, a('fold'), 'field', PROTOTYPE_SAFE.fold, true)
+  for (const k of ['aggregate', 'joinaggregate', 'window']) {
+    if (Array.isArray(t[k])) (t[k] as unknown[]).forEach((op, i) => { if (isObj(op)) { protoCheck(op.field, `${a(k)}[${i}].field`, 'field', undefined, k !== 'aggregate'); protoLiteral(op.as, `${a(k)}[${i}].as`) } })
   }
-  const data = (d: unknown, at: string): void => {
-    if (!isObj(d)) return
-    check(d.name, `${at}.name`, 'dataset')
-    if (isObj(d.format) && isObj(d.format.parse)) for (const k of Object.keys(d.format.parse)) check(k, `${at}.format.parse`, 'field')
-    for (const g of ['sequence']) if (isObj(d[g])) literal((d[g] as Obj).as, `${at}.${g}.as`)
+  if (t.sort !== undefined) protoFieldsBelow(t.sort, a('sort'))
+  for (const k of ['stack', 'pivot', 'density', 'quantile'] as const) protoCheckAll(t[k], a(k), 'field', PROTOTYPE_SAFE[k], true)
+  for (const k of ['lookup', 'loess', 'key', 'on', 'extent']) protoCheckAll(t[k], a(k), 'field', undefined, true)
+  protoCheckAll(t.impute, a('impute'), 'field')
+  for (const k of ['flatten', 'regression']) protoLiteral(t[k], a(k))
+  if (t.pivot !== undefined) protoCheck(t.value, a('value'), 'field', undefined, true)
+  if (t.extent !== undefined) protoCheck(t.param, a('param'), 'parameter', PROTOTYPE_SAFE.parameter)
+  if (isObj(t.from)) {
+    protoCheck(t.from.param, a('from.param'), 'parameter', PROTOTYPE_SAFE.parameter)
+    protoCheck(t.from.key, a('from.key'), 'field', undefined, true)
+    protoCheckAll(t.from.fields, a('from.fields'), 'field', undefined, true)
+    protoData(t.from.data, a('from.data'))
   }
-  const channelDef = (def: unknown, at: string, channel?: string): void => {
-    if (Array.isArray(def)) { def.forEach((d, i) => channelDef(d, `${at}[${i}]`, channel)); return }
-    if (!isObj(def)) return
-    const binned = def.bin !== undefined && def.bin !== false && def.bin !== null && def.bin !== 'binned'
-    const safe = binned && (channel === 'x' || channel === 'y') ? PROTOTYPE_SAFE.binnedPosition : binned && channel === 'color' ? PROTOTYPE_SAFE.binnedColor : !binned && channel === 'x2' ? PROTOTYPE_SAFE.x2 : undefined
-    const plain = def.aggregate === undefined && def.timeUnit === undefined && (def.bin === undefined || def.bin === false || def.bin === null)
-    check(def.field, `${at}.field`, 'field', safe, plain && channel !== undefined && BACKSLASH_SAFE_CHANNELS.has(channel))
-    if (def.condition !== undefined) channelDef(def.condition, `${at}.condition`, channel)
-    if (isObj(def.sort)) check(def.sort.field, `${at}.sort.field`, 'field')
-  }
-  const transform = (t: unknown, at: string): void => {
-    if (!isObj(t)) return
-    const a = (k: string): string => `${at}.${k}`
-    // (a joinaggregate's and a window's groupby are passed on as written; an aggregate's are written as replacePathInField does)
-    const groupsAsWritten = t.joinaggregate !== undefined || t.window !== undefined
-    literal(t.as, a('as'))
-    checkAll(t.groupby, a('groupby'), 'field', undefined, groupsAsWritten)
-    if (t.filter !== undefined) fieldsBelow(t.filter, a('filter'))
-    if (t.bin !== undefined) check(t.field, a('field'), 'field', PROTOTYPE_SAFE.binTransform)
-    else if (t.timeUnit !== undefined) check(t.field, a('field'), 'field')
-    if (t.fold !== undefined) checkAll(t.fold, a('fold'), 'field', PROTOTYPE_SAFE.fold, true)
-    for (const k of ['aggregate', 'joinaggregate', 'window']) {
-      if (Array.isArray(t[k])) (t[k] as unknown[]).forEach((op, i) => { if (isObj(op)) { check(op.field, `${a(k)}[${i}].field`, 'field', undefined, k !== 'aggregate'); literal(op.as, `${a(k)}[${i}].as`) } })
-    }
-    if (t.sort !== undefined) fieldsBelow(t.sort, a('sort'))
-    for (const k of ['stack', 'pivot', 'density', 'quantile'] as const) checkAll(t[k], a(k), 'field', PROTOTYPE_SAFE[k], true)
-    for (const k of ['lookup', 'loess', 'key', 'on', 'extent']) checkAll(t[k], a(k), 'field', undefined, true)
-    checkAll(t.impute, a('impute'), 'field')
-    for (const k of ['flatten', 'regression']) literal(t[k], a(k))
-    if (t.pivot !== undefined) check(t.value, a('value'), 'field', undefined, true)
-    if (t.extent !== undefined) check(t.param, a('param'), 'parameter', PROTOTYPE_SAFE.parameter)
-    if (isObj(t.from)) {
-      check(t.from.param, a('from.param'), 'parameter', PROTOTYPE_SAFE.parameter)
-      check(t.from.key, a('from.key'), 'field', undefined, true)
-      checkAll(t.from.fields, a('from.fields'), 'field', undefined, true)
-      data(t.from.data, a('from.data'))
-    }
-  }
-  const view = (v: unknown, at: string): void => {
-    if (!isObj(v)) return
-    const a = (k: string): string => (at ? `${at}.${k}` : k)
-    data(v.data, a('data'))
-    if (isObj(v.datasets)) for (const k of Object.keys(v.datasets)) check(k, a('datasets'), 'dataset')
-    if (Array.isArray(v.transform)) v.transform.forEach((t, i) => transform(t, `${a('transform')}[${i}]`))
-    if (isObj(v.encoding)) for (const [ch, def] of Object.entries(v.encoding)) channelDef(def, `${a('encoding')}.${ch}`, ch)
-    if (isObj(v.facet)) {
-      if (v.facet.field !== undefined) channelDef(v.facet, a('facet'))
-      else for (const [k, def] of Object.entries(v.facet)) channelDef(def, `${a('facet')}.${k}`)
-    }
-    if (Array.isArray(v.repeat)) literal(v.repeat, a('repeat'))
-    else if (isObj(v.repeat)) for (const [k, list] of Object.entries(v.repeat)) literal(list, `${a('repeat')}.${k}`)
-    if (Array.isArray(v.params)) {
-      v.params.forEach((p, i) => {
-        if (!isObj(p)) return
-        check(p.name, `${a('params')}[${i}].name`, 'parameter', PROTOTYPE_SAFE.parameter)
-        if (isObj(p.select)) checkAll(p.select.fields, `${a('params')}[${i}].select.fields`, 'field')
-      })
-    }
-    for (const k of ['layer', 'hconcat', 'vconcat', 'concat']) if (Array.isArray(v[k])) (v[k] as unknown[]).forEach((c, i) => view(c, `${a(k)}[${i}]`))
-    if (isObj(v.spec)) view(v.spec, a('spec'))
-  }
-  view(spec, '')
 }
 
 /**

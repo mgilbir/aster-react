@@ -205,55 +205,8 @@ function compileOnce(input: VLSpec, payloads: RowPayloads, forward?: ReadonlyMap
   })
 }
 
-/**
- * What vega-lite reads of a view at the root only: a nested view's `background`, `padding` and `autosize`; and the `view` background of
- * a composition operator (its views draw their own). Consumed as ignored (consume.ts).
- */
-function ignoreNestedChrome(spec: VLSpec): void {
-  const visit = (n: unknown, root: boolean): void => {
-    if (!isObject(n)) return
-    if (!root) for (const k of ['background', 'padding', 'autosize']) ignore(n, k, 'vega-lite reads it on the root view only')
-    const operator = ['hconcat', 'vconcat', 'concat', 'repeat'].some((k) => n[k] !== undefined) || (n.facet !== undefined && isObject(n.spec))
-    if (operator) ignore(n, 'view', 'a composition operator draws no view background; its views draw theirs')
-    for (const k of ['layer', 'hconcat', 'vconcat', 'concat']) if (Array.isArray(n[k])) for (const c of n[k] as unknown[]) visit(c, false)
-    if (isObject(n.spec)) visit(n.spec, false)
-  }
-  peek(() => visit(spec, true))
-}
-
-/**
- * A view nested in the spec with the root view's own `name`: vega-lite 6.4.3 renames that view's size signals (`r_width`) as the root's
- * (`width`), so its scales span the root's size, not its own, and its group is drawn at the root's (C428). Refused (DECISIONS Q9).
- */
-function refuseRootNameReuse(spec: VLSpec): void {
-  const root = peek(() => spec.name)
-  if (typeof root !== 'string' || root === '') return
-  const visit = (n: unknown, path: string): void => {
-    if (!isObject(n)) return
-    for (const k of ['layer', 'hconcat', 'vconcat', 'concat'] as const) {
-      const list = peek(() => n[k])
-      if (!Array.isArray(list)) continue
-      list.forEach((c, i) => {
-        const at = `${path}${k}[${i}]`
-        if (isObject(c) && peek(() => c.name) === root) {
-          throw new VLCompileError(`${at}.name: a view named as the root view ("${root}") is not supported: vega-lite 6.4.3 sizes it by the root's width and height, not its own; rename one of them`)
-        }
-        visit(c, `${at}.`)
-      })
-    }
-    const inner = peek(() => n.spec)
-    if (isObject(inner)) {
-      if (peek(() => inner.name) === root) throw new VLCompileError(`${path}spec.name: a view named as the root view ("${root}") is not supported: vega-lite 6.4.3 sizes it by the root's width and height, not its own; rename one of them`)
-      visit(inner, `${path}spec.`)
-    }
-  }
-  visit(spec, '')
-}
-
 function compileValidated(spec: VLSpec, forward?: ReadonlyMap<string, Selection>, forwardLookups?: ReadonlyMap<string, { name: string }>): { out: VLSpec; misses: ReadonlySet<string>; selections: ReadonlyMap<string, Selection>; lookups: ReadonlyMap<string, { name: string }> } {
   const userConfig = isObject(spec.config) ? (spec.config as Record<string, unknown>) : undefined
-  ignoreNestedChrome(spec)
-  refuseRootNameReuse(spec)
   peek(() => normalizeNestedFacetedUnits(spec, false))
   applyCompositionConfig(spec, spec)
   const normalized = normalizeUnits(spec, userConfig, unitStackProps) as VLSpec
