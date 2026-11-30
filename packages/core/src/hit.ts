@@ -709,7 +709,10 @@ function hitIndexOf(scene: SceneRoot, cell: number, options: HitIndexOptions): H
   const boundsClip = (group: SceneGroup, tx: number, ty: number): Clip => {
     // (vega's `contains`, "not outside": an edge as `Number` reads it, and one that is not a number excludes nothing; empty bounds
     // hold nothing)
-    const b = boundsOf(group)
+    return askedClip(boundsOf(group), tx, ty)
+  }
+  /** Bounds as a clip asked in a frame at (tx, ty): an edge that is not a number excludes nothing on its side (see `along`). */
+  const askedClip = (b: { x1: number; y1: number; x2: number; y2: number }, tx: number, ty: number): Clip => {
     const lo = (v: number): number => { const n = +v; return Number.isNaN(n) ? -Infinity : n }
     const hi = (v: number): number => { const n = +v; return Number.isNaN(n) ? Infinity : n }
     return { x1: along(tx, lo(b.x1), -Infinity), y1: along(ty, lo(b.y1), -Infinity), x2: along(tx, hi(b.x2), Infinity), y2: along(ty, hi(b.y2), Infinity) }
@@ -724,8 +727,6 @@ function hitIndexOf(scene: SceneRoot, cell: number, options: HitIndexOptions): H
    */
   const groupMarkClips = (nodes: readonly SceneGroup[], fw: number, fh: number, gx: number, gy: number): (Clip | undefined)[] | undefined => {
     let out: (Clip | undefined)[] | undefined
-    const lo = (v: number): number => { const n = +v; return Number.isNaN(n) ? -Infinity : n }
-    const hi = (v: number): number => { const n = +v; return Number.isNaN(n) ? Infinity : n }
     for (let k = 0; k < nodes.length;) {
       const first = nodes[k]!
       if (rec(first)._scope !== true) { k++; continue }
@@ -740,7 +741,7 @@ function hitIndexOf(scene: SceneRoot, cell: number, options: HitIndexOptions): H
         const mb = new Bounds()
         for (let i = k; i < end; i++) mb.union(boundsOf(nodes[i]!))
         const m = rec(first).markClip === true ? mb.intersect(new Bounds().set(0, 0, fw, fh)) : mb
-        const clip: Clip = { x1: along(gx, lo(m.x1), -Infinity), y1: along(gy, lo(m.y1), -Infinity), x2: along(gx, hi(m.x2), Infinity), y2: along(gy, hi(m.y2), Infinity) }
+        const clip = askedClip(m, gx, gy)
         out ??= []
         for (let i = k; i < end; i++) out[i] = clip
       }

@@ -66,6 +66,12 @@ export function inverseMapping(from: number[], oldLen: number): number[] {
   return to
 }
 
+/** A filter's test of one row, its expression compiled once. */
+function rowPass(t: CompiledTransform, tctx: StepTransformContext): (row: Row) => boolean {
+  const exprFn = exprRowPass((t as { expr?: string }).expr ?? '', tctx)
+  return (row) => Boolean(exprFn(row))
+}
+
 function isModified(pulse: StepPulse): Set<number> {
   return new Set(pulse.changed)
 }
@@ -151,9 +157,7 @@ function filterAppendPulse(
 ): { rows: Row[]; pulse: StepPulse; state?: unknown } | null {
   const base = pulseBaseLength(input)
   if (input.changed.length || !prev || !prevPass || prevPass.length !== base) return null
-  const expr = (t as { expr?: string }).expr ?? ''
-  const exprFn = exprRowPass(expr, tctx)
-  const fn = (row: Row): boolean => Boolean(exprFn(row))
+  const fn = rowPass(t, tctx)
   const outBase = prev.length
   for (let i = base; i < rows.length; i++) {
     const passed = fn(rows[i]!)
@@ -245,9 +249,7 @@ function filterPulse(
   const oldOut = new Array<number>(oldLen).fill(-1)
   let acc = 0
   for (let i = 0; i < oldLen; i++) if (prevPass[i]) oldOut[i] = acc++
-  const expr = (t as { expr?: string }).expr ?? ''
-  const exprFn = exprRowPass(expr, tctx)
-  const fn = (row: Row): boolean => Boolean(exprFn(row))
+  const fn = rowPass(t, tctx)
   const modified = isModified(input)
   const pass = new Array<boolean>(rows.length)
   const out: Row[] = []

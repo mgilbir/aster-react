@@ -671,15 +671,11 @@ function markItems(group: SceneGroup, type: string, options?: DomRenderOptions):
   // never take for it)
   const items = type === 'line' || type === 'area' || type === 'trail' ? group.items ?? [] : paintOrder(group.items ?? []) as SceneItem[]
   switch (type) {
-    case 'line': {
-      const info = computeLinePath(group)
-      if (!info) return items.length ? [{ tag: 'path', attrs: pairs((w) => pathlessMarkAttrs('line', items[0]!, w)) }] : []
-      return [linkedFirst(items, { tag: 'path', attrs: pairs((w) => lineMarkAttrs(info, w)) })]
-    }
-    case 'area': {
-      const info = computeAreaPath(group)
-      if (!info) return items.length ? [{ tag: 'path', attrs: pairs((w) => pathlessMarkAttrs('area', items[0]!, w)) }] : []
-      return [linkedFirst(items, { tag: 'path', attrs: pairs((w) => areaMarkAttrs(info, w)) })]
+    case 'line': case 'area': {
+      const line = type === 'line'
+      const info = line ? computeLinePath(group) : computeAreaPath(group)
+      if (!info) return items.length ? [{ tag: 'path', attrs: pairs((w) => pathlessMarkAttrs(type, items[0]!, w)) }] : []
+      return [linkedFirst(items, { tag: 'path', attrs: pairs((w) => (line ? lineMarkAttrs(info as never, w) : areaMarkAttrs(info as never, w))) })]
     }
     case 'trail': {
       if (items.length <= 1) return []

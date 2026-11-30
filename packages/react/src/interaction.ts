@@ -497,21 +497,19 @@ export function filterLegendScene(
       const kept = group.items.filter((it) => !matches(it as Record<string, unknown>))
       return kept.length === group.items.length ? node : { ...group, items: kept }
     }
+    return mapItems(group, group.items)
+  }
+  // (a holder whose items are all kept is itself; else a copy holding the new items)
+  const mapItems = <T extends object>(holder: T, kids: readonly import('@aster-charts/core').SceneNode[]): T => {
     let changed = false
-    const items = group.items.map((it) => {
+    const items = kids.map((it) => {
       const next = cloneNode(it)
       if (next !== it) changed = true
       return next
     })
-    return changed ? { ...group, items } : node
+    return changed ? { ...holder, items } : holder
   }
-  let changed = false
-  const items = scene.items.map((it) => {
-    const next = cloneNode(it)
-    if (next !== it) changed = true
-    return next
-  })
-  return changed ? { ...scene, items } : scene
+  return mapItems(scene, scene.items)
 }
 
 /**

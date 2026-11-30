@@ -1670,8 +1670,11 @@ export const DATA_DEPENDENT_EXPR = callPattern('data|indata|domain|range|scale|b
  *
  * `staticOnly` resolves just the signals that do not read datasets or scales.
  */
-/** Whether a view signal calls a function that reads data or a scale, or reads a signal that does. */
-function signalReadsDataflow(chart: CompiledChart, defs: ReadonlyMap<string, number>, name: string, seen: Set<string>): boolean {
+/**
+ * Whether a view signal calls a function that reads data or a scale, or reads a signal that does; `ordered`: or reads a signal
+ * defined after it (`signalIsLate`).
+ */
+function signalReadsDataflow(chart: CompiledChart, defs: ReadonlyMap<string, number>, name: string, seen: Set<string>, ordered = false): boolean {
   if (seen.has(name)) return false
   seen.add(name)
   const i = defs.get(name)
@@ -1680,7 +1683,9 @@ function signalReadsDataflow(chart: CompiledChart, defs: ReadonlyMap<string, num
   for (const text of [d.update, d.init]) {
     if (typeof text !== 'string') continue
     for (const id of expressionIdentifiers(text)) {
-      if (DATAFLOW_FUNCTIONS.has(id) || (defs.has(id) && signalReadsDataflow(chart, defs, id, seen))) return true
+      if (DATAFLOW_FUNCTIONS.has(id)) return true
+      const j = defs.get(id)
+      if (j !== undefined && ((ordered && j > i) || signalReadsDataflow(chart, defs, id, seen, ordered))) return true
     }
   }
   return false
@@ -2698,6 +2703,11 @@ function frameEncodeOf(ctx: EvalContext): FrameEncode | undefined {
   // (every key but `frameCursor` is one the scene lists already, in its own order: see `framePaintOf`)
   for (const [from, to] of FRAME_PAINT) if (geo[from] !== undefined) paint[to] = geo[from]
   return { x: num(geo.x) ?? 0, y: num(geo.y) ?? 0, paint: paint as Partial<SceneRoot>, aria: itemAriaOf(geo) }
+}
+
+/** A logger whose four levels are `at(level)`. */
+function levels(at: (level: 'error' | 'warn' | 'info' | 'debug') => (...args: unknown[]) => void): Required<Logger> {
+  return { error: at('error'), warn: at('warn'), info: at('info'), debug: at('debug') }
 }
 
 /** Push `v` onto the list `m` holds at `k`, made when there is none. */
@@ -3866,7 +3876,7 @@ function buildContent(
   const logger = first.ctx.logger
   let second: BuiltContent | undefined
   try {
-    second = buildContentPass(chart, { ...input, logger: { error: hold('error'), warn: hold('warn'), info: hold('info'), debug: hold('debug') } }, cw, ch, txn, fitted, signed, cut, order)
+    second = buildContentPass(chart, { ...input, logger: levels(hold) }, cw, ch, txn, fitted, signed, cut, order)
     second.ctx.logger = logger
     warnOf(second.ctx)
   } finally {
@@ -4388,7 +4398,7 @@ function heldLogger(logger: Logger): { logger: Logger; settle(keep: boolean): vo
     else if (keep) logger[level]?.(...args)
   }
   return {
-    logger: { error: at('error'), warn: at('warn'), info: at('info'), debug: at('debug') },
+    logger: levels(at),
     settle(k) {
       const was = held ?? []
       held = null
@@ -4442,7 +4452,7 @@ function evaluateViewPass(chart: CompiledChart, hostInput: RuntimeInput, txn: Ev
     // (a size that is a signal reading the dataflow is only known once a pass has run: one unfitted pass finds it, as vega's first
     // dataflow run does before its layout resizes the view)
     if (sizeReadsDataflow(chart, input, 'width') || sizeReadsDataflow(chart, input, 'height')) {
-      const quiet = { error: () => undefined, warn: () => undefined, info: () => undefined, debug: () => undefined }
+      const quiet = levels(() => () => undefined)
       const found = buildContent(chart, { ...input, logger: quiet }, initialW, initialH, txn, false)
       initialW = found.width
       initialH = found.height
@@ -9590,22 +9600,8 @@ const expressionIdentifiers = identifiersIn
  * Whether a view signal is ranked after the data and scales (see scaleIsLate): it calls a function that reads data or a scale,
  * or reads a signal defined after it or one that is itself late. A signal that is not is ranked before every dataset.
  */
-function signalIsLate(chart: CompiledChart, defs: ReadonlyMap<string, number>, name: string, seen: Set<string>): boolean {
-  if (seen.has(name)) return false
-  seen.add(name)
-  const i = defs.get(name)
-  if (i === undefined) return false
-  const d = chart.signalDefs![i]!
-  for (const text of [d.update, d.init]) {
-    if (typeof text !== 'string') continue
-    for (const id of expressionIdentifiers(text)) {
-      if (DATAFLOW_FUNCTIONS.has(id)) return true
-      const j = defs.get(id)
-      if (j !== undefined && (j > i || signalIsLate(chart, defs, id, seen))) return true
-    }
-  }
-  return false
-}
+const signalIsLate = (chart: CompiledChart, defs: ReadonlyMap<string, number>, name: string, seen: Set<string>): boolean =>
+  signalReadsDataflow(chart, defs, name, seen, true)
 
 /**
  * Whether vega ranks a scale's operators after the ones of its own scope's axes, so that an axis over it does not find

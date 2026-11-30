@@ -620,8 +620,7 @@ function ChartView({
   const denseAllowed = React.useMemo(() => {
     if (!denseRequested) return false
     if (denseMarks === true) return true
-    const signalDefs = (scene as { compiled?: { signalDefs?: Array<{ on?: unknown[] }> } } | null)?.compiled?.signalDefs
-    return !signalDefs?.some((d) => (d.on?.length ?? 0) > 0)
+    return !hasEventStreams(scene)
   }, [denseRequested, denseMarks, scene])
   // (only the incremental path batches: the batched DOM is built by the layout effect, while `incremental={false}` draws each
   // scene as one string of per-item markup, which the layout effect leaves alone)
@@ -988,7 +987,7 @@ function ChartView({
     }
     if (!svg) return
     const signalDefs = (scene as unknown as { compiled?: { signalDefs?: Array<{ on?: unknown[] }> } }).compiled?.signalDefs
-    const hasStreams = signalDefs?.some((d) => d.on?.length) ?? false
+    const hasStreams = hasEventStreams(scene)
     // Bind when there is anything to drive/listen to, or when any signal exists
     // so ChartHandle.setSignal works on a purely imperative spec.
     // (a mark with a `hover` set reacts to the pointer through the loop as well: vega's view.hover(), on as vega-embed has it)
@@ -1676,17 +1675,8 @@ function ChartView({
     // dependent signal updates; otherwise (`interactive={false}`, `<SvgChart>`
     // without `interaction`) the value is applied as a signal override.
     // Listeners are notified either way.
-    setSignal: (name, value) => {
-      if (!mountedRef.current) return
-      const binding = signalBindingRef.current
-      if (binding) {
-        setThroughLoop(binding, signalStoreRef.current, name, value)
-        return
-      }
-      signalStoreRef.current?.write({ [name]: value })
-      signalListenersRef.current?.[name]?.(name, value)
-      onSignalRef.current?.(name, value)
-    },
+    // (as a bound input writes it: `setBoundSignal`, whose store is `signalStoreRef`'s, made once)
+    setSignal: (name, value) => { if (mountedRef.current) setBoundSignal(name, value) },
     getSignals: () => (mountedRef.current ? { ...mergedSignalsRef.current } : {}),
     }
   }, [])
