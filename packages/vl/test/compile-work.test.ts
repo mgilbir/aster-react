@@ -1,0 +1,76 @@
+// @vitest-environment node
+/**
+ * What a compile does, counted: the checks every compile runs (the schema, the declared names of the expressions, the consumption
+ * check) pay for each piece of work once, not once per object, per expression or per compile. A test here fails when a cost that was
+ * removed comes back (docs/PERFORMANCE.md). Counts, not timings: a timing in the unit suite is flaky on a shared runner.
+ */
+import { describe, expect, it } from 'vitest'
+import { compile } from '../src/index.js'
+import { consumeAll, consumeWalks, ignore, withConsumption } from '../src/consume.js'
+import { namesReadCount, refuseUndeclaredNames } from '../src/declared.js'
+import { dict } from '../src/names.js'
+import { checkSchema, plansMade } from '../src/schema.js'
+
+const enc = { x: { field: 'x', type: 'quantitative' }, y: { field: 'y', type: 'quantitative' }, color: { field: 'g', type: 'nominal' } }
+const SPECS: Record<string, Record<string, unknown>> = {
+  point: { data: { name: 'src' }, mark: 'point', encoding: enc },
+  facet: { data: { name: 'src' }, facet: { column: { field: 'g', type: 'nominal' } }, spec: { mark: 'point', encoding: enc } },
+  layer: { data: { name: 'src' }, layer: [{ mark: 'line', encoding: { x: { field: 't', type: 'temporal' }, y: { field: 'v', type: 'quantitative' } } }, { mark: 'point', encoding: { x: { field: 't', type: 'temporal' }, y: { field: 'v', type: 'quantitative' } } }] },
+  selection: { data: { name: 'src' }, params: [{ name: 'b', select: 'interval' }, { name: 'p', select: { type: 'point', on: 'click' } }], mark: 'point', encoding: { ...enc, color: { condition: { param: 'b', field: 'g', type: 'nominal' }, value: 'grey' } } },
+}
+
+describe('the declared-name check reads each expression text once', () => {
+  it('a spec compiled again reads none of its expressions again (each compile of a spec being edited reads only what is new)', () => {
+    for (const [name, spec] of Object.entries(SPECS)) {
+      compile(spec)
+      const before = namesReadCount()
+      compile(spec)
+      expect(namesReadCount() - before, name).toBe(0)
+    }
+  })
+  it('an expression repeated in one spec is read once', () => {
+    const out = { signals: [{ name: 's', value: 1 }], data: [1, 2, 3].map((i) => ({ name: `d${i}`, transform: [{ type: 'filter', expr: 'datum.v > s + 1729' }] })) }
+    const before = namesReadCount()
+    refuseUndeclaredNames(out)
+    expect(namesReadCount() - before).toBe(1)
+  })
+  it('the refusal still names the first undeclared read, by its path', () => {
+    const out = { signals: [{ name: 's', value: 1 }], data: [{ name: 'a', transform: [{ type: 'filter', expr: 's > 0' }, { type: 'filter', expr: 's + nope > 0' }] }] }
+    expect(() => refuseUndeclaredNames(out)).toThrow('data[0].transform[1].expr: the expression "s + nope > 0" reads "nope", which no parameter or signal declares (declare it in `params`)')
+  })
+})
+
+describe('the schema check weighs the alternatives of a type once per set of keys', () => {
+  it('a spec checked again makes no new plan', () => {
+    for (const [name, spec] of Object.entries(SPECS)) {
+      checkSchema(spec)
+      const before = plansMade()
+      checkSchema(spec)
+      expect(plansMade() - before, name).toBe(0)
+    }
+  })
+  it('objects of one set of keys in one spec share a plan', () => {
+    const many = (n: number): Record<string, unknown> => ({ data: { name: 'src' }, layer: Array.from({ length: n }, () => ({ mark: 'point', encoding: { x: { field: 'a', type: 'quantitative', title: 'distinct-keys-1729' } } })) })
+    const before = plansMade()
+    checkSchema(many(1))
+    const one = plansMade() - before
+    checkSchema(many(40))
+    expect(plansMade() - before - one).toBe(0)
+  })
+})
+
+describe('the consumption check walks only what holds something', () => {
+  it('ignoring a property that is absent, or a scalar, walks nothing', () => {
+    withConsumption(() => {
+      const before = consumeWalks()
+      const o = Object.assign(dict(), { a: 1 })
+      ignore(o, 'header', 'absent')
+      ignore(o, 'a', 'a scalar')
+      consumeAll(undefined)
+      consumeAll('text')
+      expect(consumeWalks() - before).toBe(0)
+      consumeAll({ x: 1 })
+      expect(consumeWalks() - before).toBe(1)
+    })
+  })
+})

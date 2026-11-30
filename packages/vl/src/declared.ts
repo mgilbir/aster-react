@@ -20,8 +20,37 @@ export const GLOBAL_NAMES: ReadonlySet<string> = new Set([
   'null', 'true', 'false',
 ])
 
-/** Expressions that name nothing but globals (so they are fine whatever the spec declares): kept, bounded, so a text is read once. */
-const GLOBAL_ONLY = new Set<string>()
+/**
+ * The names other than globals that an expression reads, by its text: kept, bounded, so a text is read once (the same text turns up
+ * again - in every dataset a filter is repeated in, and in the next compile of a spec being edited).
+ */
+const NAMES_READ = new Map<string, readonly string[]>()
+const NO_NAMES: readonly string[] = []
+const NAMES_KEPT = 4096
+/** (a longer text is read each time: what is kept stays small) */
+const KEPT_TEXT = 1024
+
+/** `readNames(expr)` without the globals. */
+function namesRead(expr: string): readonly string[] {
+  let names = NAMES_READ.get(expr)
+  if (names !== undefined) return names
+  readCount++
+  const all = readNames(expr)
+  let own: string[] | undefined
+  for (const name of all) if (!GLOBAL_NAMES.has(name)) (own ??= []).push(name)
+  names = own ?? NO_NAMES
+  if (expr.length <= KEPT_TEXT) {
+    if (NAMES_READ.size >= NAMES_KEPT) NAMES_READ.clear()
+    NAMES_READ.set(expr, names)
+  }
+  return names
+}
+
+/** How many expression texts have been read (not found among those kept): a test counts the reads a compile makes. */
+export function namesReadCount(): number {
+  return readCount
+}
+let readCount = 0
 const STRING_LITERAL = /"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/g
 const NAME = /[A-Za-z_$][\w$]*/g
 
@@ -96,34 +125,46 @@ export function declaredSignals(node: unknown, into: Set<string>, inTransform = 
 /**
  * Throws a VLCompileError for the first expression of `out` that reads a name no signal of `out` declares.
  *
- * One walk of the spec does both jobs: it collects the declared signals and the non-global names the expressions read (with where they
- * were read), and the first read, in the order the walk met them, whose name nothing declares is the one refused. (The path of an
- * expression is made only for a name that is not a global: most expressions read none.)
+ * One walk of the spec does both jobs: it collects the declared signals and the non-global names the expressions read, and the first
+ * read, in the order the walk met them, whose name nothing declares is the one refused. Where that read is in the spec is only worked
+ * out when there is one: a second walk, which keeps the path, stops at it.
  */
 export function refuseUndeclaredNames(out: Obj): void {
   const declared = new Set<string>()
-  const reads: Array<{ name: string; expr: string; at: Array<string | number> }> = []
-  const segs: Array<string | number> = []
-  const check = (expr: string): void => {
-    if (GLOBAL_ONLY.has(expr)) return
-    let globalOnly = true
-    for (const name of readNames(expr)) {
-      if (GLOBAL_NAMES.has(name)) continue
-      globalOnly = false
-      reads.push({ name, expr, at: segs.slice() })
-    }
-    // (the same text turns up again - in every dataset a filter is repeated in, and in the next compile of a spec being edited)
-    if (globalOnly) {
-      if (GLOBAL_ONLY.size >= 4096) GLOBAL_ONLY.clear()
-      GLOBAL_ONLY.add(expr)
-    }
+  const reads: Array<{ name: string; expr: string }> = []
+  walkExpressions(out, declared, (expr) => {
+    for (const name of namesRead(expr)) reads.push({ name, expr })
+  })
+  let n = 0
+  for (const r of reads) {
+    if (!declared.has(r.name)) break
+    n++
   }
+  if (n === reads.length) return
+  // (the path of the n-th read: the same walk, keeping the keys down to it)
+  const segs: Array<string | number> = []
+  let k = 0
+  let at: Array<string | number> | undefined
+  walkExpressions(out, new Set(), (expr) => {
+    for (let i = namesRead(expr).length; at === undefined && i > 0; i--) if (k++ === n) at = segs.slice()
+  }, segs)
+  const r = reads[n]!
+  let where = ''
+  for (const x of at!) where = typeof x === 'number' ? `${where}[${x}]` : where === '' ? x : `${where}.${x}`
+  throw new VLCompileError(`${where}: the expression ${JSON.stringify(r.expr)} reads "${r.name}", which no parameter or signal declares (declare it in \`params\`)`)
+}
+
+/**
+ * Walk `out`: collect the signals it declares into `declared`, and give each expression the spec holds to `check`, in the order of the
+ * spec. With `segs`, the keys from `out` down to the expression are in it when `check` runs.
+ */
+function walkExpressions(out: Obj, declared: Set<string>, check: (expr: string) => void, segs?: Array<string | number>): void {
   const walk = (node: unknown, inTransform: boolean): void => {
     if (Array.isArray(node)) {
       for (let i = 0; i < node.length; i++) {
-        segs.push(i)
+        segs?.push(i)
         walk(node[i], inTransform)
-        segs.pop()
+        segs?.pop()
       }
       return
     }
@@ -132,7 +173,7 @@ export function refuseUndeclaredNames(out: Obj): void {
       const v = node[k]
       if (k === 'signals' && Array.isArray(v)) for (const sig of v) if (isObj(sig) && typeof sig.name === 'string') declared.add(sig.name)
       if (k === 'signal' && inTransform && typeof v === 'string') declared.add(v)
-      segs.push(k)
+      segs?.push(k)
       if (typeof v === 'string') {
         // (the `signal` of a data transform names the signal it publishes; an `expr` is a filter's or a formula's)
         if ((k === 'signal' && !inTransform) || k === 'expr' || k === 'test' || k === 'update' || k === 'init') check(v)
@@ -147,14 +188,8 @@ export function refuseUndeclaredNames(out: Obj): void {
         // (a literal: `{expr: ...}` here is data a transform or a signal holds, as vega-lite writes it; a signal it declares still counts)
         if (v !== null && typeof v === 'object' && !isRows(v)) declaredSignals(v, declared)
       } else if (v !== null && typeof v === 'object' && !isRows(v)) walk(v, k === 'transform')
-      segs.pop()
+      segs?.pop()
     }
   }
   walk(out, false)
-  for (const r of reads) {
-    if (declared.has(r.name)) continue
-    let where = ''
-    for (const x of r.at) where = typeof x === 'number' ? `${where}[${x}]` : where === '' ? x : `${where}.${x}`
-    throw new VLCompileError(`${where}: the expression ${JSON.stringify(r.expr)} reads "${r.name}", which no parameter or signal declares (declare it in \`params\`)`)
-  }
 }
