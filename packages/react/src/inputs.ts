@@ -50,8 +50,11 @@ export function readDataInput(data: unknown): Record<string, unknown[]> | undefi
   return out
 }
 
-/** The same datasets: the same names with the same row arrays. */
-function sameDatasets(a: Record<string, unknown[]> | undefined, b: Record<string, unknown[]> | undefined): boolean {
+/**
+ * The same datasets: the same names with the same row arrays. (`readDataInput` gives undefined for no datasets, never `{}`: what
+ * ChartCore compares with it are its results.)
+ */
+export function sameDatasets(a: Record<string, unknown[]> | undefined, b: Record<string, unknown[]> | undefined): boolean {
   if (a === b) return true
   if (a === undefined || b === undefined) return false
   const keys = Object.keys(a)

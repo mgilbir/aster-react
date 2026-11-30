@@ -201,6 +201,21 @@ const rec = (it: SceneItem): Record<string, unknown> => it as Record<string, unk
 const isFilled = (it: { fill?: unknown }): boolean => !!it.fill
 
 /** Whether the rect item names a corner radius (any of the five channels: even one that is not a number rounds it). */
+/** The box (x1, y1, x2, y2) of a box turned by `rot` about (cx, cy), offset by it: its four corners met in order. */
+function turnedBox(cx: number, cy: number, rot: number, x1: number, y1: number, x2: number, y2: number): [number, number, number, number] {
+  const c = Math.cos(rot), s = Math.sin(rot)
+  let a = Infinity, b = Infinity, cc = -Infinity, d = -Infinity
+  for (const [px, py] of [[x1, y1], [x2, y1], [x2, y2], [x1, y2]] as const) {
+    const rx = cx + px * c - py * s
+    const ry = cy + px * s + py * c
+    if (rx < a) a = rx
+    if (rx > cc) cc = rx
+    if (ry < b) b = ry
+    if (ry > d) d = ry
+  }
+  return [a, b, cc, d]
+}
+
 function hasCornerRadius(it: SceneItem): boolean {
   const r = it as Record<string, unknown>
   return r.cornerRadius !== undefined || r.cornerRadiusTopLeft !== undefined || r.cornerRadiusTopRight !== undefined || r.cornerRadiusBottomLeft !== undefined || r.cornerRadiusBottomRight !== undefined
@@ -694,7 +709,10 @@ function hitIndexOf(scene: SceneRoot, cell: number, options: HitIndexOptions): H
   const boundsClip = (group: SceneGroup, tx: number, ty: number): Clip => {
     // (vega's `contains`, "not outside": an edge as `Number` reads it, and one that is not a number excludes nothing; empty bounds
     // hold nothing)
-    const b = boundsOf(group)
+    return askedClip(boundsOf(group), tx, ty)
+  }
+  /** Bounds as a clip asked in a frame at (tx, ty): an edge that is not a number excludes nothing on its side (see `along`). */
+  const askedClip = (b: { x1: number; y1: number; x2: number; y2: number }, tx: number, ty: number): Clip => {
     const lo = (v: number): number => { const n = +v; return Number.isNaN(n) ? -Infinity : n }
     const hi = (v: number): number => { const n = +v; return Number.isNaN(n) ? Infinity : n }
     return { x1: along(tx, lo(b.x1), -Infinity), y1: along(ty, lo(b.y1), -Infinity), x2: along(tx, hi(b.x2), Infinity), y2: along(ty, hi(b.y2), Infinity) }
@@ -709,8 +727,6 @@ function hitIndexOf(scene: SceneRoot, cell: number, options: HitIndexOptions): H
    */
   const groupMarkClips = (nodes: readonly SceneGroup[], fw: number, fh: number, gx: number, gy: number): (Clip | undefined)[] | undefined => {
     let out: (Clip | undefined)[] | undefined
-    const lo = (v: number): number => { const n = +v; return Number.isNaN(n) ? -Infinity : n }
-    const hi = (v: number): number => { const n = +v; return Number.isNaN(n) ? Infinity : n }
     for (let k = 0; k < nodes.length;) {
       const first = nodes[k]!
       if (rec(first)._scope !== true) { k++; continue }
@@ -725,7 +741,7 @@ function hitIndexOf(scene: SceneRoot, cell: number, options: HitIndexOptions): H
         const mb = new Bounds()
         for (let i = k; i < end; i++) mb.union(boundsOf(nodes[i]!))
         const m = rec(first).markClip === true ? mb.intersect(new Bounds().set(0, 0, fw, fh)) : mb
-        const clip: Clip = { x1: along(gx, lo(m.x1), -Infinity), y1: along(gy, lo(m.y1), -Infinity), x2: along(gx, hi(m.x2), Infinity), y2: along(gy, hi(m.y2), Infinity) }
+        const clip = askedClip(m, gx, gy)
         out ??= []
         for (let i = k; i < end; i++) out[i] = clip
       }
@@ -1001,17 +1017,7 @@ function hitIndexOf(scene: SceneRoot, cell: number, options: HitIndexOptions): H
     const y = ty + ay
     const box: [number, number, number, number] = [b.x1 - ax, b.y1 - ay, b.x2 - ax, b.y2 - ay]
     const rot = ((item.angle as number | undefined) ?? 0) * (Math.PI / 180)
-    const corners: Array<[number, number]> = [[box[0], box[1]], [box[2], box[1]], [box[2], box[3]], [box[0], box[3]]]
-    const c = Math.cos(rot), s = Math.sin(rot)
-    let x1 = Infinity, y1 = Infinity, x2 = -Infinity, y2 = -Infinity
-    for (const [px, py] of corners) {
-      const rx = x + px * c - py * s
-      const ry = y + px * s + py * c
-      if (rx < x1) x1 = rx
-      if (rx > x2) x2 = rx
-      if (ry < y1) y1 = ry
-      if (ry > y2) y2 = ry
-    }
+    const [x1, y1, x2, y2] = turnedBox(x, y, rot, box[0], box[1], box[2], box[3])
     if (!Number.isFinite(x1 + y1 + x2 + y2)) return null
     return { item, marktype, kind: 'text', cx: x, cy: y, rot, box, x1, y1, x2, y2 }
   }
@@ -1083,17 +1089,7 @@ function hitIndexOf(scene: SceneRoot, cell: number, options: HitIndexOptions): H
     let x1 = box[0] - reach, y1 = box[1] - reach, x2 = box[2] + reach, y2 = box[3] + reach
     if (at) {
       // the box of the frame's box, turned
-      const c = Math.cos(at.rot), s = Math.sin(at.rot)
-      let a = Infinity, b = Infinity, cc = -Infinity, d = -Infinity
-      for (const [px, py] of [[x1, y1], [x2, y1], [x2, y2], [x1, y2]] as const) {
-        const rx = at.cx + px * c - py * s
-        const ry = at.cy + px * s + py * c
-        if (rx < a) a = rx
-        if (rx > cc) cc = rx
-        if (ry < b) b = ry
-        if (ry > d) d = ry
-      }
-      x1 = a; y1 = b; x2 = cc; y2 = d
+      ;[x1, y1, x2, y2] = turnedBox(at.cx, at.cy, at.rot, x1, y1, x2, y2)
     }
     const e: Entry = { item, marktype, kind: 'geom', build, fill, stroke, x1, y1, x2, y2 }
     if (polys !== undefined) e.polys = polys

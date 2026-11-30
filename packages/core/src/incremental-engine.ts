@@ -41,16 +41,9 @@ export function addedRangesOf(from: number[]): Array<[number, number]> {
   return out
 }
 
+/** Old-value indices that were removed (mapping `-1`): the same runs, read off the old->new mapping. */
 function removedRangesOf(to: number[] | undefined): Array<[number, number]> {
-  if (!to) return []
-  const out: Array<[number, number]> = []
-  for (let i = 0; i < to.length; i++) {
-    if (to[i]! >= 0) continue
-    const start = i
-    while (i + 1 < to.length && to[i + 1]! < 0) i++
-    out.push([start, i + 1])
-  }
-  return out
+  return to ? addedRangesOf(to) : []
 }
 
 /** Derive a pulse from a new->old mapping and the changed output indices. */
@@ -71,6 +64,12 @@ export function inverseMapping(from: number[], oldLen: number): number[] {
   const to = new Array<number>(oldLen).fill(-1)
   for (let i = 0; i < from.length; i++) if (from[i]! >= 0) to[from[i]!] = i
   return to
+}
+
+/** A filter's test of one row, its expression compiled once. */
+function rowPass(t: CompiledTransform, tctx: StepTransformContext): (row: Row) => boolean {
+  const exprFn = exprRowPass((t as { expr?: string }).expr ?? '', tctx)
+  return (row) => Boolean(exprFn(row))
 }
 
 function isModified(pulse: StepPulse): Set<number> {
@@ -158,9 +157,7 @@ function filterAppendPulse(
 ): { rows: Row[]; pulse: StepPulse; state?: unknown } | null {
   const base = pulseBaseLength(input)
   if (input.changed.length || !prev || !prevPass || prevPass.length !== base) return null
-  const expr = (t as { expr?: string }).expr ?? ''
-  const exprFn = exprRowPass(expr, tctx)
-  const fn = (row: Row): boolean => Boolean(exprFn(row))
+  const fn = rowPass(t, tctx)
   const outBase = prev.length
   for (let i = base; i < rows.length; i++) {
     const passed = fn(rows[i]!)
@@ -252,9 +249,7 @@ function filterPulse(
   const oldOut = new Array<number>(oldLen).fill(-1)
   let acc = 0
   for (let i = 0; i < oldLen; i++) if (prevPass[i]) oldOut[i] = acc++
-  const expr = (t as { expr?: string }).expr ?? ''
-  const exprFn = exprRowPass(expr, tctx)
-  const fn = (row: Row): boolean => Boolean(exprFn(row))
+  const fn = rowPass(t, tctx)
   const modified = isModified(input)
   const pass = new Array<boolean>(rows.length)
   const out: Row[] = []
@@ -274,8 +269,7 @@ function filterPulse(
     if (!retained || modified.has(i)) changed.push(outIdx)
     outFrom.push(oldIdx)
   }
-  const to = new Array<number>(prev ? prev.length : 0).fill(-1)
-  for (let i = 0; i < outFrom.length; i++) if (outFrom[i]! >= 0) to[outFrom[i]!] = i
+  const to = inverseMapping(outFrom, prev ? prev.length : 0)
   return { rows: out, pulse: pulseOfMapping(outFrom, to, changed), state: pass }
 }
 
@@ -309,8 +303,7 @@ function foldPulse(
       changed.push(start + j)
     }
   }
-  const to = new Array<number>(prev ? prev.length : 0).fill(-1)
-  for (let i = 0; i < outFrom.length; i++) if (outFrom[i]! >= 0) to[outFrom[i]!] = i
+  const to = inverseMapping(outFrom, prev ? prev.length : 0)
   return { rows: out, pulse: pulseOfMapping(outFrom, to, changed) }
 }
 
@@ -362,8 +355,7 @@ function flattenPulse(
       changed.push(start + j)
     }
   }
-  const to = new Array<number>(prev ? prev.length : 0).fill(-1)
-  for (let i = 0; i < outFrom.length; i++) if (outFrom[i]! >= 0) to[outFrom[i]!] = i
+  const to = inverseMapping(outFrom, prev ? prev.length : 0)
   return { rows: out, pulse: pulseOfMapping(outFrom, to, changed), state: { sizes, offsets } }
 }
 
@@ -381,22 +373,13 @@ function aggregatePulse(
   const from = input.from!
   const oldLen = input.to?.length ?? -1
   if (prevState.rowKey.length !== oldLen) return null
-  const dirty = new Set<string>()
-  for (let i = 0; i < from.length; i++) if (from[i]! < 0) dirty.add(groupKeyOf(rows[i]!, groupby))
-  if (input.to) for (let i = 0; i < input.to.length; i++) if (input.to[i]! < 0) dirty.add(prevState.rowKey[i]!)
   const modified = isModified(input)
-  for (const i of modified) {
-    if (i < 0 || i >= rows.length) return null
-    dirty.add(groupKeyOf(rows[i]!, groupby))
-    const old = from[i]!
-    if (old >= 0 && old < prevState.rowKey.length) dirty.add(prevState.rowKey[old]!)
-  }
+  const dirty = dirtyGroups(rows, groupby, from, input, prevState, modified)
+  if (dirty === null) return null
 
-  const rowKey = new Array<string>(rows.length)
   const keyToIdx = new Map<string, number[]>()
   for (let i = 0; i < rows.length; i++) {
     const k = groupKeyOf(rows[i]!, groupby)
-    rowKey[i] = k
     let arr = keyToIdx.get(k)
     if (!arr) keyToIdx.set(k, (arr = []))
     arr.push(i)
@@ -411,7 +394,6 @@ function aggregatePulse(
   const out: Row[] = []
   const outFrom: number[] = []
   const changed: number[] = []
-  const outIdx = new Map<string, number>()
   for (const k of outOrder) {
     const idxs = keyToIdx.get(k)!
     const oldIdx = prevState.outIdx.get(k)
@@ -423,7 +405,6 @@ function aggregatePulse(
       if (oldRow && rowsEqual(next, oldRow)) next = oldRow
     }
     const at = out.length
-    outIdx.set(k, at)
     outByKey.set(k, next)
     out.push(next)
     if (oldIdx != null) {
@@ -433,12 +414,28 @@ function aggregatePulse(
       outFrom.push(-1)
     }
   }
-  const to = new Array<number>(prev ? prev.length : 0).fill(-1)
-  for (let i = 0; i < outFrom.length; i++) if (outFrom[i]! >= 0) to[outFrom[i]!] = i
+  const to = inverseMapping(outFrom, prev ? prev.length : 0)
   // Refresh the persistent state for the next pulse.
   const state = buildAggState(rows, groupby, out)
   state.outByKey = outByKey
   return { rows: out, pulse: pulseOfMapping(outFrom, to, changed), state }
+}
+
+/**
+ * The groups a pulse touches: those of the rows it adds, of the old rows it removes, and of each modified row, before and after
+ * (null when a modified index is no row).
+ */
+function dirtyGroups(rows: Row[], groupby: string[], from: number[], input: StepPulse, prevState: AggState, modified: Set<number>): Set<string> | null {
+  const dirty = new Set<string>()
+  for (let i = 0; i < from.length; i++) if (from[i]! < 0) dirty.add(groupKeyOf(rows[i]!, groupby))
+  if (input.to) for (let i = 0; i < input.to.length; i++) if (input.to[i]! < 0) dirty.add(prevState.rowKey[i]!)
+  for (const i of modified) {
+    if (i < 0 || i >= rows.length) return null
+    dirty.add(groupKeyOf(rows[i]!, groupby))
+    const old = from[i]!
+    if (old >= 0 && old < prevState.rowKey.length) dirty.add(prevState.rowKey[old]!)
+  }
+  return dirty
 }
 
 /** Incremental joinaggregate: 1:1 with the input; only dirty groups re-derive. */
@@ -451,16 +448,9 @@ function joinAggregatePulse(
   const from = input.from!
   const oldLen = input.to?.length ?? -1
   if (prevState.rowKey.length !== oldLen) return null
-  const dirty = new Set<string>()
-  for (let i = 0; i < from.length; i++) if (from[i]! < 0) dirty.add(groupKeyOf(rows[i]!, groupby))
-  if (input.to) for (let i = 0; i < input.to.length; i++) if (input.to[i]! < 0) dirty.add(prevState.rowKey[i]!)
   const modified = isModified(input)
-  for (const i of modified) {
-    if (i < 0 || i >= rows.length) return null
-    dirty.add(groupKeyOf(rows[i]!, groupby))
-    const old = from[i]!
-    if (old >= 0 && old < prevState.rowKey.length) dirty.add(prevState.rowKey[old]!)
-  }
+  const dirty = dirtyGroups(rows, groupby, from, input, prevState, modified)
+  if (dirty === null) return null
   const keyToIdx = new Map<string, number[]>()
   for (let i = 0; i < rows.length; i++) {
     const k = groupKeyOf(rows[i]!, groupby)
@@ -520,7 +510,6 @@ function aggregateAppendPulse(
   const outByKey = new Map(prevState.outByKey)
   const outIdx = new Map<string, number>()
   const out: Row[] = []
-  const outFrom: number[] = []
   const changed: number[] = []
   for (const k of outOrder) {
     const oldIdx = prevState.outIdx.get(k)
@@ -536,16 +525,13 @@ function aggregateAppendPulse(
     outIdx.set(k, at)
     outByKey.set(k, next)
     out.push(next)
-    if (oldIdx != null) {
-      outFrom.push(oldIdx)
-      if (next !== oldRow) changed.push(at)
-    } else outFrom.push(-1)
+    if (oldIdx != null && next !== oldRow) changed.push(at)
   }
   const state: AggState = {
     groupby, rowKey, keyToIdx, outOrder, outIdx, outByKey,
     groupStart: prevState.groupStart, groupSize: prevState.groupSize, out,
   }
-  void sourceName; void tctx; void outFrom
+  void sourceName; void tctx
   return { rows: out, pulse: appendPulse(prev.length, out.length, changed), state }
 }
 
@@ -630,8 +616,7 @@ function orderedAppendPulse(
       changed.push(j)
     }
   }
-  const to = new Array<number>(prev.length).fill(-1)
-  for (let i = 0; i < from.length; i++) if (from[i]! >= 0) to[from[i]!] = i
+  const to = inverseMapping(from, prev.length)
   return { rows: out, pulse: pulseOfMapping(from, to, changed), state: { order } }
 }
 
@@ -659,8 +644,7 @@ function sequencePulse(
     if (prev && prev[oldIdx] !== undefined) { out.push(prev[oldIdx]!); outFrom.push(oldIdx) }
     else { out.push(generated[j]!); outFrom.push(-1); changed.push(out.length - 1) }
   }
-  const to = new Array<number>(prev ? prev.length : oldLen + generated.length).fill(-1)
-  for (let i = 0; i < outFrom.length; i++) if (outFrom[i]! >= 0) to[outFrom[i]!] = i
+  const to = inverseMapping(outFrom, prev ? prev.length : oldLen + generated.length)
   return { rows: out, pulse: pulseOfMapping(outFrom, to, changed) }
 }
 

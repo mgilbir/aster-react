@@ -1670,8 +1670,11 @@ export const DATA_DEPENDENT_EXPR = callPattern('data|indata|domain|range|scale|b
  *
  * `staticOnly` resolves just the signals that do not read datasets or scales.
  */
-/** Whether a view signal calls a function that reads data or a scale, or reads a signal that does. */
-function signalReadsDataflow(chart: CompiledChart, defs: ReadonlyMap<string, number>, name: string, seen: Set<string>): boolean {
+/**
+ * Whether a view signal calls a function that reads data or a scale, or reads a signal that does; `ordered`: or reads a signal
+ * defined after it (`signalIsLate`).
+ */
+function signalReadsDataflow(chart: CompiledChart, defs: ReadonlyMap<string, number>, name: string, seen: Set<string>, ordered = false): boolean {
   if (seen.has(name)) return false
   seen.add(name)
   const i = defs.get(name)
@@ -1680,7 +1683,9 @@ function signalReadsDataflow(chart: CompiledChart, defs: ReadonlyMap<string, num
   for (const text of [d.update, d.init]) {
     if (typeof text !== 'string') continue
     for (const id of expressionIdentifiers(text)) {
-      if (DATAFLOW_FUNCTIONS.has(id) || (defs.has(id) && signalReadsDataflow(chart, defs, id, seen))) return true
+      if (DATAFLOW_FUNCTIONS.has(id)) return true
+      const j = defs.get(id)
+      if (j !== undefined && ((ordered && j > i) || signalReadsDataflow(chart, defs, id, seen, ordered))) return true
     }
   }
   return false
@@ -2181,7 +2186,7 @@ function paramsFailure(ctx: EvalContext, params: readonly unknown[]): { error: u
   for (const p of params) visit(p, 0)
   for (const code of signals) {
     try {
-      evalSignal(ctx.runtime.expr(code), ctx.signalParams)
+      evalCode(ctx, code)
     } catch (error) {
       return { error }
     }
@@ -2190,12 +2195,14 @@ function paramsFailure(ctx: EvalContext, params: readonly unknown[]): { error: u
 }
 
 /** A parameter of a guide's operator: the value, or what its signal holds (once {@link paramsFailure} has found that none throws). */
-const paramValue = (ctx: EvalContext, v: unknown): unknown => (isSignal(v) ? evalSignal(ctx.runtime.expr(v.signal), ctx.signalParams) : v)
+/** An expression's value under the evaluation's signals. */
+const evalCode = (ctx: EvalContext, code: string): unknown => evalSignal(ctx.runtime.expr(code), ctx.signalParams)
+const paramValue = (ctx: EvalContext, v: unknown): unknown => (isSignal(v) ? evalCode(ctx, v.signal) : v)
 
 /** A guide number that may be a `{signal}` (undefined when absent or not a number). */
 function guideNumber(ctx: EvalContext, value: unknown): number | undefined {
   if (value && typeof value === 'object' && typeof (value as { signal?: unknown }).signal === 'string') {
-    try { value = evalSignal(ctx.runtime.expr((value as { signal: string }).signal), ctx.signalParams) } catch { return undefined }
+    try { value = evalCode(ctx, (value as { signal: string }).signal) } catch { return undefined }
   }
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined
 }
@@ -2205,7 +2212,7 @@ function guideTitle(ctx: EvalContext, title: unknown): string | undefined {
   if (typeof title === 'string') return title
   if (title && typeof title === 'object' && typeof (title as { signal?: unknown }).signal === 'string') {
     try {
-      const value = evalSignal(ctx.runtime.expr(String((title as { signal: string }).signal)), ctx.signalParams)
+      const value = evalCode(ctx, String((title as { signal: string }).signal))
       return value == null ? undefined : String(value)
     } catch { return undefined }
   }
@@ -2530,7 +2537,7 @@ function resolvedLegendLayout(ctx: EvalContext): ResolvedLayout {
   const fixed = STATIC_LAYOUTS.get(raw)
   if (fixed !== undefined) return fixed
   const v = objectProperty(raw, (code) => {
-    try { return evalSignal(ctx.runtime.expr(code), ctx.signalParams) } catch (e) { reportEvalError(ctx, e); return undefined }
+    try { return evalCode(ctx, code) } catch (e) { reportEvalError(ctx, e); return undefined }
   })
   const layout = v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : NO_LAYOUT
   if (holdsSignal(raw)) return { layout, key: undefined }
@@ -2669,6 +2676,21 @@ function computeGuidePadding(
 }
 
 
+/** The paint channels of the view's frame, by channel and by the scene's key for it, in the order the scene lists them. */
+const FRAME_PAINT: ReadonlyArray<readonly [string, string]> = 'stroke fill strokeWidth fillOpacity opacity strokeDash cornerRadius clip strokeOpacity strokeMiterLimit strokeDashOffset strokeCap strokeJoin cursor'
+  .split(' ').map((k) => [k, 'frame' + k[0]!.toUpperCase() + k.slice(1)])
+
+/** The frame's paint as the chart compiled it, every key present (an unset one undefined), `frameFillTransparent` after the fill. */
+function framePaintOf(chart: CompiledChart): Partial<SceneRoot> {
+  const out: Record<string, unknown> = {}
+  for (const [k, to] of FRAME_PAINT) {
+    if (k === 'cursor') break
+    out[to] = (chart as unknown as Record<string, unknown>)[to]
+    if (k === 'fill' && chart.frameFillTransparent) out.frameFillTransparent = true
+  }
+  return out as Partial<SceneRoot>
+}
+
 /**
  * The view's own `encode` (vega-parser parseView: the root group mark's encode): `x` / `y` place the root group inside the padding,
  * the paint channels paint its box over what `config.view` gave it.
@@ -2678,14 +2700,21 @@ function frameEncodeOf(ctx: EvalContext): FrameEncode | undefined {
   const geo = resolveEncodeSet(ctx.chart.frameEncode!, {}, ctx.encodeAborted === true ? { ...ctx, encodeAborted: false } : ctx, 'group') as unknown as Record<string, unknown>
   const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined)
   const paint: Record<string, unknown> = {}
-  const PAINT: Array<[string, string]> = [
-    ['fill', 'frameFill'], ['stroke', 'frameStroke'], ['strokeWidth', 'frameStrokeWidth'], ['fillOpacity', 'frameFillOpacity'], ['opacity', 'frameOpacity'],
-    ['strokeDash', 'frameStrokeDash'], ['strokeOpacity', 'frameStrokeOpacity'], ['strokeMiterLimit', 'frameStrokeMiterLimit'],
-    ['strokeDashOffset', 'frameStrokeDashOffset'], ['strokeCap', 'frameStrokeCap'], ['strokeJoin', 'frameStrokeJoin'], ['cornerRadius', 'frameCornerRadius'], ['clip', 'frameClip'],
-    ['cursor', 'frameCursor'],
-  ]
-  for (const [from, to] of PAINT) if (geo[from] !== undefined) paint[to] = geo[from]
+  // (every key but `frameCursor` is one the scene lists already, in its own order: see `framePaintOf`)
+  for (const [from, to] of FRAME_PAINT) if (geo[from] !== undefined) paint[to] = geo[from]
   return { x: num(geo.x) ?? 0, y: num(geo.y) ?? 0, paint: paint as Partial<SceneRoot>, aria: itemAriaOf(geo) }
+}
+
+/** A logger whose four levels are `at(level)`. */
+function levels(at: (level: 'error' | 'warn' | 'info' | 'debug') => (...args: unknown[]) => void): Required<Logger> {
+  return { error: at('error'), warn: at('warn'), info: at('info'), debug: at('debug') }
+}
+
+/** Push `v` onto the list `m` holds at `k`, made when there is none. */
+function pushTo<K, V>(m: Map<K, V[]>, k: K, v: V): void {
+  const list = m.get(k)
+  if (list) list.push(v)
+  else m.set(k, [v])
 }
 
 /** Walk every string reachable in a JSON-ish value (cycle-safe). */
@@ -2762,7 +2791,7 @@ function projectionDepsOf(chart: CompiledChart): Map<string, DatasetDeps> {
     const signals = new Map((chart.signalDefs ?? []).map((sd) => [sd.name, sd] as const))
     const writers = new Map<string, string[]>()
     for (const d of chart.data) {
-      walkStrings(d.transform, (str, owner) => { if (owner !== null && owner.signal === str) (writers.get(str) ?? writers.set(str, []).get(str)!).push(d.name) })
+      walkStrings(d.transform, (str, owner) => { if (owner !== null && owner.signal === str) pushTo(writers, str, d.name) })
     }
     for (const p of defs) {
       const names = new Set<string>()
@@ -2903,7 +2932,7 @@ function signalPrereqsOf(chart: CompiledChart): Map<string, string[]> {
   for (const d of chart.data) {
     for (const t of d.transform ?? []) {
       const sig = (t as { signal?: unknown }).signal
-      if (typeof sig === 'string') (writers.get(sig) ?? writers.set(sig, []).get(sig)!).push(d.name)
+      if (typeof sig === 'string') pushTo(writers, sig, d.name)
     }
   }
   if (writers.size || (chart.signalDefs ?? []).some((sd) => [sd.update, sd.init].some((x) => typeof x === 'string' && datasetsReadIn(x)?.length !== 0))) {
@@ -2986,7 +3015,7 @@ function datasetRanksOf(chart: CompiledChart): { rank: Map<string, number>; orde
   let counter = n
   for (const name of names) {
     const reads = [...(deps.get(name)?.names ?? []), ...(prereqs.get(name) ?? [])].filter((m) => rank.has(m) && m !== name)
-    for (const m of reads) { const t = targets.get(m); if (t) t.push(name); else targets.set(m, [name]) }
+    for (const m of reads) pushTo(targets, m, name)
     if (!reads.some((m) => rank.get(m)! > rank.get(name)!)) continue
     // rerank(name): the operator and, depth first, everything connected to read it
     const queue = [name]
@@ -3006,7 +3035,7 @@ function datasetRanksOf(chart: CompiledChart): { rank: Map<string, number>; orde
   for (const d of chart.data) {
     const read = new Set<string>()
     walkStrings(d.transform, (str) => { for (const sc of scalesReadIn(str)) read.add(sc) })
-    for (const sc of read) { const r = readers.get(sc); if (r) r.push(d.name); else readers.set(sc, [d.name]) }
+    for (const sc of read) pushTo(readers, sc, d.name)
   }
   for (const s of chart.scales) {
     const list = readers.get(s.name)
@@ -3165,7 +3194,7 @@ function scaleReadsOf(s: CompiledScale, chart: CompiledChart): readonly string[]
   let reads = SCALE_READS.get(s)
   if (reads === undefined) {
     let any = false
-    walkStrings(s, (str) => { const text = lexedText(str); if (DATA_FN_EXPR.test(text) || SCALE_FN_EXPR.test(text) || TREE_FN_EXPR.test(text)) any = true })
+    walkStrings(s, (str) => { if (DATA_DEPENDENT_EXPR.test(lexedText(str))) any = true })
     reads = { signals: any ? null : namesMentioned(s, chart), datasets: datasetsNamed(s, chart) }
     SCALE_READS.set(s, reads)
   }
@@ -3561,7 +3590,7 @@ function keptGroupMark(mark: CompiledMark, ctx: EvalContext, key: string): Scene
 function recordGroupMark(mark: CompiledMark, ctx: EvalContext, key: string, make: () => SceneGroup | SceneGroup[] | null): SceneGroup | SceneGroup[] | null {
   const instanceFrom = ctx.scope.nextChild.n
   const lastBefore = ctx.scope.last
-  const named = new Map([...ctx.markItems].map(([k, v]) => [k, v] as const))
+  const named = new Map(ctx.markItems)
   const sizes = { scoped: ctx.draft.scoped.size, numbered: ctx.draft.numbered.size, instances: ctx.draft.instances.size }
   const outerLog = ctx.defsLog
   const log: SceneDef[][] = []
@@ -3847,7 +3876,7 @@ function buildContent(
   const logger = first.ctx.logger
   let second: BuiltContent | undefined
   try {
-    second = buildContentPass(chart, { ...input, logger: { error: hold('error'), warn: hold('warn'), info: hold('info'), debug: hold('debug') } }, cw, ch, txn, fitted, signed, cut, order)
+    second = buildContentPass(chart, { ...input, logger: levels(hold) }, cw, ch, txn, fitted, signed, cut, order)
     second.ctx.logger = logger
     warnOf(second.ctx)
   } finally {
@@ -3956,14 +3985,9 @@ function buildContentPass(
       // (its channels read what they read: the mark's key, which holds every name they hold, is as it was)
       const channels = ctx.prev?.channels.get(mark)
       if (channels !== undefined) ctx.draft.channels.set(mark, channels)
-      // (a named mark's items are what a later mark of `from: {data: <name>}` reads, as `evaluateMark` leaves them)
-      if (typeof mark.name === 'string') {
-        ctx.markItems.set(mark.name, (group.items ?? []) as SceneItem[])
-        ctx.markContainers.set(mark.name, group as unknown as { marktype: string; items: SceneItem[] })
-      }
-      // (its items are not encoded again: their gradients are the group's)
-      const keptGradients = GROUP_GRADIENTS.get(group)
-      if (keptGradients !== undefined) addDefs(ctx, keptGradients)
+      // (a named mark's items are what a later mark of `from: {data: <name>}` reads, as `evaluateMark` leaves them; its items are
+      // not encoded again: their gradients are the group's)
+      keepInstanceMark(mark, ctx, group)
       // (the numbers its items hold are kept with them)
       const key = numberedKey(mark, ctx)
       const kept = ctx.prev?.numbered.get(key)
@@ -4369,7 +4393,7 @@ function heldLogger(logger: Logger): { logger: Logger; settle(keep: boolean): vo
     else if (keep) logger[level]?.(...args)
   }
   return {
-    logger: { error: at('error'), warn: at('warn'), info: at('info'), debug: at('debug') },
+    logger: levels(at),
     settle(k) {
       const was = held ?? []
       held = null
@@ -4423,7 +4447,7 @@ function evaluateViewPass(chart: CompiledChart, hostInput: RuntimeInput, txn: Ev
     // (a size that is a signal reading the dataflow is only known once a pass has run: one unfitted pass finds it, as vega's first
     // dataflow run does before its layout resizes the view)
     if (sizeReadsDataflow(chart, input, 'width') || sizeReadsDataflow(chart, input, 'height')) {
-      const quiet = { error: () => undefined, warn: () => undefined, info: () => undefined, debug: () => undefined }
+      const quiet = levels(() => () => undefined)
       const found = buildContent(chart, { ...input, logger: quiet }, initialW, initialH, txn, false)
       initialW = found.width
       initialH = found.height
@@ -4459,9 +4483,9 @@ function evaluateViewPass(chart: CompiledChart, hostInput: RuntimeInput, txn: Ev
       // (viewSizeLayout subtracts it before fitting).
       const padW = autosizeContains === 'padding' ? base.left + base.right : 0
       const padH = autosizeContains === 'padding' ? base.top + base.bottom : 0
-      if (auto === 'fit') { nw = Math.max(0, initialW - padW - oL - oR); nh = Math.max(0, initialH - padH - oT - oB) }
-      else if (auto === 'fit-x') { nw = Math.max(0, initialW - padW - oL - oR); nh = ch }
-      else { nw = cw; nh = Math.max(0, initialH - padH - oT - oB) }
+      // (`fit`, `fit-x` or `fit-y`: the other dimension is kept)
+      nw = auto !== 'fit-y' ? Math.max(0, initialW - padW - oL - oR) : cw
+      nh = auto !== 'fit-x' ? Math.max(0, initialH - padH - oT - oB) : ch
       // (the view is the fitted viewport even when the content does not move: a dimension of 0 stays 0 whatever overflows it)
       firstPassPadding = built.padding
       if (nw !== cw || nh !== ch) {
@@ -4521,20 +4545,7 @@ function evaluateViewPass(chart: CompiledChart, hostInput: RuntimeInput, txn: Ev
     plotHeight: ctx.rootUnsized ? 0 : insidePadding !== undefined && insidePadding.height < 0 ? insidePadding.height : height,
     // (`background` is a view signal: a spec that declares one sets the background through it; one with no value leaves the spec's)
     background: ctx.signalParams.background !== undefined && (chart.signalDefs ?? []).some((d) => d.name === 'background') ? backgroundText(ctx.signalParams.background) : ctx.chart.background,
-    frameStroke: ctx.chart.frameStroke,
-    frameFill: (ctx.chart as unknown as { frameFill?: string }).frameFill,
-    ...(ctx.chart.frameFillTransparent ? { frameFillTransparent: true as const } : {}),
-    frameStrokeWidth: (ctx.chart as unknown as { frameStrokeWidth?: number }).frameStrokeWidth,
-    frameFillOpacity: (ctx.chart as unknown as { frameFillOpacity?: number }).frameFillOpacity,
-    frameOpacity: (ctx.chart as unknown as { frameOpacity?: number }).frameOpacity,
-    frameStrokeDash: (ctx.chart as unknown as { frameStrokeDash?: number[] }).frameStrokeDash,
-    frameCornerRadius: (ctx.chart as unknown as { frameCornerRadius?: number }).frameCornerRadius,
-    frameClip: (ctx.chart as unknown as { frameClip?: boolean }).frameClip,
-    frameStrokeOpacity: ctx.chart.frameStrokeOpacity,
-    frameStrokeMiterLimit: ctx.chart.frameStrokeMiterLimit,
-    frameStrokeDashOffset: ctx.chart.frameStrokeDashOffset,
-    frameStrokeCap: ctx.chart.frameStrokeCap,
-    frameStrokeJoin: ctx.chart.frameStrokeJoin,
+    ...framePaintOf(ctx.chart),
     // (a layout of no known type moves the view's origin by what the content overflows, and nothing else: vega-view's offset is the
     // padding plus the origin)
     padding: auto === 'none' || auto === 'skip' ? base : auto === 'shift' ? { top: padding.top, right: base.right, bottom: base.bottom, left: padding.left } : padding,
@@ -4718,9 +4729,7 @@ function makeTitleGroup(title0: CompiledTitle, b: Bounds, width: number, height:
     ...(built.partMeta.group?.name ? { cssName: built.partMeta.group.name } : {}),
     ...(built.partMeta.group?.interactive ? { interactive: true } : {}),
     ...(itemAriaOf(g) ? { itemAria: itemAriaOf(g) } : {}),
-    ...(cursorOf(g) !== undefined ? { cursor: cursorOf(g) } : {}),
-    ...(g.tooltip !== undefined ? { tooltip: g.tooltip } : {}),
-    ...(g.href != null ? { href: g.href } : {}),
+    ...pointerOf(g, true),
   } as unknown as SceneGroup
   vetGuideLinks(out, ctx)
   return out
@@ -5658,7 +5667,7 @@ function historyRun(
   } else if (!sameTuples(was.origins, given)) return undefined
   const params = historyParams(ctx, transforms)
   if (params === null || params.length !== was.params.length) return undefined
-  const changed = params.map((p, k) => p.length !== was.params[k]!.length || p.some((v, i) => !sameParam(v, was.params[k]![i])))
+  const changed = changedParams(params, was)
   const { runs, modified } = rerunsOf(plan, changed, upstream)
   ctx.modifiedFields.set(name, modified)
   // (only a pipeline that reads what a later step writes shows what its tuples carry; any other is the function of its input it was)
@@ -5698,7 +5707,7 @@ function historyRun(
     steps.push(rows)
   }
   const state: DatasetState = { fp, inputLength: given.length, steps, stepState: new Map(), historic: true }
-  state.history = { inputs: pinAll(inputs), ...(source !== undefined ? { origins: originsOf(rows) } : {}), params, rows, order }
+  state.history = historyOf(inputs, source, rows, params, order)
   stepCounts.ran += transforms.length
   return { rows, state }
 }
@@ -5757,6 +5766,16 @@ const sameParam = (a: unknown, b: unknown): boolean => Object.is(a, b) || (a !==
  * tuples were made in). A pipeline that took no history run notes what it modified for the datasets derived from it: everything its
  * steps write when its tuples are new (they are vega's added tuples), else what vega's run modifies.
  */
+/** A dataset's history: its inputs (or, derived by `source`, the tuples its rows stand for), what its steps read, its rows and their order. */
+function historyOf(inputs: readonly unknown[], source: string | undefined, rows: Row[], params: unknown[][], order: Float64Array | null): TupleHistory {
+  return { inputs: pinAll(inputs), ...(source !== undefined ? { origins: originsOf(rows) } : {}), params, rows, order }
+}
+
+/** For each step, whether the signal values it read are not the ones it read before (see `sameParam`). */
+function changedParams(params: readonly (readonly unknown[])[], was: TupleHistory): boolean[] {
+  return params.map((p, k) => p.length !== was.params[k]!.length || p.some((v, i) => !sameParam(v, was.params[k]![i])))
+}
+
 function recordHistory(
   ctx: EvalContext, name: string, transforms: readonly CompiledTransform[], inputs: readonly unknown[], source: string | undefined, given: readonly Row[],
   rows: Row[], state: DatasetState, prevDS: DatasetState | undefined,
@@ -5765,7 +5784,7 @@ function recordHistory(
   const plan = vegaPlan(transforms)
   const params = plan === null ? null : historyParams(ctx, transforms)
   if (plan === null || params === null) return
-  state.history = { inputs: pinAll(inputs), ...(source !== undefined ? { origins: originsOf(rows) } : {}), params, rows, order: historyPlan(transforms) === null ? null : creationOrder(given, rows) }
+  state.history = historyOf(inputs, source, rows, params, historyPlan(transforms) === null ? null : reorder(given, null, rows))
   // (what this run modified, when its tuples are the ones before: a derived dataset may carry its own history over them)
   const was = prevDS?.history
   const fromSource = source === undefined ? NO_FIELDS : ctx.modifiedFields.get(source) ?? null
@@ -5774,27 +5793,17 @@ function recordHistory(
   const same = was !== undefined && upstream !== null && !ctx.affected.has(name)
     && (source === undefined ? samePins(was.inputs, inputs) : sameTuples(was.origins, given)) && was.params.length === params.length
   if (!same) return
-  const changed = params.map((p, k) => p.length !== was!.params[k]!.length || p.some((v, i) => !sameParam(v, was!.params[k]![i])))
+  const changed = changedParams(params, was!)
   ctx.modifiedFields.set(name, rerunsOf(plan, changed, upstream!).modified)
 }
 
-/** The order the tuples of `rows` were made in (their index among `given`, by the tuple they stand for); null when one is not among them. */
-function creationOrder(given: readonly Row[], rows: readonly Row[]): Float64Array | null {
+/**
+ * The order the tuples of `out` were made in, `out` being the rows a step made of `rows` (whose order is `order`, or their index
+ * when null): by the tuple each stands for; null when one is not among them.
+ */
+function reorder(rows: readonly Row[], order: Float64Array | null, out: readonly Row[]): Float64Array | null {
   const made = new Map<object, number>()
-  for (let i = 0; i < given.length; i++) made.set(tupleOrigin(given[i]!), i)
-  const order = new Float64Array(rows.length)
-  for (let i = 0; i < rows.length; i++) {
-    const at = made.get(tupleOrigin(rows[i]!))
-    if (at === undefined) return null
-    order[i] = at
-  }
-  return order
-}
-
-/** The order the tuples of `out` were made in, `out` being the rows a step made of `rows` (whose order is `order`): by the tuple each stands for. */
-function reorder(rows: readonly Row[], order: Float64Array, out: readonly Row[]): Float64Array | null {
-  const made = new Map<object, number>()
-  for (let i = 0; i < rows.length; i++) made.set(tupleOrigin(rows[i]!), order[i]!)
+  for (let i = 0; i < rows.length; i++) made.set(tupleOrigin(rows[i]!), order === null ? i : order[i]!)
   const next = new Float64Array(out.length)
   for (let i = 0; i < out.length; i++) {
     const at = made.get(tupleOrigin(out[i]!))
@@ -6613,13 +6622,18 @@ function reusablePulse(
   if (key === undefined || prev.markKeys.get(mark) !== key) return null
   if (prev.fp !== ctx.draft.fp) {
     // (signals changed: none the mark reads, and the other datasets it reads must be as they were; see canReuseMarkGroup)
-    if (!followsChanges(ctx) || !cleanPass(ctx) || markReadsOf(mark, ctx.chart) === null) return null
-    for (const n of deps.names) if (n !== source && !sameRows(ctx, n)) return null
+    if (!followsChanges(ctx) || !cleanPass(ctx) || markReadsOf(mark, ctx.chart) === null || !othersSame(deps, source, ctx)) return null
   }
   for (const name of markScaleNames(mark, ctx.chart)) {
     if (ctx.scales.get(name) !== prev.scales.get(name)) return null
   }
   return pulse
+}
+
+/** Whether every dataset a mark reads besides `source` holds the rows it held in the evaluation before. */
+function othersSame(deps: { names: Iterable<string> }, source: string, ctx: EvalContext): boolean {
+  for (const n of deps.names) if (n !== source && !sameRows(ctx, n)) return false
+  return true
 }
 
 /** The bounds of one item of a mark, in the frame of the mark's group (vega's `item.bounds`). */
@@ -6720,8 +6734,7 @@ function reencodeChannels(mark: CompiledMark, ctx: EvalContext, prevGroup: Scene
   if (prev === undefined || record === undefined || prevGroup == null || record.encode !== encode || !samePin(record.rows, rows) || record.items.length !== rows.length) return null
   if (!cleanPass(ctx) || !followsChanges(ctx) || !sameRows(ctx, source) || mark.transform?.length || mark.sort || mark.type === 'image' || forceBound(mark, ctx.chart)) return null
   const deps = markDepsOf(mark, ctx.chart)
-  if (deps.allData) return null
-  for (const n of deps.names) if (n !== source && !sameRows(ctx, n)) return null
+  if (deps.allData || !othersSame(deps, source, ctx)) return null
   const channels = Object.keys(encode)
   if (channels.length !== record.keys.length) return null
   const changed: string[] = []
@@ -7076,21 +7089,8 @@ function markItemsOf(
       const reencoded = topLevel && encodeRows === rows && !meter && !reencodes ? reencodeChannels(mark, ctx, prevGroup, source, rows, update) : null
       if (reencoded !== null) {
         items = reencoded
-      } else if (meter) {
-        // Same loop with the clock sampled every 1024 items (limits ON only).
-        items = new Array<SceneItem>(encodeRows.length)
-        for (let i = 0; i < encodeRows.length; i++) {
-          const copy = copyTuple(encodeRows[i]!)
-          markTuple(copy)
-          const datum = PRIMITIVE_TUPLE in copy ? tupleDatum(copy) as Row : copy
-          const res = resolveEncodeSet(update, datum, ctx, mark.type, mark)
-          res.datum = datum
-          res.__gen = gen
-          items[i] = res
-          meter.tick('mark encoding')
-        }
       } else {
-        items = encodeRows.map((row) => {
+        const encodeRow = (row: Row): SceneItem => {
           const copy = copyTuple(row)
           markTuple(copy)
           // (a primitive tuple is the primitive itself to its item, as in vega)
@@ -7099,7 +7099,15 @@ function markItemsOf(
           res.datum = datum
           res.__gen = gen
           return res
-        })
+        }
+        if (meter) {
+          // Same loop with the clock sampled every 1024 items (limits ON only).
+          items = new Array<SceneItem>(encodeRows.length)
+          for (let i = 0; i < encodeRows.length; i++) {
+            items[i] = encodeRow(encodeRows[i]!)
+            meter.tick('mark encoding')
+          }
+        } else items = encodeRows.map(encodeRow)
       }
       if (topLevel && encodeRows === rows) recordChannels(mark, ctx, update, rows, items)
     }
@@ -7424,20 +7432,26 @@ function evaluateInstanceMark(mark: CompiledMark, ctx: EvalContext, id: string, 
  */
 const READS_GROUP_ITEM = new WeakMap<CompiledMark, boolean>()
 function readsGroupItem(mark: CompiledMark): boolean {
-  let out = READS_GROUP_ITEM.get(mark)
+  return markHolds(mark, READS_GROUP_ITEM, (o) => Object.keys(o).some((k) => k === 'group' || k === 'parent'))
+}
+
+/**
+ * Whether an object of a mark's definition, at any depth, is one `hit` holds (or the definition is deeper than 64 levels: taken as
+ * holding one); memoised per mark. What it answers is whether ANY object is, so the order the objects are met in is no matter.
+ */
+function markHolds(mark: CompiledMark, memo: WeakMap<CompiledMark, boolean>, hit: (o: Record<string, unknown>) => boolean): boolean {
+  let out = memo.get(mark)
   if (out !== undefined) return out
   out = false
   const visit = (v: unknown, depth: number): void => {
     if (out || depth > 64) { out = true; return }
     if (v === null || typeof v !== 'object') return
     if (Array.isArray(v)) { for (const x of v) visit(x, depth + 1); return }
-    for (const [k, x] of Object.entries(v)) {
-      if (k === 'group' || k === 'parent') { out = true; return }
-      visit(x, depth + 1)
-    }
+    if (hit(v as Record<string, unknown>)) { out = true; return }
+    for (const x of Object.values(v)) visit(x, depth + 1)
   }
   visit(mark, 0)
-  READS_GROUP_ITEM.set(mark, out)
+  memo.set(mark, out)
   return out
 }
 
@@ -7456,20 +7470,7 @@ function holdsNested(row: Row): boolean {
  */
 const READS_OUTER_GROUP = new WeakMap<CompiledMark, boolean>()
 function readsOuterGroup(mark: CompiledMark): boolean {
-  let out = READS_OUTER_GROUP.get(mark)
-  if (out !== undefined) return out
-  out = false
-  const visit = (v: unknown, depth: number): void => {
-    if (out || depth > 64) { out = true; return }
-    if (v === null || typeof v !== 'object') return
-    if (Array.isArray(v)) { for (const x of v) visit(x, depth + 1); return }
-    const o = v as Record<string, unknown>
-    if ((o.group !== undefined || o.parent !== undefined) && o.level !== undefined && Math.max(1, +(o.level as number) || 1) > 1) { out = true; return }
-    for (const x of Object.values(o)) visit(x, depth + 1)
-  }
-  visit(mark, 0)
-  READS_OUTER_GROUP.set(mark, out)
-  return out
+  return markHolds(mark, READS_OUTER_GROUP, (o) => (o.group !== undefined || o.parent !== undefined) && o.level !== undefined && Math.max(1, +(o.level as number) || 1) > 1)
 }
 
 /**
@@ -7665,12 +7666,7 @@ function groupSources(mark: CompiledMark, ctx: EvalContext): GroupSource[] | nul
       // row asks for none
       const keyOfRow = groupKeyFn(keys)
       const byKey = new Map<string, Row[]>()
-      for (const r of rows) {
-        const k = keyOfRow(r)
-        const g = byKey.get(k)
-        if (g) g.push(r)
-        else byKey.set(k, [r])
-      }
+      for (const r of rows) pushTo(byKey, keyOfRow(r), r)
       return (ctx.datasets.get(from) ?? []).map((row, i) => {
         const part = byKey.get(keyOfRow(row))
         return { datum: row, rows: part ?? [], facetName: facet.name, key: String(i) }
@@ -7679,12 +7675,7 @@ function groupSources(mark: CompiledMark, ctx: EvalContext): GroupSource[] | nul
     // the keys are vega fields (`a.b`, `a\.b`): the partition is by the accessor
     const keyOf = groupKeyFn(keys)
     const parts = new Map<string, Row[]>()
-    for (const r of rows) {
-      const k = keyOf(r)
-      const g = parts.get(k)
-      if (g) g.push(r)
-      else parts.set(k, [r])
-    }
+    for (const r of rows) pushTo(parts, keyOf(r), r)
     // vega's own facet aggregate (vega-parser marks/data.js): an `aggregate` over the groupby makes the group item's datum - the
     // key fields plus the facet's measures, `count` by default (a cell's datum carries the partition's size); with `cross` it also
     // makes the empty cells of the full cross-product of the key values
@@ -8009,7 +8000,7 @@ function continueForce(mark: CompiledMark, t: CompiledTransform, items: SceneIte
     if (typeof sig !== 'string') return v
     // (a signal by its name, as the transform reads it: a name an expression could not spell, `static`, included)
     if (Object.hasOwn(ctx.signalParams, sig)) return ctx.signalParams[sig]
-    try { return evalSignal(ctx.runtime.expr(sig), ctx.signalParams) } catch { return undefined }
+    try { return evalCode(ctx, sig) } catch { return undefined }
   }
   const spec = t as unknown as Record<string, unknown>
   const { restart, ...rest } = spec
@@ -8151,11 +8142,11 @@ function markClipOf(mark: CompiledMark, ctx: EvalContext): { clip: boolean; clip
   if (c === null || typeof c !== 'object') return { clip: !!c }
   const o = c as { signal?: unknown; path?: unknown; sphere?: unknown }
   const param = (v: unknown): unknown =>
-    v !== null && typeof v === 'object' && typeof (v as { signal?: unknown }).signal === 'string' ? evalSignal(ctx.runtime.expr((v as { signal: string }).signal), ctx.signalParams) : v
+    v !== null && typeof v === 'object' && typeof (v as { signal?: unknown }).signal === 'string' ? evalCode(ctx, (v as { signal: string }).signal) : v
   let shape: string | undefined
   let truthy = true
   if (o.signal) {
-    const v = evalSignal(ctx.runtime.expr(String(o.signal)), ctx.signalParams)
+    const v = evalCode(ctx, String(o.signal))
     // (a shape is drawn into the clip: given no context it is its path string)
     if (typeof v === 'function') shape = String((v as (context: null) => unknown)(null) ?? '')
     else truthy = !!v
@@ -8526,6 +8517,16 @@ function scopeKey(key: string): string {
 }
 
 /** A group item's own `cursor` channel (vega: `item.cursor`, what the pointer shows over the group), when it is a name. */
+/** What a guide's group item shows under the pointer, as its scene node lists it: its cursor, its tooltip and (`href`) its link. */
+function pointerOf(g: { tooltip?: unknown; href?: unknown }, href: boolean): Record<string, unknown> {
+  const cursor = cursorOf(g)
+  return {
+    ...(cursor !== undefined ? { cursor } : {}),
+    ...(g.tooltip !== undefined ? { tooltip: g.tooltip } : {}),
+    ...(href && g.href != null ? { href: g.href } : {}),
+  }
+}
+
 function cursorOf(item: object): string | undefined {
   const c = (item as { cursor?: unknown }).cursor
   return typeof c === 'string' && c !== '' ? c : undefined
@@ -8539,7 +8540,7 @@ function resolveLayoutOptions(layout: Record<string, unknown>, ctx: EvalContext)
       const o = v as Record<string, unknown>
       // (a signal that throws fails the layout's operator before it lays anything out: the caller reports it as the layout's
       // failure, as vega's dataflow logs it there, C398)
-      if (typeof o.signal === 'string') return evalSignal(ctx.runtime.expr(o.signal), ctx.signalParams)
+      if (typeof o.signal === 'string') return evalCode(ctx, o.signal)
       return Object.fromEntries(Object.entries(o).map(([k, x]) => [k, resolve(x)]))
     }
     return v
@@ -8648,10 +8649,17 @@ function encodePlan(encode: Record<string, EncodeValue | EncodeValue[]>): Encode
  * defs, which the renderers reference it by (see `gradientRef`).
  */
 function registerGradient(paint: object, ctx: EvalContext): void {
-  if (!isGradientPaint(paint)) return
-  const def = gradientDefOf(paint)
-  const into = ctx.markGradients?.defs ?? ctx._defs
+  if (isGradientPaint(paint)) pushDef(ctx.markGradients?.defs ?? ctx._defs, gradientDefOf(paint))
+}
+
+/** `def` at the end of `into`, unless a definition of its id is there. */
+function pushDef(into: SceneDef[], def: SceneDef): void {
   if (!into.some((d) => d.id === def.id)) into.push(def)
+}
+
+/** The definitions of an item's gradient paints (fill, then stroke) into `defs`, each once. */
+function gradientsInto(defs: SceneDef[], it: Record<string, unknown>): void {
+  for (const paint of [it['fill'], it['stroke']]) if (isGradientPaint(paint)) pushDef(defs, gradientDefOf(paint))
 }
 
 /**
@@ -8665,13 +8673,7 @@ function registerGradient(paint: object, ctx: EvalContext): void {
 function withGuideGradients(ctx: EvalContext, group: SceneGroup | null): SceneGroup | null {
   if (group === null) return group
   const defs: SceneDef[] = []
-  const paints = (it: Record<string, unknown>): void => {
-    for (const paint of [it['fill'], it['stroke']]) {
-      if (!isGradientPaint(paint)) continue
-      const def = gradientDefOf(paint)
-      if (!defs.some((d) => d.id === def.id)) defs.push(def)
-    }
-  }
+  const paints = (it: Record<string, unknown>): void => gradientsInto(defs, it)
   // (a group item of a guide is drawn as its box: the background and foreground leaves, `SceneGroup.box` / `boxFg`)
   const visit = (node: { items?: unknown; box?: unknown; boxFg?: unknown }): void => {
     for (const leaf of [node.box, node.boxFg]) if (leaf != null && typeof leaf === 'object') paints(leaf as Record<string, unknown>)
@@ -8690,20 +8692,13 @@ function withGuideGradients(ctx: EvalContext, group: SceneGroup | null): SceneGr
 function addDefs(ctx: EvalContext, defs: readonly SceneDef[]): void {
   ctx.defsAsked.n += defs.length
   if (ctx.defsLog !== undefined && defs.length) ctx.defsLog.push(defs.slice())
-  for (const def of defs) if (!ctx._defs.some((d) => d.id === def.id)) ctx._defs.push(def)
+  for (const def of defs) pushDef(ctx._defs, def)
 }
 
 /** The definitions of the gradient paints (fill, then stroke, item by item) on `items`: what encoding all of them registers. */
 function gradientsOf(items: readonly SceneItem[]): SceneDef[] {
   const defs: SceneDef[] = []
-  for (const it of items) {
-    const rec = it as unknown as Record<string, unknown>
-    for (const paint of [rec['fill'], rec['stroke']]) {
-      if (!isGradientPaint(paint)) continue
-      const def = gradientDefOf(paint)
-      if (!defs.some((d) => d.id === def.id)) defs.push(def)
-    }
-  }
+  for (const it of items) gradientsInto(defs, it as unknown as Record<string, unknown>)
   return defs
 }
 
@@ -9158,7 +9153,7 @@ function resolveLegendValues(legend: CompiledLegend, ctx: EvalContext): unknown[
   if (raw == null) return undefined
   // (vega's `objectProperty`, as for an axis: signals at any depth; an expression that throws gives no value)
   const resolved = objectProperty(raw, (code) => {
-    try { return evalSignal(ctx.runtime.expr(code), ctx.signalParams) } catch { return undefined }
+    try { return evalCode(ctx, code) } catch { return undefined }
   })
   return Array.isArray(resolved) ? resolved : undefined
 }
@@ -9313,8 +9308,7 @@ function makeLegend(legend: CompiledLegend, ctx: EvalContext, index: number): Sc
       failPass(ctx, { axis: Infinity, legend: index, labels: true }, refusal)
       labels = 'none'
     } else {
-      const own = scopeScale(ctx.scope, channels[0]![1])
-      const late = own !== undefined && scaleIsLate(own, ctx.scope, ctx.chart)
+      const late = scaleNamedIsLate(ctx.scope, channels[0]![1], ctx.chart)
       failPass(ctx, { axis: Infinity, legend: index, ...(late ? { late: true } : {}) }, refusal)
       if (!late) return null
       entriesFailed = true
@@ -9390,7 +9384,7 @@ function makeLegend(legend: CompiledLegend, ctx: EvalContext, index: number): Sc
     failPass(ctx, { path: [...holder, Infinity], axis: Infinity, late: true, layout: { items: [holder], at: 0 } }, built.gridError.error)
   }
   // (an encode of the entries threw in the instance that made them: the pass stopped there, and not in this scope)
-  const stopped = stoppedOf(host)
+  const stopped = host.stopped as GuideHost['stopped']
   const inEntries = stopped?.at !== undefined && stopped.at !== 'labels' && slot !== undefined
   // (a strip that threw reading a late scale: the failing operator is ranked with the late ones, so what reads no late scale was made)
   const stripFailed = lateStrip && stopped?.at === undefined && built.madeMarks?.includes('strip') === true
@@ -9416,9 +9410,7 @@ function makeLegend(legend: CompiledLegend, ctx: EvalContext, index: number): Sc
     legendItemFormat: { format: g.format, formatType: g.formatType },
     ...(isUnencoded(g) ? { unencoded: true } : {}),
     ...(g.strokeWidth !== undefined ? { strokeWidth: g.strokeWidth } : {}),
-    ...(cursorOf(g) !== undefined ? { cursor: cursorOf(g) } : {}),
-    ...(g.tooltip !== undefined ? { tooltip: g.tooltip } : {}),
-    ...(g.href != null ? { href: g.href } : {}),
+    ...pointerOf(g, true),
     // (a group item's `clip` clips what it holds to its box, a guide's as any group's: the legend's box is its laid-out size)
     ...(g.clip ? { contentClipBox: { w: built.width, h: built.height } } : {}),
     ...(built.madeMarks !== undefined ? { madeMarks: built.madeMarks, _entriesPending: true } : {}),
@@ -9468,7 +9460,7 @@ function makeGuideHost(ctx: EvalContext): GuideHost {
       }
       return { fn: s as (v: unknown) => unknown, call, bandwidth: () => (typeof s.bandwidth === 'function' ? s.bandwidth() : 0) }
     },
-    expr: (code) => { try { return evalSignal(ctx.runtime.expr(code), ctx.signalParams) } catch (e) { refuseUnrecoverable(e); throw new ExpressionFailure(e) } },
+    expr: (code) => { try { return evalCode(ctx, code) } catch (e) { refuseUnrecoverable(e); throw new ExpressionFailure(e) } },
     exprDatum: (code, datum) => { try { return ctx.runtime.expr(code)(datum, ctx.signalParams) } catch (e) { refuseUnrecoverable(e); throw new ExpressionFailure(e) } },
     viewSignal: (name) => viewSignal(ctx, name),
     scale: (name) => ctx.scales.get(name) as never,
@@ -9499,7 +9491,6 @@ function makeGuideHost(ctx: EvalContext): GuideHost {
  * A guide's encode threw (the host stopped): the pass stops at that guide, which keeps what it had made. Recorded against the
  * point the guide's operators are ranked at (`point`), and the host is free for the guides of a pass that goes on.
  */
-const stoppedOf = (host: GuideHost): GuideHost['stopped'] => host.stopped
 function failGuide(ctx: EvalContext, host: GuideHost, point: Omit<AbortPoint, 'path'> & { path?: number[] }): boolean {
   const stopped = host.stopped
   if (stopped === undefined) return false
@@ -9555,14 +9546,14 @@ function viewSignal(ctx: EvalContext, name: 'width' | 'height'): number {
 function resolveAxisOrient(axis: CompiledAxis, ctx: EvalContext): CompiledAxis {
   if (!axis.orientSignal) return axis
   let value: unknown
-  try { value = evalSignal(ctx.runtime.expr(axis.orientSignal.signal), ctx.signalParams) } catch (e) { reportEvalError(ctx, e); value = undefined }
+  try { value = evalCode(ctx, axis.orientSignal.signal) } catch (e) { reportEvalError(ctx, e); value = undefined }
   return { ...axis, orient: typeof value === 'string' ? value : '' }
 }
 
 /** A guide property that may be a signal, as the value the signal holds. */
 function guideScalar(ctx: EvalContext, v: unknown): unknown {
   if (!isSignal(v)) return v
-  try { return evalSignal(ctx.runtime.expr(v.signal), ctx.signalParams) } catch (e) { reportEvalError(ctx, e); return undefined }
+  try { return evalCode(ctx, v.signal) } catch (e) { reportEvalError(ctx, e); return undefined }
 }
 
 /** What an absent `own` / `cfg` / `encode` of a guide is: one object, so that what is kept against it is found again. */
@@ -9603,22 +9594,8 @@ const expressionIdentifiers = identifiersIn
  * Whether a view signal is ranked after the data and scales (see scaleIsLate): it calls a function that reads data or a scale,
  * or reads a signal defined after it or one that is itself late. A signal that is not is ranked before every dataset.
  */
-function signalIsLate(chart: CompiledChart, defs: ReadonlyMap<string, number>, name: string, seen: Set<string>): boolean {
-  if (seen.has(name)) return false
-  seen.add(name)
-  const i = defs.get(name)
-  if (i === undefined) return false
-  const d = chart.signalDefs![i]!
-  for (const text of [d.update, d.init]) {
-    if (typeof text !== 'string') continue
-    for (const id of expressionIdentifiers(text)) {
-      if (DATAFLOW_FUNCTIONS.has(id)) return true
-      const j = defs.get(id)
-      if (j !== undefined && (j > i || signalIsLate(chart, defs, id, seen))) return true
-    }
-  }
-  return false
-}
+const signalIsLate = (chart: CompiledChart, defs: ReadonlyMap<string, number>, name: string, seen: Set<string>): boolean =>
+  signalReadsDataflow(chart, defs, name, seen, true)
 
 /**
  * Whether vega ranks a scale's operators after the ones of its own scope's axes, so that an axis over it does not find
@@ -9631,8 +9608,7 @@ function signalIsLate(chart: CompiledChart, defs: ReadonlyMap<string, number>, n
  * signal defined after it. The signals of the view rank below every operator of a nested scope: they are never late there.
  */
 function scaleIsLate(sdef: CompiledScale, scope: GuideScope, chart: CompiledChart): boolean {
-  const defs = new Map<string, number>()
-  ;(chart.signalDefs ?? []).forEach((d, i) => { if (!defs.has(d.name)) defs.set(d.name, i) })
+  const defs = signalIndex(chart)
   const known = (name: string): boolean => defs.has(name) || VIEW_SIGNALS.has(name) || name in chart.signals
   const signalLate = (name: string, seen: Set<string>): boolean => signalIsLate(chart, defs, name, seen)
   const late = (v: unknown): boolean => {
@@ -9749,8 +9725,7 @@ function frozenReadsOf(chart: CompiledChart): Map<string, string[]> {
  */
 function axisTicksFailed(axis: CompiledAxis, ctx: EvalContext, e: unknown, index: number): SceneGroup | null {
   refuseUnrecoverable(e)
-  const own = scopeScale(ctx.scope, axis.scale)
-  const late = own !== undefined && scaleIsLate(own, ctx.scope, ctx.chart)
+  const late = scaleNamedIsLate(ctx.scope, axis.scale, ctx.chart)
   if (late && (axis.domain !== false || (axis.title !== undefined && axis.title !== null))) {
     throw new Error(`[aster] the ticks of the axis over scale "${axis.scale}" failed (${e instanceof Error ? e.message : String(e)}); vega cannot serialize the half-built axis either`)
   }
@@ -9873,13 +9848,14 @@ function makeAxis(axis: CompiledAxis, ctx: EvalContext, index: number): SceneGro
   const orient = String(axis.orient)
   const own = (axis.own ?? NO_PROPS) as Record<string, unknown>
   const cfg = (axis.cfg ?? NO_PROPS) as Record<string, unknown>
+  const parts = propsOf(own, cfg)
+  const drawsTicks = (): unknown => parts.get('ticks', true) || parts.get('labels', true) || parts.get('grid', false)
   // Ticks that read a late signal that threw were never made. The axis's tick, label and grid marks are made from them, after them:
   // none of those is in vega's scenegraph, which keeps their places empty, and vega's own renderers cannot draw it (its `toSVG`
   // rejects; a view logs a second error and stops drawing there). As where the ticks fail of a scale ranked late (axisTicksFailed),
   // that is refused -- once the pass is known to make the axis (the first pass only finds where it stops).
   if (ctx.abort.cut !== undefined && axisTicksReadLate(own, cfg, ctx)) {
-    const parts = propsOf(own, cfg)
-    if (parts.get('ticks', true) || parts.get('labels', true) || parts.get('grid', false)) {
+    if (drawsTicks()) {
       const e = ctx.abort.failures.find((f) => f.lateSignal)?.error
       throw new Error(`[aster] the ticks of the axis over scale "${axis.scale}" read a signal that threw (${e instanceof Error ? e.message : String(e)}); vega cannot draw the half-built axis either`)
     }
@@ -9887,13 +9863,13 @@ function makeAxis(axis: CompiledAxis, ctx: EvalContext, index: number): SceneGro
   // The ticks of an axis over a scale that never ran (see `ranksBeforeLate`) were never made either, nor the marks made from them:
   // the same half-built axis, which vega cannot draw.
   if (ctx.abort.cut !== undefined && ctx.lateTaint?.scales.has(axis.scale) === true) {
-    const parts = propsOf(own, cfg)
-    if (parts.get('ticks', true) || parts.get('labels', true) || parts.get('grid', false)) {
+    if (drawsTicks()) {
       throw new Error(`[aster] the ticks of the axis over scale "${axis.scale}" were never made: the pass stopped before the scale was evaluated (${ctx.abort.cut.error instanceof Error ? ctx.abort.cut.error.message : String(ctx.abort.cut.error)}); vega cannot draw the half-built axis either`)
     }
   }
   // (the signals vega's AxisTicks is given are operators of their own, ranked just before it: one that throws stops the pass at the axis)
-  const lambda = paramsFailure(ctx, [tickPlacement(propsOf(own, cfg)).extra, axis.tickCount, axis.values, axis.tickMinStep, axis.formatType, axis.format])
+  const band = tickPlacement(parts)
+  const lambda = paramsFailure(ctx, [band.extra, axis.tickCount, axis.values, axis.tickMinStep, axis.formatType, axis.format])
   if (lambda !== undefined) {
     failPass(ctx, { axis: index }, lambda.error)
     return null
@@ -9923,8 +9899,7 @@ function makeAxis(axis: CompiledAxis, ctx: EvalContext, index: number): SceneGro
   // `{index (fraction 0..1), tickIndex, value, label}`; the `extra` entry (an
   // extra tick pegged to the first value, for binned axes) is
   // `{index: -1, tickIndex: -1, extra: {value}, label: ''}`.
-  const band = tickPlacement(propsOf(own, cfg))
-  const extra = isSignal(band.extra) ? evalSignal(ctx.runtime.expr(band.extra.signal), ctx.signalParams) : band.extra
+  const extra = isSignal(band.extra) ? evalCode(ctx, band.extra.signal) : band.extra
   let rows: Row[] = ticks.map((value, i) => ({ index: i / ((ticks.length - 1) || 1), tickIndex: i, value, label: labelCache[i] }))
   if (extra && ticks.length) rows.push({ index: -1, tickIndex: -1, extra: { value: ticks[0] }, label: '' })
   // (vega's AxisTicks joins the tick items by value: a pass or an evaluation that continues the one before keeps the ticks still there in
@@ -9981,8 +9956,7 @@ function makeAxis(axis: CompiledAxis, ctx: EvalContext, index: number): SceneGro
     partMeta: built.partMeta,
     ...(built.partMeta.axis?.name ? { cssName: built.partMeta.axis.name } : {}),
     ...(itemAriaOf(built.group) ? { itemAria: itemAriaOf(built.group) } : {}),
-    ...(cursorOf(built.group) !== undefined ? { cursor: cursorOf(built.group) } : {}),
-    ...(built.group.tooltip !== undefined ? { tooltip: built.group.tooltip } : {}),
+    ...pointerOf(built.group, false),
     // (a group item's `clip` clips what it holds to its box, a guide's as any group's: the axis's marks are in the view's frame, its
     // box at its position)
     ...(g.clip ? { contentClipBox: { x: gx, y: gy, w: +(g.width as number) || 0, h: +(g.height as number) || 0 } } : {}),
@@ -10087,7 +10061,7 @@ interface AxisTickPlan { values: unknown; count: unknown; ticks: unknown[] }
 
 /** An axis parameter vega reads through `objectProperty` (`values`, `tickCount`): signals at any depth resolved. */
 function axisObjectParam(v: unknown, ctx: EvalContext): unknown {
-  return objectProperty(v, (code) => evalSignal(ctx.runtime.expr(code), ctx.signalParams))
+  return objectProperty(v, (code) => evalCode(ctx, code))
 }
 
 /**

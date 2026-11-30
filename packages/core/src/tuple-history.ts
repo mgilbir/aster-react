@@ -126,26 +126,16 @@ function stepOf(t: CompiledTransform): HistoryStep | null {
       const as = strings(p.as ?? (t.type === 'bin' ? ['bin0', 'bin1'] : ['unit0', 'unit1']))
       return as === null || typeof p.signal === 'string' ? null : { inputs: [field], writes: as, rerunsOnWrites: false, rule: 'fields' }
     }
-    case 'window': {
-      // vega-transforms WindowState: the inputs are the sort fields and the fields of the ops; the outputs are `as`, or op_field
+    case 'window': case 'joinaggregate': {
+      // vega-transforms WindowState: the inputs are the sort fields and the fields of the ops; the outputs are `as`, or op_field.
+      // JoinAggregate: re-aggregates when its inputs (the measured fields and the groupby) were modified, written the same way.
       const ops = strings(p.ops)
       const fields = Array.isArray(p.fields) ? p.fields : []
       const as = Array.isArray(p.as) ? p.as : []
-      const sorts = sortFields(p.sort)
-      if (ops === null || sorts === null || !fields.every((f) => f === null || typeof f === 'string') || !as.every((a) => a === null || typeof a === 'string')) return null
-      const inputs = [...sorts, ...(fields.filter((f) => typeof f === 'string') as string[])]
+      const by = t.type === 'window' ? sortFields(p.sort) : strings(p.groupby)
+      if (ops === null || by === null || !fields.every((f) => f === null || typeof f === 'string') || !as.every((a) => a === null || typeof a === 'string')) return null
       const writes = ops.map((op, i) => (as[i] as string | null | undefined) ?? (typeof fields[i] === 'string' ? `${op}_${fields[i]}` : op))
-      return { inputs, writes, rerunsOnWrites: false, rule: 'fields' }
-    }
-    case 'joinaggregate': {
-      // vega-transforms JoinAggregate: re-aggregates when its inputs (the measured fields and the groupby) were modified
-      const ops = strings(p.ops)
-      const fields = Array.isArray(p.fields) ? p.fields : []
-      const as = Array.isArray(p.as) ? p.as : []
-      const groupby = strings(p.groupby)
-      if (ops === null || groupby === null || !fields.every((f) => f === null || typeof f === 'string') || !as.every((a) => a === null || typeof a === 'string')) return null
-      const writes = ops.map((op, i) => (as[i] as string | null | undefined) ?? (typeof fields[i] === 'string' ? `${op}_${fields[i]}` : op))
-      return { inputs: [...groupby, ...(fields.filter((f) => typeof f === 'string') as string[])], writes, rerunsOnWrites: false, rule: 'fields' }
+      return { inputs: [...by, ...(fields.filter((f) => typeof f === 'string') as string[])], writes, rerunsOnWrites: false, rule: 'fields' }
     }
     case 'collect': {
       const sorts = sortFields(p.sort)

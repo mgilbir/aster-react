@@ -2,7 +2,7 @@ import * as React from 'react'
 import type { RuntimeInput, SceneRoot, VgSpec } from '@aster-charts/core'
 import type { ChartSession } from '@aster-charts/core/dom'
 import { checkChartRows, checkSvgLength, createChartSession, renderSceneToSvg } from '@aster-charts/core/internal'
-import { normalizeSpecResult, useStableContent, useStableSpec } from './spec.js'
+import { normalizeSpecResult, useStableContent, useStableSpec, toError } from './spec.js'
 import { useDataInput, useStableLogger, useStablePolicy } from './inputs.js'
 import { useAddons } from './addons.js'
 import { acquireSpecData, isSpecDataWait, retainSpecData, type SpecDataOptions } from './specData.js'
@@ -92,7 +92,7 @@ export function useChart(spec: VgSpec, options: UseChartOptions = {}): UseChartR
       if (svg != null && limits) checkSvgLength(svg, limits)
       return { scene, svg, error: null, session }
     } catch (e) {
-      return { scene: null, svg: null, error: e instanceof Error ? e : new Error(String(e)), session }
+      return { scene: null, svg: null, error: toError(e), session }
     }
     // (`deps` names every RuntimeInput field: its values are the dependencies)
   }, [normalized, specError, dataError, addonError, ...Object.values(deps), serialize, session])

@@ -17,7 +17,7 @@ import { part } from './engine-parts.js'
 import { parseExpressionCached } from './expr-parser.js'
 import { PRIMITIVE_TUPLE, tupleDatum } from './util.js'
 import { ADDON_FUNCTIONS } from './addon-functions.js'
-import { compileExpression, DefaultFunctions, ExpressionConstants, EventFunctions, FIRST_ARGUMENT_ONLY, markBuiltinTable, markInspectors, SIGNAL_CONTEXT } from './expr-interpreter.js'
+import { compileExpression, DefaultFunctions, ExpressionConstants, EventFunctions, FIRST_ARGUMENT_ONLY, builtinTableOf, markBuiltinTable, markInspectors, SIGNAL_CONTEXT } from './expr-interpreter.js'
 
 /**
  * `sequence(...)`: the arithmetic sequence [start, stop) by step, as vega's (d3-array's `range`) reads its arguments: by how many
@@ -375,23 +375,17 @@ export const expressionRegistryEpoch = (): number => registryEpoch
 const REGISTERED_BOUND = new Map<string, (runtime: ExpressionRuntime) => (...args: never[]) => unknown>()
 
 /**
- * The built-ins that never write a signal (see `markParamSafe`): they read their arguments, the locale, the clock, the random
- * source, the container size or a scale, and nothing that can run a transform. Left out: whatever reads a dataset (`data`, `indata`,
- * the `vlSelection*` reads: a dataset may be derived when first read, and deriving one may write a signal), the edits (`modify`,
- * `setdata`) and what reads the drawn scene (`intersect`, `inScope`). A name missing here only costs a row pass its hoisting.
+ * The built-ins that may write a signal (see `markParamSafe`); every other built-in never does: it reads its arguments, the locale,
+ * the clock, the random source, the container size or a scale, and nothing that can run a transform. These are whatever reads a
+ * dataset (`data`, `indata`, the `vlSelection*` reads: a dataset may be derived when first read, and deriving one may write a
+ * signal), the edits (`modify`, `setdata`), what reads the drawn scene (`intersect`, `inScope`) and `encode`. A built-in wrongly
+ * left out of the safe ones only costs a row pass its hoisting; the safe set is pinned name by name in expression-builtins.test.ts.
  */
-const PARAM_SAFE_BUILTINS: ReadonlySet<string> = new Set([
-  'isValid', 'isDefined', 'isArray', 'isBoolean', 'isDate', 'isNumber', 'isObject', 'isRegExp', 'isString',
-  'toBoolean', 'toNumber', 'toDate', 'toString', 'if', 'test', 'hypot', 'containerSize', 'windowSize', 'clamp',
-  'extent', 'clampRange', 'inrange', 'join', 'lerp', 'length', 'indexof', 'lastindexof', 'peek', 'reverse', 'sequence', 'slice', 'sort',
-  'merge', 'vlSelectionTuples', 'isTuple', 'panLinear', 'panLog', 'panPow', 'panSymlog', 'zoomLinear', 'zoomLog', 'zoomPow', 'zoomSymlog',
-  'pinchDistance', 'pinchAngle', 'span', 'pluck', 'pad', 'parseFloat', 'parseInt', 'replace', 'split', 'substring', 'truncate', 'upper', 'lower', 'trim',
-  'encodeURIComponent', 'regexp', 'now', 'random', 'datetime', 'timeOffset', 'utcOffset', 'timeSequence', 'utcSequence',
-  'quarter', 'week', 'dayofyear', 'utcquarter', 'utcweek', 'utcdayofyear',
-  'format', 'timeFormat', 'utcFormat', 'timeParse', 'utcParse', 'timeUnitSpecifier', 'monthFormat', 'monthAbbrevFormat', 'dayFormat',
-  'dayAbbrevFormat', 'rgb', 'hsl', 'lab', 'hcl', 'luminance', 'contrast',
-  'scale', 'invert', 'domain', 'range', 'bandwidth', 'bandspace', 'copy', 'gradient',
+const PARAM_UNSAFE_BUILTINS: ReadonlySet<string> = new Set([
+  'data', 'indata', 'vlSelectionTest', 'vlSelectionIdTest', 'vlSelectionResolve', 'modify', 'setdata', 'intersect', 'inScope', 'encode',
 ])
+/** The built-ins that never write a signal: every built-in but the unsafe ones (made with the first function table). */
+let paramSafeBuiltins: ReadonlySet<string> | undefined
 
 function createFunctionContext(runtime: ExpressionRuntime): Record<string, unknown> {
   const builtins = createBuiltinFunctions(runtime)
@@ -399,7 +393,7 @@ function createFunctionContext(runtime: ExpressionRuntime): Record<string, unkno
   const fns = { ...builtins }
   for (const [name, make] of REGISTERED_BOUND) fns[name] = make(runtime)
   for (const [name, fn] of REGISTERED) fns[name] = fn
-  markBuiltinTable(fns, builtins, PARAM_SAFE_BUILTINS)
+  markBuiltinTable(fns, builtins, (paramSafeBuiltins ??= new Set(Object.keys(builtins).filter((k) => !PARAM_UNSAFE_BUILTINS.has(k)))))
   return fns
 }
 
@@ -448,6 +442,15 @@ export function withdrawExpressionFunctions(names: readonly string[]): () => voi
     for (const [n, f] of plain) REGISTERED.set(n, f)
     registryEpoch++
   }
+}
+
+/**
+ * Test hook (never called by the engine): the built-ins a function table counts as never writing a signal (`markBuiltinTable`).
+ * @internal
+ */
+export function paramSafeBuiltinNames(): ReadonlySet<string> | undefined {
+  const stub: ExpressionRuntime = { scale: () => undefined, data: () => undefined, expr: () => () => undefined }
+  return builtinTableOf(createFunctionContext(stub))?.paramSafe
 }
 
 /** Every function name an expression can call under the registry as it is now (the built-ins and the registered ones): for the tests that sweep them. */

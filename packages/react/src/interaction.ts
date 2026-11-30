@@ -175,11 +175,8 @@ export function selectionToPixels(
   const xScale = names.x != null ? info.scales.get(names.x) : undefined
   const yScale = names.y != null ? info.scales.get(names.y) : undefined
 
-  // Helper to call scale(value) for continuous scales
-  const scaleVal = (s: unknown, v: number): number => {
-    if (s == null) return NaN
-    return (s as { (arg: number): number })(v)
-  }
+  // Helper to call scale(value) for continuous scales (only called with a scale: see the guards below)
+  const scaleVal = (s: unknown, v: number): number => (s as { (arg: number): number })(v)
 
   let x = info.padding.left
   let y = info.padding.top
@@ -497,21 +494,19 @@ export function filterLegendScene(
       const kept = group.items.filter((it) => !matches(it as Record<string, unknown>))
       return kept.length === group.items.length ? node : { ...group, items: kept }
     }
+    return mapItems(group, group.items)
+  }
+  // (a holder whose items are all kept is itself; else a copy holding the new items)
+  const mapItems = <T extends object>(holder: T, kids: readonly import('@aster-charts/core').SceneNode[]): T => {
     let changed = false
-    const items = group.items.map((it) => {
+    const items = kids.map((it) => {
       const next = cloneNode(it)
       if (next !== it) changed = true
       return next
     })
-    return changed ? { ...group, items } : node
+    return changed ? { ...holder, items } : holder
   }
-  let changed = false
-  const items = scene.items.map((it) => {
-    const next = cloneNode(it)
-    if (next !== it) changed = true
-    return next
-  })
-  return changed ? { ...scene, items } : scene
+  return mapItems(scene, scene.items)
 }
 
 /**
