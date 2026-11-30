@@ -414,21 +414,19 @@ export function assertSpecDepthIsPlain(spec: unknown): boolean {
   }
   return plain
 }
+
 /** What `assertSpecDepthIsPlain` knows of an object it is to visit: nothing, that it is the top-level `data` list, an entry of it. */
 const OTHER = 0
 const DATA_LIST = 1
 const DATA_ENTRY = 2
 
-/** `null`, or a value that is no object and that JSON writes as itself (an `undefined` is not: in a list JSON writes it `null`). */
-function plainValue(x: unknown): boolean {
-  if (x === null) return true
-  switch (typeof x) {
-    case 'number': return Number.isFinite(x) && !(x === 0 && 1 / x < 0)
-    case 'string': return x.charCodeAt(0) !== 0
-    case 'boolean': return true
-    default: return false
-  }
-}
+/**
+ * `null`, or a value that is no object and that JSON writes as itself (an `undefined` is not: in a list JSON writes it `null`): a
+ * string that does not start with a NUL, a finite number other than `-0` (`x - x` is 0 for a finite number only), a boolean.
+ * (one expression, tested in the order a spec's values come: the walk asks it of every value, and it is small enough to inline)
+ */
+const plainValue = (x: unknown): boolean =>
+  typeof x === 'string' ? x.charCodeAt(0) !== 0 : typeof x === 'number' ? x - x === 0 && (x !== 0 || 1 / x > 0) : x === null || typeof x === 'boolean'
 
 /** Deviation from the oracle (safety): regexes built under limits may not exceed this many pattern characters. */
 export const REGEX_MAX_PATTERN = 1024

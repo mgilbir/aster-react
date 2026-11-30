@@ -1119,14 +1119,14 @@ function prepareChartCtx(
   for (const [name, idxs] of Object.entries(input.dataChanges ?? {})) inputPulses.set(name, { changed: [...idxs] })
   for (const [name, given] of Object.entries(input.dataPulse ?? {})) {
     const p = pulseChangeOf(given)
-    inputPulses.set(name, {
-      changed: p.changed ?? [],
-      ...(p.from ? { from: p.from } : {}),
-      ...(p.to ? { to: p.to } : {}),
-      ...(p.added ? { added: p.added } : {}),
-      ...(p.removed ? { removed: p.removed } : {}),
-      ...(p.appendOnly ? { appendOnly: true, baseLength: p.baseLength } : {}),
-    })
+    // (assigned, not spread: a stream's every flush makes one)
+    const step: StepPulse = { changed: p.changed ?? [] }
+    if (p.from) step.from = p.from
+    if (p.to) step.to = p.to
+    if (p.added) step.added = p.added
+    if (p.removed) step.removed = p.removed
+    if (p.appendOnly) { step.appendOnly = true; step.baseLength = p.baseLength }
+    inputPulses.set(name, step)
   }
   if (inputPulses.size) ctx.inputPulses = inputPulses
   const changedNames = new Set([...(input.changedDatasets ?? []), ...inputPulses.keys()])
