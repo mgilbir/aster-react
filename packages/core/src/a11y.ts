@@ -11,7 +11,7 @@
  * Every box is in the rendered viewport: the top-left of the chart's SVG (or canvas) is (0, 0), and the view's padding and
  * the frame's offset inside it are part of the numbers. That is the space of a pointer event mapped into the chart and of
  * `buildHitIndex`, and a host overlays a node at its own (x, y) with no knowledge of the padding. A mark item's box is its
- * bounds as the hit index measures them (bounds.ts `boundItemOfKind`: a text's measured width, alignment, offsets and angle, a
+ * bounds as the hit index measures them (bounds.ts `itemBounds`, `boundLeaf` for a guide's part: a text's measured width, alignment, offsets and angle, a
  * symbol's shape, a rect's size); the item of a line, area or trail mark -- one point of the mark's one path -- is the point
  * it stands for. A box is never smaller than 2 x 2, nor anything but finite numbers (an item whose bounds are not, a NaN
  * width, stands at its position).
@@ -26,7 +26,7 @@
  * legend titled '…' for color with N values: …") so a screen-reader user sees
  * the same description they would get from upstream Vega.
  */
-import { Bounds as Box, boundItemOfKind } from './bounds.js'
+import { Bounds as Box, boundLeaf, itemBounds } from './bounds.js'
 import { hash53 } from './svg-defs.js'
 import { withSceneOutput } from './scene-output.js'
 import type { SceneGroup, SceneItem, SceneNode, SceneRoot } from './types.js'
@@ -98,6 +98,7 @@ interface Bounds { x1: number; y1: number; x2: number; y2: number }
 
 /** The box an item is measured into (one per module: `itemBox` reads its four numbers at once, and does not recurse). */
 const SCRATCH = new Box()
+const OF_KIND = new Box()
 /** The box `itemBox` measured last (one per module: every caller reads its four numbers before it measures another item). */
 const ITEM: Bounds = { x1: 0, y1: 0, x2: 0, y2: 0 }
 
@@ -114,7 +115,8 @@ function itemBox(it: SceneItem, tx: number, ty: number, kind: string): Bounds {
   if (kind !== 'line' && kind !== 'area' && kind !== 'trail') {
     const b = SCRATCH.clear()
     // (a value the bounds reader refuses -- a pass vega stops at -- leaves the item at its position: the tree never throws)
-    try { boundItemOfKind(b, it, kind) } catch { b.clear() }
+    // (a mark item measured into a box of its own, then unioned, as the hit index measures it: `itemBounds` never comes back here)
+    try { if (kind === 'leaf') boundLeaf(b, it); else b.union(itemBounds(OF_KIND.clear(), kind, it)) } catch { b.clear() }
     if (!b.empty() && Number.isFinite(b.x1) && Number.isFinite(b.y1) && Number.isFinite(b.x2) && Number.isFinite(b.y2)) {
       x1 = b.x1; y1 = b.y1; x2 = b.x2; y2 = b.y2
     }
@@ -172,12 +174,9 @@ function summaryBox(group: SceneGroup, items: SceneItem[], gx: number, gy: numbe
   })
 }
 
-/** What `readDatum` read last: the key's 53-bit number and its low 32 bits (for `Occurrences`), and the caption. */
+/** What `readDatum` read last: the key's 53-bit number, and the caption. */
 let READ_VALUE = 0
-let READ_LOW = 0
 let READ_LABEL: string | undefined
-/** How many `buildA11yTree` calls are running (a host's callback -- `isSelected`, a field's `toString` -- may make another tree: see `occurrencesFor`). */
-let depth = 0
 
 /**
  * What a mark item's node reads of its datum (`rec`), in one pass over its own fields, each read once; true when it has a key.
@@ -209,26 +208,12 @@ function readDatum(rec: Record<string, unknown>, label: boolean): boolean {
     if (type === 'function') continue
     any = true
     const len = k.length
-    if (len < 10) {
-      h1 = Math.imul(h1 ^ (48 + len), 2654435761); h2 = Math.imul(h2 ^ (48 + len), 1597334677)
-    } else {
-      const t = String(len)
-      for (let i = 0; i < t.length; i++) { const c = t.charCodeAt(i); h1 = Math.imul(h1 ^ c, 2654435761); h2 = Math.imul(h2 ^ c, 1597334677) }
-    }
+    const lt = String(len)
+    for (let i = 0; i < lt.length; i++) { const c = lt.charCodeAt(i); h1 = Math.imul(h1 ^ c, 2654435761); h2 = Math.imul(h2 ^ c, 1597334677) }
     h1 = Math.imul(h1 ^ 58, 2654435761); h2 = Math.imul(h2 ^ 58, 1597334677) // ':'
     for (let i = 0; i < len; i++) { const c = k.charCodeAt(i); h1 = Math.imul(h1 ^ c, 2654435761); h2 = Math.imul(h2 ^ c, 1597334677) }
     h1 = Math.imul(h1 ^ 61, 2654435761); h2 = Math.imul(h2 ^ 61, 1597334677) // '='
-    if (type === 'number') {
-      // ('number', its six codes written out: the most common type, mixed without reading the name)
-      h1 = Math.imul(h1 ^ 110, 2654435761); h2 = Math.imul(h2 ^ 110, 1597334677)
-      h1 = Math.imul(h1 ^ 117, 2654435761); h2 = Math.imul(h2 ^ 117, 1597334677)
-      h1 = Math.imul(h1 ^ 109, 2654435761); h2 = Math.imul(h2 ^ 109, 1597334677)
-      h1 = Math.imul(h1 ^ 98, 2654435761); h2 = Math.imul(h2 ^ 98, 1597334677)
-      h1 = Math.imul(h1 ^ 101, 2654435761); h2 = Math.imul(h2 ^ 101, 1597334677)
-      h1 = Math.imul(h1 ^ 114, 2654435761); h2 = Math.imul(h2 ^ 114, 1597334677)
-    } else {
-      for (let i = 0; i < type.length; i++) { const c = type.charCodeAt(i); h1 = Math.imul(h1 ^ c, 2654435761); h2 = Math.imul(h2 ^ c, 1597334677) }
-    }
+    for (let i = 0; i < type.length; i++) { const c = type.charCodeAt(i); h1 = Math.imul(h1 ^ c, 2654435761); h2 = Math.imul(h2 ^ c, 1597334677) }
     h1 = Math.imul(h1 ^ 58, 2654435761); h2 = Math.imul(h2 ^ 58, 1597334677) // ':'
     const t = text ?? (type === 'string' ? v as string : String(v))
     for (let i = 0; i < t.length; i++) { const c = t.charCodeAt(i); h1 = Math.imul(h1 ^ c, 2654435761); h2 = Math.imul(h2 ^ c, 1597334677) }
@@ -239,53 +224,10 @@ function readDatum(rec: Record<string, unknown>, label: boolean): boolean {
   // (hash53's final mix: the key is `d` and this number in base 36, see svg-defs.ts)
   h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909)
   h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909)
-  READ_LOW = h1
   READ_VALUE = 4294967296 * (2097151 & h2) + (h1 >>> 0)
   return any
 }
 
-/**
- * How often each datum key of one mark has come so far (`next`): an open-addressing table of the keys' 53-bit numbers, with no
- * object per key. Two keys are the same key exactly when their numbers are (a key is `d` and its number in base 36).
- */
-class Occurrences {
-  keys: Float64Array
-  counts: Int32Array
-  mask: number
-  constructor(size: number) {
-    this.keys = new Float64Array(size)
-    this.counts = new Int32Array(size)
-    this.mask = size - 1
-  }
-  /** The occurrences of `value` before this one (`low`: its low 32 bits, where its slot is looked for first). */
-  next(value: number, low: number): number {
-    const { keys, counts, mask } = this
-    let j = low & mask
-    while (counts[j] !== 0) {
-      if (keys[j] === value) return counts[j]!++
-      j = (j + 1) & mask
-    }
-    keys[j] = value
-    counts[j] = 1
-    return 0
-  }
-}
-/**
- * The table the marks count in, emptied for each mark and kept for the next: made anew for every mark of a large chart, its typed
- * arrays (memory outside the heap) would ask the collector for a full collection after a few trees. It grows to the largest mark
- * met, up to 32 768 slots (16 384 items, 384 kB); a larger mark's table is its own, let go after it, as is that of a tree made inside
- * another's callback.
- */
-let OCCURRENCES = new Occurrences(64)
-function occurrencesFor(items: number): Occurrences {
-  let size = 16
-  while (size < 2 * items) size *= 2
-  if (size > 32768 || depth > 1) return new Occurrences(size)
-  if (size > OCCURRENCES.keys.length) return (OCCURRENCES = new Occurrences(size))
-  OCCURRENCES.counts.fill(0, 0, size)
-  OCCURRENCES.mask = size - 1
-  return OCCURRENCES
-}
 
 /**
  * The item nodes of a mark, in item order. An item's id is `mark-<mark>-<datum key>` (a datum that is not an object is keyed `v`
@@ -294,7 +236,8 @@ function occurrencesFor(items: number): Occurrences {
  * as an occurrence. Each datum is read once, for its key and its caption together (`readDatum`).
  */
 function markItemNodes(markId: string, items: readonly SceneItem[], group: SceneGroup, tx: number, ty: number, opts: A11yOptions, nodes: A11yNode[]): number {
-  const seen = occurrencesFor(items.length)
+  // (repeats counted by key: a datum's by its 53-bit number)
+  const seen = new Map<number, number>()
   const prefix = `${markId}-d`
   const marktype = group.marktype ?? 'mark'
   const named = `${marktype} mark`
@@ -317,7 +260,8 @@ function markItemNodes(markId: string, items: readonly SceneItem[], group: Scene
       label = READ_LABEL
       if (!keyed) id = `${markId}-i${i}`
       else {
-        const n = seen.next(READ_VALUE, READ_LOW)
+        const n = seen.get(READ_VALUE) ?? 0
+        seen.set(READ_VALUE, n + 1)
         id = n === 0 ? prefix + base36(READ_VALUE) : `${prefix}${base36(READ_VALUE)}_${n}`
       }
     }
@@ -389,9 +333,8 @@ function guideNode(group: SceneGroup, id: string, tx: number, ty: number, scales
     grown(group, tx, ty)
     return made(absolute) ?? { x1: gx, y1: gy, x2: gx + (group.width ?? 2), y2: gy + (group.height ?? 2) }
   })
-  const allText = textOf((group.items ?? []).flatMap((x) => (Array.isArray((x as SceneGroup).items) ? (x as SceneGroup).items as SceneItem[] : [x as SceneItem])))
   if (role === 'title') {
-    const label = group.description ? String(group.description) : allText ?? 'Title'
+    const label = group.description ? String(group.description) : textOf((group.items ?? []).flatMap((x) => (Array.isArray((x as SceneGroup).items) ? (x as SceneGroup).items as SceneItem[] : [x as SceneItem]))) ?? 'Title'
     return {
       id, kind: 'title', marktype: 'group', role: 'heading', roleDescription: 'title',
       label, ...rectOf(b),
@@ -514,12 +457,7 @@ export function buildA11yTree(
   options: A11yOptions = {},
 ): A11yTree {
   // (a text's box is measured with the measurer the scene was laid out with, as the hit index measures it: scene-output.ts)
-  depth++
-  try {
-    return withSceneOutput(scene, () => treeOf(scene, scales, options))
-  } finally {
-    depth--
-  }
+  return withSceneOutput(scene, () => treeOf(scene, scales, options))
 }
 
 function treeOf(scene: SceneRoot, scales: Map<string, unknown>, options: A11yOptions): A11yTree {

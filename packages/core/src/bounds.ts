@@ -708,17 +708,6 @@ export function itemBounds(bounds: Bounds, type: string, it: SceneItem): Bounds 
   }
 }
 
-/**
- * `itemBounds` into `b` for the item of a mark of type `kind` (`leaf`: a guide's part, measured as its own kind). What the accessible
- * tree measures an item by, as the hit index does.
- */
-export function boundItemOfKind(b: Bounds, it: SceneItem, kind: string): void {
-  if (kind === 'leaf') { boundLeaf(b, it); return }
-  // (measured into a box of its own, emptied first, then unioned: `itemBounds` never comes back here, so one box serves every call)
-  b.union(itemBounds(OF_KIND.clear(), kind, it))
-}
-const OF_KIND = new Bounds()
-
 /** Bound one leaf item (or nested group/mark item) into `bounds`. */
 export function boundLeaf(bounds: Bounds, it: SceneItem, miterPaths = false, kind?: string): Bounds {
   const mt = (it as SceneGroup).marktype
@@ -740,10 +729,8 @@ export function boundLeaf(bounds: Bounds, it: SceneItem, miterPaths = false, kin
     boundTypedMark(b, it as unknown as SceneGroup)
     return bounds.union(b)
   }
-  // (a leaf's own box is measured into a scratch box, emptied first, and unioned at once: what measures a leaf never bounds a leaf)
-  return bounds.union(kind !== undefined ? itemBounds(new Bounds(), kind, it) : boundIsolated(it, miterPaths, LEAF.clear()))
+  return bounds.union(kind !== undefined ? itemBounds(new Bounds(), kind, it) : boundIsolated(it, miterPaths))
 }
-const LEAF = new Bounds()
 
 /**
  * The bounds of an axis group as vega's layout reads them: the bounds its axis layout left on the mark (the spine plus the tick and
@@ -867,7 +854,8 @@ function boundPathItem(bounds: Bounds, it: SceneItem, miter: boolean, nullIsOrig
  * box, a symbol's outline), a legend symbol, an image, a rect, a rule, a point symbol. A mark's item never comes here: its mark's
  * type says what it is (`itemBounds`).
  */
-function boundIsolated(it: SceneItem, miterPaths = false, bounds = new Bounds()): Bounds {
+function boundIsolated(it: SceneItem, miterPaths = false): Bounds {
+  const bounds = new Bounds()
   if (it._kind === 'text' || (it._kind === undefined && it.text != null)) return boundText(bounds, it)
   // a guide's rule says what it is, whatever other channels (a width, a height) its encode gave it
   if (it._kind === 'rule') return boundRule(bounds, it)

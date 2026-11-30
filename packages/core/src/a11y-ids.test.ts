@@ -146,14 +146,15 @@ describe('the work a mark item node costs', () => {
     expect(asked).toBe(50)
   })
 
-  it('counts repeated data without a map entry per item', () => {
-    const spy = vi.spyOn(Map.prototype, 'set')
-    try {
-      const tree = buildA11yTree(sceneOf(items(1000)), new Map(), { summaryThreshold: 1e9 })
-      expect(tree.nodes.length).toBe(1000)
-      expect(spy.mock.calls.length).toBeLessThan(50)
-    } finally {
-      spy.mockRestore()
-    }
+  it('reads an axis or legend text once, for its box: their captions are not made of their texts (a title\'s is)', () => {
+    let read = 0
+    const text = (t: string): unknown => ({ toString: () => { read++; return t } })
+    const guide = (role: string, n: number): unknown => ({ role, marktype: 'group', x: 0, y: 0, items: [{ role: `${role}-label`, marktype: 'text', items: Array.from({ length: n }, (_, i) => ({ x: i, y: 0, text: text(`t${i}`) })) }] })
+    const scene = { width: 100, height: 100, items: [guide('axis', 30), guide('legend', 5)] } as unknown as SceneRoot
+    buildA11yTree(scene, new Map())
+    expect(read).toBe(35)
+    const titled = { width: 100, height: 100, items: [guide('title', 2)] } as unknown as SceneRoot
+    expect(buildA11yTree(titled, new Map()).nodes[0]!.label).toBe('t0 t1')
+    expect(read).toBeGreaterThan(0)
   })
 })
