@@ -7,14 +7,14 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-const hooks = vi.hoisted(() => ({ withholdScope: false, ignoreStacks: [] as string[] }))
+const hooks = vi.hoisted(() => ({ withholdScope: false, ignoreStacks: [] as string[], peeks: 0 }))
 vi.mock('../src/declared.js', async (importOriginal) => {
   const real = await importOriginal<typeof import('../src/declared.js')>()
   return { ...real, refuseUndeclaredNames: (out: Record<string, unknown>, scope?: (node: Record<string, unknown>, where: string) => void) => real.refuseUndeclaredNames(out, hooks.withholdScope ? undefined : scope) }
 })
 vi.mock('../src/consume.js', async (importOriginal) => {
   const real = await importOriginal<typeof import('../src/consume.js')>()
-  return { ...real, ignore: (obj: Record<string, unknown>, key: string, why: string) => { if (key === 'background') hooks.ignoreStacks.push(new Error().stack ?? ''); real.ignore(obj, key, why) } }
+  return { ...real, ignore: (obj: Record<string, unknown>, key: string, why: string) => { if (key === 'background') hooks.ignoreStacks.push(new Error().stack ?? ''); real.ignore(obj, key, why) }, peek: <T>(f: () => T): T => { hooks.peeks++; return real.peek(f) } }
 })
 
 const { compile } = await import('../src/index.js')
@@ -151,6 +151,37 @@ describe('a spec that breaks several rules gets the refusal it got when each rul
 })
 
 describe('the checks pay for each object once', () => {
+  it('a compile looks up field definitions by channel through a few shared functions, not one closure per call site', () => {
+    const specs = [
+      { data, layer: [unit({ mark: 'line' }), unit()] },
+      { data, mark: 'bar', encoding: { x: n('a'), y: { aggregate: 'mean', field: 'b', type: 'quantitative' }, color: n('a') } },
+      { data, facet: { column: n('a') }, spec: unit() },
+      { data, hconcat: [unit(), unit({ mark: 'bar', encoding: { x: { bin: true, field: 'b' }, y: { aggregate: 'count' } } })] },
+      { data, params: [{ name: 'p', select: 'interval' }], ...unit() },
+    ]
+    const seen = new Set<string>()
+    const find = vi.spyOn(Array.prototype, 'find')
+    const some = vi.spyOn(Array.prototype, 'some')
+    try {
+      for (const spec of specs) compile(spec)
+      // (read before the spies are restored: restoring clears what they recorded)
+      for (const [f] of [...find.mock.calls, ...some.mock.calls]) if (typeof f === 'function' && /\.channel ===/.test(String(f))) seen.add(String(f))
+    } finally {
+      find.mockRestore()
+      some.mockRestore()
+    }
+    // (each distinct function is compiled, and warmed up, on its own: 47 of them here before the lookups were shared)
+    expect(seen.size).toBeGreaterThan(0)
+    expect(seen.size).toBeLessThanOrEqual(24)
+  })
+  it('a compile reads one property without consuming it with no closure (peekKey): a layered chart makes few peeks', () => {
+    const layered = { data, layer: [unit({ mark: 'line' }), unit()] }
+    compile(layered)
+    const before = hooks.peeks
+    compile(layered)
+    // (each `peek(() => ...)` is a closure made and called per read: the single reads of compile.ts no longer make one)
+    expect(hooks.peeks - before).toBeLessThanOrEqual(40)
+  })
   it('a spec checked against the schema again weighs no alternatives of a union type again; weighing makes no map and sorts nothing', () => {
     const copy = cloneSpecStructure({ data, hconcat: [unit({ encoding: { x: q('b'), y: { aggregate: 'count' }, color: n('a') } }), { layer: [unit(), unit()] }] }, new Set())
     checkSchema(copy)

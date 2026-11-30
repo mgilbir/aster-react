@@ -61,8 +61,14 @@ interface PlanNode {
   readonly next: Map<string, PlanNode>
   plan?: Plan
 }
-/** (a trie that grows past this many nodes - a type met with ever new lists of keys - starts again) */
+/**
+ * (the bound of a type's trie: a list of keys that would take it past this many nodes - a type met with ever new lists of keys - starts
+ * it again; a list of more than MAX_PLAN_KEYS keys, or with a key longer than MAX_PLAN_KEY_LENGTH, is weighed each time and never kept:
+ * no one object takes a trie past its bound, nor leaves a large key in it)
+ */
 const MAX_PLAN_NODES = 128
+const MAX_PLAN_KEYS = 16
+const MAX_PLAN_KEY_LENGTH = 64
 
 interface Shape {
   readonly props: ReadonlyMap<string, number>
@@ -296,19 +302,41 @@ function checkObject(o: Entries, t: Type): Problem | undefined {
 
 /** The plan of `t` for an object of these keys (see Plan), from the type's trie, or made and kept there. */
 function planOf(t: Type, keys: readonly string[]): Plan {
-  if (strictKeys !== 0) return makePlan(t, keys)
+  if (strictKeys !== 0 || keys.length > MAX_PLAN_KEYS) return makePlan(t, keys)
   let root = t.plans
-  if (root === undefined || root.size > MAX_PLAN_NODES) root = t.plans = { next: new Map(), size: 0 }
+  if (root === undefined || root.size + keys.length > MAX_PLAN_NODES) root = t.plans = { next: new Map(), size: 0 }
   let node: PlanNode = root
   for (const k of keys) {
     let next = node.next.get(k)
     if (next === undefined) {
+      if (k.length > MAX_PLAN_KEY_LENGTH) return makePlan(t, keys)
       node.next.set(k, (next = { next: new Map() }))
       root.size++
     }
     node = next
   }
   return (node.plan ??= makePlan(t, keys))
+}
+
+/** (for a test) The most nodes a type's plan trie holds, and the longest key one keeps. */
+export function planTries(): { nodes: number; keyLength: number } {
+  let keyLength = 0
+  let nodes = 0
+  for (const t of types) {
+    if (t?.plans === undefined) continue
+    // (iteratively: a trie may be as deep as an object has keys)
+    let c = 0
+    const todo: PlanNode[] = [t.plans]
+    for (let n = todo.pop(); n !== undefined; n = todo.pop()) {
+      for (const [k, m] of n.next) {
+        keyLength = Math.max(keyLength, k.length)
+        c++
+        todo.push(m)
+      }
+    }
+    nodes = Math.max(nodes, c)
+  }
+  return { nodes, keyLength }
 }
 
 /**

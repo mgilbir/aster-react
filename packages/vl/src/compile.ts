@@ -16,7 +16,7 @@ import { validateGeoUnit, validateSpec } from './validate.js'
 import { isLiteralValue } from './schema.js'
 import { cloneSpecStructure, detachRows, isRows, jsonWithRows, sameJson, stringifyWithoutRows, withRows, type RowPayloads } from './rows.js'
 import { forwardedMarkProps, ignoredMarkProps } from './mark-props.js'
-import { ARMING, consumeAll, consuming, derive, deriveDeep, deriveWithout, ignore, ignoreUnread, peek, pick, refuseUnconsumed, transfer, withConsumption } from './consume.js'
+import { ARMING, consumeAll, consuming, derive, deriveDeep, deriveWithout, ignore, ignoreUnread, peek, peekKey, pick, refuseUnconsumed, transfer, withConsumption } from './consume.js'
 import { markChannelCompatible } from './channels.js'
 import { predicateExpr, domainValueExpr, dateTimeToExpr, valueArray, isDateTime as isDateTimeValue } from './predicate.js'
 import {
@@ -202,7 +202,7 @@ function compileOnce(input: VLSpec, payloads: RowPayloads, forward?: ReadonlyMap
 }
 
 function compileValidated(spec: VLSpec, forward?: ReadonlyMap<string, Selection>, forwardLookups?: ReadonlyMap<string, { name: string }>): { out: VLSpec; misses: ReadonlySet<string>; selections: ReadonlyMap<string, Selection>; lookups: ReadonlyMap<string, { name: string }> } {
-  const userConfig = isObject(spec.config) ? (spec.config as Record<string, unknown>) : undefined
+  const userConfig = userConfigOf(spec)
   peek(() => normalizeNestedFacetedUnits(spec, false))
   applyCompositionConfig(spec, spec)
   const normalized = normalizeUnits(spec, userConfig, unitStackProps) as VLSpec
@@ -225,7 +225,7 @@ function compileValidated(spec: VLSpec, forward?: ReadonlyMap<string, Selection>
   if (selParts) compiled.data = [...selParts.data, ...((compiled.data as Record<string, unknown>[] | undefined) ?? [])]
   const out = finalizeData(compiled, ctx)
   dropSelfSizeSignals(out)
-  narrowFitToSteps(out, peek(() => normalized.autosize) === undefined)
+  narrowFitToSteps(out, peekKey(normalized, 'autosize') === undefined)
   optimizeData(out, (name) => name.startsWith(ctx.dn(0).slice(0, -1)), (name) => ctx.userDataNames.has(name))
   // a named view names its marks after itself (vega-lite `model.getName`): `chart_marks` (the views of a repeat name themselves)
   if (typeof normalized.name === 'string' && normalized.name !== '' && normalized.repeat === undefined && Array.isArray(out.marks)) {
@@ -246,7 +246,7 @@ function compileValidated(spec: VLSpec, forward?: ReadonlyMap<string, Selection>
   // (vega-lite passes the spec's metadata through as it is: TopLevel.usermeta)
   if (normalized.usermeta !== undefined) out.usermeta = normalized.usermeta
   // (a dataset no view names: vega-lite emits nothing for it)
-  const datasets = peek(() => normalized.datasets)
+  const datasets = peekKey(normalized, 'datasets')
   if (isObject(datasets)) for (const k of Object.keys(datasets)) if (!ctx.userDataNames.has(k) || !referencedDataset(normalized, k)) ignore(datasets, k, 'no view reads it')
   return { out: exprRefsToSignals(out) as VLSpec, misses: ctx.selectionMisses, selections: ctx.selections, lookups: ctx.selectionLookups }
 }
@@ -587,7 +587,7 @@ function compileView(spec: VLSpec, ctx: CompileCtx): VLSpec {
   if (isObject(spec.layer) || Array.isArray(spec.layer)) return compileLayered(spec, ctx)
   // facet forms: top-level {facet, spec}, encoding.facet {row?, column?}, or
   // the encoding shorthand row/column channels
-  const enc = isObject(spec.encoding) ? (spec.encoding as Record<string, unknown>) : {}
+  const enc = specEncodingOf(spec)
   const hasEncFacet = isObject(enc.facet) || enc.row != null || enc.column != null
   if (isObject(spec.facet) || (isObject(spec.spec) && hasTopFacet(spec))) return compileFaceted(spec, ctx)
   if (hasEncFacet && spec.spec == null) return compileFaceted(spec, ctx)
@@ -620,12 +620,12 @@ const RAW_ORIENT = new WeakMap<FieldDef, string | undefined>()
  * that as "not vertical" (tick.ts) or as neither band channel (position-rect.ts isBarOrTickBand), so `inferOrient` says 'vertical'.
  */
 function markOrient(spec: VLSpec, mark: string, markRaw: unknown, fields: FieldDef[]): string | undefined {
-  const enc = isObject(spec.encoding) ? (spec.encoding as Record<string, unknown>) : {}
-  const cfg = isObject(spec.config) ? (spec.config as Record<string, unknown>) : undefined
+  const enc = specEncodingOf(spec)
+  const cfg = userConfigOf(spec)
   const cfgType = isObject(cfg?.[mark]) ? (cfg![mark] as Record<string, unknown>) : undefined
   const cfgMark = isObject(cfg?.mark) ? (cfg!.mark as Record<string, unknown>) : undefined
   const position = (channel: string): Position => {
-    const def = fields.find((f) => f.channel === channel)
+    const def = fieldOn(fields, channel)
     const encoded = enc[channel] as Record<string, unknown> | null | undefined
     return {
       present: encoded != null,
@@ -688,19 +688,19 @@ function collectLeaves(root: VLSpec): VLSpec[] {
       // vega-lite drops them, and so are they here)
       const below = leaves.slice(before)
       // (a channel of the layer's encoding that every layer below replaces - by a value, by null - is one vega-lite drops)
-      const shared = peek(() => node.encoding)
+      const shared = peekKey(node, 'encoding')
       if (isObject(shared)) {
         for (const ch of Object.keys(shared)) {
-          const def = peek(() => shared[ch])
+          const def = peekKey(shared, ch)
           if (isObject(def) && !below.some((l) => isObject(l.encoding) && derivesFrom(peek(() => (l.encoding as Record<string, unknown>)[ch]), def))) {
             ignore(shared, ch, 'every layer below replaces it')
           }
         }
       }
       // (a projection every layer below replaces with its own: normalize mergeProjection, the child's own wins)
-      const ownProjection = peek(() => node.projection)
-      if (ownProjection !== undefined && !below.some((l) => peek(() => l.projection) === ownProjection)) ignore(node, 'projection', 'every layer below gives its own projection')
-      if (peek(() => node.data) !== undefined && !below.some((l) => peek(() => l.data) === node.data)) {
+      const ownProjection = peekKey(node, 'projection')
+      if (ownProjection !== undefined && !below.some((l) => peekKey(l, 'projection') === ownProjection)) ignore(node, 'projection', 'every layer below gives its own projection')
+      if (peekKey(node, 'data') !== undefined && !below.some((l) => peekKey(l, 'data') === node.data)) {
         ignore(node, 'data', 'every layer below gives its own data')
         ignore(node, 'transform', 'every layer below gives its own data')
       }
@@ -711,7 +711,7 @@ function collectLeaves(root: VLSpec): VLSpec[] {
     // (a channel only the layer gave, and only partially - a type, a scale, an axis, no field - encodes nothing in the unit)
     const unitEncoding: Record<string, unknown> = {}
     for (const ch of Object.keys(encoding)) {
-      const def = peek(() => encoding[ch])
+      const def = peekKey(encoding, ch)
       const partial = peek(() => isObject(def) && def.field === undefined && def.datum === undefined && def.value === undefined && def.condition === undefined && def.aggregate !== 'count' && def.expr === undefined)
       if (!partial) transfer(encoding, ch, unitEncoding)
       else ignore(encoding, ch, 'a partial definition encodes nothing in the unit')
@@ -793,7 +793,7 @@ function containerSizing(spec: VLSpec, w: { container?: boolean }, h: { containe
 function unitGroupStyle(spec: VLSpec): string | string[] {
   const view = isObject(spec.view) ? spec.view : undefined
   if (view?.style !== undefined) return view.style as string | string[]
-  const enc = isObject(spec.encoding) ? (spec.encoding as Record<string, unknown>) : {}
+  const enc = specEncodingOf(spec)
   return enc.x != null || enc.y != null ? 'cell' : 'view'
 }
 
@@ -929,7 +929,7 @@ function layerTreeOf(root: VLSpec, leaves: readonly VLSpec[]): LayerTree {
   const build = (node: VLSpec, path: number[]): LayerTreeNode => {
     const prefix = path.map((n) => `layer_${n}_`).join('')
     prefixes.push(prefix)
-    const kids = peek(() => node.layer)
+    const kids = peekKey(node, 'layer')
     if (!Array.isArray(kids)) return { spec: node, prefix, path, children: [], leaf: byPath.get(path.join('.')) }
     return { spec: node, prefix, path, children: (kids as VLSpec[]).map((c, i) => build(c, [...path, i])), leaf: undefined }
   }
@@ -1218,7 +1218,7 @@ function compileLayered(spec: VLSpec, ctx: CompileCtx): VLSpec {
     const builtMarks = buildMarks(p.l, p.fields, p.mark, p.orient, p.dataName, p.markSize)
     if (p.frame) data.push({ name: `${p.dataName}_curr`, source: p.dataName, transform: [p.frame.filter] })
     // (the voronoi marks of a layer's selections are the layer's, which nothing renames: only a unit alone is refused, refuseAnimatedVoronoi)
-    if (p.fields.some((f) => f.channel === 'time')) animateMarks(builtMarks, p.dataName, p.frame !== undefined)
+    if (hasFieldOn(p.fields, 'time')) animateMarks(builtMarks, p.dataName, p.frame !== undefined)
     // (a layer the user named is named so: `outer_marks`, whichever layers it is in)
     const leafName = typeof p.l.name === 'string' && p.l.name !== '' ? varName(p.l.name) : undefined
     if (leafName !== undefined) ctx.namedPrefixes.push(`${leafName}_`)
@@ -1330,7 +1330,7 @@ function compileLayered(spec: VLSpec, ctx: CompileCtx): VLSpec {
     mergedByOwner.set(pre, mergeLayerScales(perLayerScales.map((ls, i) => ls.filter((sc) => scaleOwner[i]!.get(sc.name) === pre))))
   }
   const ownScales = (leaf: number): ScaleSpec[] => [...scaleOwner[leaf]!].map(([ch, pre]) => mergedByOwner.get(pre)!.find((sc) => sc.name === ch)).filter((sc): sc is ScaleSpec => sc !== undefined)
-  applyScaleConfig(owners.flatMap((pre) => mergedByOwner.get(pre)!), isObject(spec.config) ? (spec.config as Record<string, unknown>) : undefined)
+  applyScaleConfig(owners.flatMap((pre) => mergedByOwner.get(pre)!), userConfigOf(spec))
   // invalid = "show": a layer positions its invalid values against the scale it reads, merged (a point's zero-including scale does not
   // decide for the line it is merged with); a point on a band is centred on it
   parsed.forEach((p, i) => {
@@ -1369,7 +1369,7 @@ function compileLayered(spec: VLSpec, ctx: CompileCtx): VLSpec {
   // axes (axis/parse.ts parseLayerAxes): a layer's axis of a channel is its layers' merged, unless it resolves the channel's axis (or
   // scale) independent, or its layers' axes cannot merge (a different count, explicit orients that differ): then they are listed one
   // after the other, each later one moved to the free side unless its orient is its own, and only the first keeps its grid
-  const userConfig = isObject(spec.config) ? (spec.config as Record<string, unknown>) : undefined
+  const userConfig = userConfigOf(spec)
   const axes: Record<string, unknown>[] = []
   for (const ch of ['x', 'y'] as const) {
     const titleOf = (i: number): GuideTitle => {
@@ -1569,7 +1569,7 @@ function compileLayered(spec: VLSpec, ctx: CompileCtx): VLSpec {
   // (a resolution of a channel none of the layers below draws resolves nothing: vega-lite reads it nowhere)
   const visitResolves = (n: LayerTreeNode): void => {
     const resolve = peek(() => n.spec.resolve)
-    if (isObject(resolve)) for (const what of ['scale', 'axis', 'legend']) { const m = peek(() => resolve[what]); if (isObject(m)) ignoreUnread(m, 'no layer below draws the channel') }
+    if (isObject(resolve)) for (const what of ['scale', 'axis', 'legend']) { const m = peekKey(resolve, what); if (isObject(m)) ignoreUnread(m, 'no layer below draws the channel') }
     n.children.forEach(visitResolves)
   }
   visitResolves(tree)
@@ -1708,7 +1708,7 @@ function stepSignals(channel: 'x' | 'y', scales: ScaleSpec[], step: number, step
 
 /** Root-level properties every compile path shares: background, padding, config, title, description. */
 function rootChrome(out: Record<string, unknown>, spec: VLSpec, kind: 'unit' | 'composite' = 'composite'): void {
-  const userConfig = isObject(spec.config) ? (spec.config as Record<string, unknown>) : undefined
+  const userConfig = userConfigOf(spec)
   // (a null background is the spec's: no background at all, as vega-lite writes it)
   out.background = spec.background === null ? null : spec.background ?? (userConfig?.background as string | undefined) ?? 'white'
   out.padding = spec.padding ?? (userConfig?.padding as unknown) ?? 5
@@ -1981,7 +1981,7 @@ function mergeLayerScales(perLayer: ScaleSpec[][]): ScaleSpec[] {
 /** config.autosize is a config-level default for the emitted Vega autosize. */
 function autosizeOf(spec: VLSpec): unknown {
   if (spec.autosize != null) return spec.autosize
-  const cfg = isObject(spec.config) ? (spec.config as Record<string, unknown>) : undefined
+  const cfg = userConfigOf(spec)
   return cfg?.autosize
 }
 
@@ -2236,7 +2236,7 @@ function compileFacetedView(spec: VLSpec, ctx: CompileCtx, nested = ''): VLSpec 
   const FACET = own('facet')
   const CELL = own('cell')
   const facetDef = isObject(spec.facet) ? (spec.facet as Record<string, unknown>) : undefined
-  const enc = isObject(spec.encoding) ? (spec.encoding as Record<string, unknown>) : {}
+  const enc = specEncodingOf(spec)
   const encFacet = isObject(enc.facet) ? (enc.facet as Record<string, unknown>) : undefined
   // a facet mapping {row, column} or a single wrapped field {field, type, columns?}
   const wrapDef = facetDef && facetDef.row === undefined && facetDef.column === undefined
@@ -2270,7 +2270,7 @@ function compileFacetedView(spec: VLSpec, ctx: CompileCtx, nested = ''): VLSpec 
     if (spec.config !== undefined) innerSpec.config = spec.config
   } else {
     innerSpec = deriveWithout(spec, ['encoding', 'columns'])
-    innerSpec.encoding = deriveWithout(isObject(spec.encoding) ? (spec.encoding as Record<string, unknown>) : {}, ['facet', 'row', 'column'])
+    innerSpec.encoding = deriveWithout(specEncodingOf(spec), ['facet', 'row', 'column'])
   }
   if (innerOwnData && !isObject(spec.data)) {
     throw new VLCompileError('spec.data: a facet whose data is only in its `spec` is not supported: vega-lite 6.4.3 facets the facet\'s own data, and its output reads a dataset it never defines; give the facet `data`')
@@ -2821,7 +2821,7 @@ function compileFacetedView(spec: VLSpec, ctx: CompileCtx, nested = ''): VLSpec 
   const columnDomainName = ctx.fresh(childModelName(facetModelName, 'column_domain'))
 
   // --- row / column headers (vega-lite compile/header/*) ---------------------
-  const cfgAll = isObject(spec.config) ? (spec.config as Record<string, unknown>) : {}
+  const cfgAll = specConfigOf(spec)
   const cfgHeaderBase: Record<string, unknown> = { titlePadding: 10, labelPadding: 10, ...(isObject(cfgAll.header) ? (cfgAll.header as Record<string, unknown>) : {}) }
   // getHeaderProperty: the channel's own header, then config.headerRow / headerColumn / headerFacet, then config.header
   const hdrProp = (prop: string, def: Record<string, unknown> | undefined, ch: FacetHeaderChannel): unknown => {
@@ -3658,7 +3658,7 @@ function ignoreOperatorSize(spec: VLSpec): void {
 
 /** A concat's or a repeat's views keep their own axes: vega-lite reads no `resolve.axis` there. */
 function ignoreConcatAxisResolve(spec: VLSpec): void {
-  const resolve = peek(() => spec.resolve)
+  const resolve = peekKey(spec, 'resolve')
   if (isObject(resolve)) ignore(resolve, 'axis', 'a concat\'s views keep their own axes')
 }
 
@@ -4155,8 +4155,8 @@ function parseEncodingFields(encoding: Record<string, unknown>, config?: unknown
  * line/area/trail sort by their dimension channel's position.
  */
 function markSort(spec: VLSpec, fields: FieldDef[], mark: string, orient: string): Record<string, unknown> | undefined {
-  const enc = isObject(spec.encoding) ? (spec.encoding as Record<string, unknown>) : {}
-  const md = isObject(spec.mark) ? (spec.mark as Record<string, unknown>) : {}
+  const enc = specEncodingOf(spec)
+  const md = specMarkOf(spec)
   const orderRaw = enc.order
   if (isObject(orderRaw) && orderRaw.value !== undefined && (orderRaw.value === null || orderRaw.value === false)) return undefined
   // (mark.ts getSort: the mark def's `order` decides only where the encoding has no order channel, which sorts by its own fields)
@@ -4171,7 +4171,7 @@ function markSort(spec: VLSpec, fields: FieldDef[], mark: string, orient: string
   }
   if (mark === 'line' || mark === 'area' || mark === 'trail') {
     const dim = orient === 'horizontal' ? 'y' : 'x'
-    if (fields.some((f) => f.channel === dim && !f.datumOnly)) return { field: dim }
+    if (notDatumOn(fields, dim) !== undefined) return { field: dim }
   }
   return undefined
 }
@@ -4181,7 +4181,7 @@ function markSort(spec: VLSpec, fields: FieldDef[], mark: string, orient: string
  * in encoding order (position, text/shape/angle/tooltip/href never group).
  */
 function pathGroupingKeys(spec: VLSpec, fields: FieldDef[], mark: string): string[] {
-  const enc = isObject(spec.encoding) ? (spec.encoding as Record<string, unknown>) : {}
+  const enc = specEncodingOf(spec)
   const out: string[] = []
   const add = (n: string): void => {
     if (!out.includes(n)) out.push(n)
@@ -4278,7 +4278,7 @@ const VIEW_DROPPED_KEYS = new Set(['discreteWidth', 'discreteHeight', 'continuou
 const MARK_TYPE_BLOCKS = ['bar', 'point', 'line', 'area', 'text', 'tick', 'rect', 'arc', 'rule', 'trail', 'circle', 'square', 'geoshape', 'image']
 
 export function assembleConfig(spec: VLSpec): Record<string, unknown> | undefined {
-  const user = isObject(spec.config) ? (spec.config as Record<string, unknown>) : undefined
+  const user = userConfigOf(spec)
   if (!user) return undefined
   const out: Record<string, unknown> = {}
   const style = dict<Record<string, unknown>>()
@@ -4853,12 +4853,12 @@ function buildData(spec: VLSpec, allFields: FieldDef[], mark: string, orient: st
     binned.add(names.signal)
   }
 
-  const thetaDef = fields.find((f) => f.channel === 'theta' && f.field)
+  const thetaDef = fieldDefOn(fields, 'theta')
   // stack.ts: an arc (or a label) stacks along theta or radius
   const polarStack = polarStackOf(allFields, mark)
   // channel roles shared by the pipeline stages below
-  const yDef = fields.find((f) => f.channel === 'y')
-  const xDef = fields.find((f) => f.channel === 'x')
+  const yDef = fieldOn(fields, 'y')
+  const xDef = fieldOn(fields, 'x')
   // (stack.ts potentialStackedChannel: the encoding decides which position is the measure of a stack, whatever the mark: an explicit
   // stack on a point mark names it as well as a bar's own orientation does; a mark that stacks nothing falls back to its orientation)
   const measureChannel = potentialStackChannel(mark, orient, fields) ?? (orient === 'vertical' ? 'y' : 'x')
@@ -4892,7 +4892,7 @@ function buildData(spec: VLSpec, allFields: FieldDef[], mark: string, orient: st
   // (data/parse.ts: the implicit parse of the encoding comes after the unit's transforms; a pivot makes columns of the values it reads
   // (pivot.ts producedFields is unknown, so none of them counts as derived), and a field of the encoding is one of them or passes
   // through it: with a pivot the parses follow the transforms, where vega-lite puts them, rather than the source)
-  const pivots = userTransforms.some((t) => isObject(t) && peek(() => t.pivot) !== undefined)
+  const pivots = userTransforms.some((t) => isObject(t) && peekKey(t, 'pivot') !== undefined)
   const parsesAfter: Record<string, unknown>[] = []
   const parses = pivots ? parsesAfter : casts
   // (each unit after its own pivot: what a layer beside it parsed at the shared source is not parsed here)
@@ -4915,7 +4915,7 @@ function buildData(spec: VLSpec, allFields: FieldDef[], mark: string, orient: st
         // A temporal axis formatted as a number makes upstream skip the toDate
         // cast entirely (the time scale then gets raw strings and an invalid
         // domain — probed guide-axis-x-temporal-formatType-number).
-        const cfgAll = isObject(spec.config) ? (spec.config as Record<string, unknown>) : {}
+        const cfgAll = specConfigOf(spec)
         const cfgA = isObject(cfgAll.axis) ? cfgAll.axis as Record<string, unknown> : undefined
         const cfgCh = isObject(cfgAll[f.channel === 'x' ? 'axisX' : 'axisY'])
           ? cfgAll[f.channel === 'x' ? 'axisX' : 'axisY'] as Record<string, unknown>
@@ -5111,7 +5111,7 @@ function buildData(spec: VLSpec, allFields: FieldDef[], mark: string, orient: st
       // (stack.ts: a binned dimension is grouped by both ends of its bin)
       groupby: [stackDim, ...(dimDef !== undefined && dimDef.bin && !midDim && !isPrebinned(dimDef) && dimDef.binParams !== undefined ? [binNames(dimDef.binParams, dimDef.field).end] : []), ...fields.filter((f) => f.channel === (dimensionChannel === 'x' ? 'xOffset' : 'yOffset')).map((f) => aggFieldName(f))].filter((g) => g && g !== stackField),
       field: stackField,
-      sort: stackSortParams(fields, seriesFields, measureChannel, isObject(spec.encoding) ? (spec.encoding as Record<string, unknown>) : {}),
+      sort: stackSortParams(fields, seriesFields, measureChannel, specEncodingOf(spec)),
       as: [`${stackField}_start`, `${stackField}_end`],
       offset: measureStackOffset(m),
     })
@@ -5196,7 +5196,7 @@ function buildData(spec: VLSpec, allFields: FieldDef[], mark: string, orient: st
       if (ownSelectionId) pipeline.push(identifierTransform())
       pushAll(pipeline, channelImpute)
       if (stackAfterAggregate) pushAll(pipeline, stackTransforms(measure!))
-      if (polarStack) pushAll(pipeline, polarStackTransforms(polarStack, fields, isObject(spec.encoding) ? (spec.encoding as Record<string, unknown>) : {}))
+      if (polarStack) pushAll(pipeline, polarStackTransforms(polarStack, fields, specEncodingOf(spec)))
       // argmax/argmin leave the winning ROW in the aggregate column; flatten
       // the channel's value out of it (vega-lite reads `argmax_b["a"]`)
       const argDone = new Set<string>()
@@ -5213,7 +5213,7 @@ function buildData(spec: VLSpec, allFields: FieldDef[], mark: string, orient: st
     pushAll(pipeline, stackTransforms(measure))
   } else {
     pushAll(pipeline, channelImpute)
-    if (polarStack) pushAll(pipeline, polarStackTransforms(polarStack, fields, isObject(spec.encoding) ? (spec.encoding as Record<string, unknown>) : {}))
+    if (polarStack) pushAll(pipeline, polarStackTransforms(polarStack, fields, specEncodingOf(spec)))
   }
 
   // the invalid values the marks must not see (vega-lite FilterInvalidNode): skipped when a generating
@@ -5250,7 +5250,7 @@ function argValueExpr(f: FieldDef): string {
 
 /** The reference to a polar channel's second channel in the first one's scale; undefined when the unit does not encode one. */
 function secondaryPolarRef(spec: VLSpec, fields: FieldDef[], channel: 'theta' | 'radius', bandScale: boolean, scaled: boolean): Record<string, unknown> | undefined {
-  const def2 = fields.find((f) => f.channel === `${channel}2` && f.field && !f.fromCondition)
+  const def2 = ownFieldOn(fields, `${channel}2`)
   // (on a band scale a field sits in the middle of its band, as the first channel's does; with no scale of the first channel it is
   // read as it is)
   if (def2 !== undefined) return { ...(scaled ? { scale: channel } : {}), field: aggFieldName(def2), ...(bandScale ? { band: def2.bandPosition ?? 0.5 } : {}) }
@@ -5266,16 +5266,16 @@ function secondaryPolarRef(spec: VLSpec, fields: FieldDef[], channel: 'theta' | 
  * definition's or the whole turn, and the radii the ones the arc branch gave.
  */
 function polarRectPositions(update: Record<string, unknown>, spec: VLSpec, fields: FieldDef[], stack: PolarStack | undefined, markRef: (v: unknown) => Record<string, unknown>, innerFallback: unknown): void {
-  const md = isObject(spec.mark) ? (spec.mark as Record<string, unknown>) : {}
-  const enc = isObject(spec.encoding) ? (spec.encoding as Record<string, unknown>) : {}
+  const md = specMarkOf(spec)
+  const enc = specEncodingOf(spec)
   for (const channel of ['radius', 'theta'] as const) {
     // (a field or a datum of the channel itself; the field of a condition places nothing: a position takes no condition)
-    const def = fields.find((f) => f.channel === channel && f.field && !f.fromCondition)
+    const def = ownFieldOn(fields, channel)
     const written = enc[channel]
     const near = channel === 'theta' ? 'startAngle' : 'outerRadius'
     const far = channel === 'theta' ? 'endAngle' : 'innerRadius'
     // (a channel without a scale, `scale: null`, is placed as a continuous one is; the field of a condition gives the channel a scale)
-    const scaled = fields.some((f) => f.channel === channel && f.field && !f.noScale)
+    const scaled = scaledFieldOn(fields, channel) !== undefined
     const discrete = def !== undefined && !def.noScale && isDiscreteType(def.type)
     const bandScale = discrete && (def!.scale?.type === undefined || def!.scale.type === 'band')
     const offsetValue = md[`${channel}Offset`]
@@ -5320,7 +5320,7 @@ function polarRectPositions(update: Record<string, unknown>, spec: VLSpec, field
       // positionAndSize: the start of the band, and the band's width on to its end
       const size = bandScale ? { signal: `bandwidth('${channel}')` } : { value: C.defaultStep }
       const sizeRef = offset === undefined ? size : { ...size, offset }
-      update[near] = withOffset({ scale: channel, field: aggFieldName(def) })
+      update[near] = withOffset(fieldRef(channel, def))
       update[far] = { scale: channel, field: aggFieldName(def), offset: sizeRef }
       ignoreOffset2('a discrete polar channel spans its band from its own offset (position-rect.ts positionAndSize)')
       continue
@@ -5374,11 +5374,11 @@ function pointPlace(mark: string, orient: string, fields: FieldDef[], xDef: Fiel
  * stack (a label's band position is 0.5 unless it says otherwise), any other at its value; `thetaOffset` / `radiusOffset` move it.
  */
 function polarPointPositions(update: Record<string, unknown>, spec: VLSpec, fields: FieldDef[], stack: PolarStack | undefined): void {
-  const md = isObject(spec.mark) ? (spec.mark as Record<string, unknown>) : {}
-  const enc = isObject(spec.encoding) ? (spec.encoding as Record<string, unknown>) : {}
+  const md = specMarkOf(spec)
+  const enc = specEncodingOf(spec)
   for (const channel of ['theta', 'radius'] as const) {
     // (position-point.ts pointPosition: a field or a datum through the scale, a constant as it is; a condition is not read)
-    const def = fields.find((f) => f.channel === channel && f.field && !f.fromCondition)
+    const def = ownFieldOn(fields, channel)
     const written = enc[channel]
     const offsetValue = md[`${channel}Offset`]
     const offset = offsetValue ? { offset: offsetValue } : {}
@@ -5442,7 +5442,7 @@ function polarStackOf(fields: FieldDef[], mark: string): PolarStack | undefined 
   if (potentialStackedChannel(fields, 'x') !== undefined) return undefined
   const fieldChannel = potentialStackedChannel(fields, 'theta') as 'theta' | 'radius' | undefined
   if (fieldChannel === undefined) return undefined
-  const def = fields.find((f) => f.channel === fieldChannel && !f.datumOnly)!
+  const def = notDatumOn(fields, fieldChannel)!
   const field = aggFieldName(def)
   const dimensionChannel = fieldChannel === 'theta' ? 'radius' : 'theta'
   const dimensionDef = fields.find((f) => f.channel === dimensionChannel && !f.datumOnly && f.field)
@@ -5472,7 +5472,7 @@ function polarStackOf(fields: FieldDef[], mark: string): PolarStack | undefined 
   if (offset !== 'zero' && offset !== 'center' && offset !== 'normalize') return undefined
   // an aggregate with nothing to split the stack by, and a ranged mark, do not stack
   if (fields.some((f) => f.aggregate) && stackBy.length === 0) return undefined
-  if (fields.some((f) => f.channel === `${fieldChannel}2` && f.field && !f.fromCondition)) return undefined
+  if (ownFieldOn(fields, `${fieldChannel}2`) !== undefined) return undefined
   return { fieldChannel, field, groupby, stackBy, offset }
 }
 
@@ -5492,6 +5492,27 @@ function binDiscrete(f: FieldDef): boolean {
 
 /** channeldef.ts binRequiresRange: a binned ordinal or nominal field of any channel with a scale is read by the text of its bin. */
 const BIN_RANGE_CHANNELS: ReadonlySet<string> = new Set(['x', 'y', 'xOffset', 'yOffset', 'theta', 'radius', 'color', 'fill', 'stroke', 'opacity', 'fillOpacity', 'strokeOpacity', 'strokeWidth', 'strokeDash', 'size', 'angle', 'shape'])
+
+/** The first field definition of `channel` among `fields`, and whether there is one. */
+const fieldOn = (fields: readonly FieldDef[], channel: unknown): FieldDef | undefined => fields.find((f) => f.channel === channel)
+const hasFieldOn = (fields: readonly FieldDef[], channel: string): boolean => fields.some((f) => f.channel === channel)
+/** The first field definition of `channel` that names a field (not a datum). */
+const namedFieldOn = (fields: readonly FieldDef[], channel: unknown): FieldDef | undefined => fields.find((f) => f.channel === channel && f.field && !f.datumOnly)
+/** The first field definition of `channel` that names a field of its own (not one of a condition). */
+const ownFieldOn = (fields: readonly FieldDef[], channel: unknown): FieldDef | undefined => fields.find((f) => f.channel === channel && f.field && !f.fromCondition)
+/** The first field definition of `channel` that has a scale. */
+const scaledOn = (fields: readonly FieldDef[], channel: unknown): FieldDef | undefined => fields.find((f) => f.channel === channel && !f.noScale)
+/** The first field definition of `channel` that names a field and has a scale. */
+const scaledFieldOn = (fields: readonly FieldDef[], channel: unknown): FieldDef | undefined => fields.find((f) => f.channel === channel && f.field && !f.noScale)
+/** The first field definition of `channel` that is not a datum. */
+const notDatumOn = (fields: readonly FieldDef[], channel: unknown): FieldDef | undefined => fields.find((f) => f.channel === channel && !f.datumOnly)
+/** The first field definition of `channel` that names a field. */
+const fieldDefOn = (fields: readonly FieldDef[], channel: string): FieldDef | undefined => fields.find((f) => f.channel === channel && f.field)
+
+/** `{scale, field}`: the reference to a field's value on the scale of `scale`. */
+function fieldRef(scale: string, def: FieldDef): Record<string, unknown> {
+  return { scale, field: aggFieldName(def) }
+}
 
 function aggFieldName(f: FieldDef): string {
   // (channeldef.ts binRequiresRange: a binned discrete field is positioned by its bin's text, the `_range` field)
@@ -5770,6 +5791,26 @@ function specConfigOf(spec: VLSpec): Record<string, unknown> {
   return isObject(spec.config) ? (spec.config as Record<string, unknown>) : {}
 }
 
+/** The spec's encoding object (empty when it has none). */
+function specEncodingOf(spec: VLSpec): Record<string, unknown> {
+  return isObject(spec.encoding) ? (spec.encoding as Record<string, unknown>) : {}
+}
+
+/** The spec's mark definition object (empty when the mark is a type name). */
+function specMarkOf(spec: VLSpec): Record<string, unknown> {
+  return isObject(spec.mark) ? (spec.mark as Record<string, unknown>) : {}
+}
+
+/** The spec's mark definition object, when the mark is one. */
+function markDefOf(spec: VLSpec): Record<string, unknown> | undefined {
+  return isObject(spec.mark) ? (spec.mark as Record<string, unknown>) : undefined
+}
+
+/** The spec's config object, when it has one. */
+function userConfigOf(spec: VLSpec): Record<string, unknown> | undefined {
+  return isObject(spec.config) ? (spec.config as Record<string, unknown>) : undefined
+}
+
 /**
  * The scale type of an offset channel's field (scale/type.ts defaultType): a discrete field offsets within a band on a mark that fits
  * a band (a rect-like one) and along a point scale on any other, unless the spec asks for one of the two; a continuous field has the
@@ -5820,7 +5861,7 @@ function buildScalesOf(spec: VLSpec, fieldsIn: FieldDef[], mark: string, orient:
   // (a `scale: null` field has no scale)
   const fields = fieldsIn.filter((f) => !f.noScale)
   const scales: ScaleSpec[] = []
-  const encoded = isObject(spec.encoding) ? (spec.encoding as Record<string, unknown>) : {}
+  const encoded = specEncodingOf(spec)
   const ranged = new Set(['x', 'y'].filter((ch) => fieldsIn.some((f) => f.channel === `${ch}2`) || (encoded[`${ch}2`] != null && markChannelCompatible(encoded, `${ch}2`, mark, false))))
   const dc: DomainCtx = { rawName, fields, mark, orient, series, cfg: scaleConfigOf(spec), specConfig: spec.config, ranged }
   const userScaleCfg = isObject(spec.config) && isObject((spec.config as Record<string, unknown>).scale)
@@ -5832,8 +5873,8 @@ function buildScalesOf(spec: VLSpec, fieldsIn: FieldDef[], mark: string, orient:
   const cfgMarkBlock = isObject(spec.config) && isObject((spec.config as Record<string, unknown>).mark)
     ? (spec.config as Record<string, Record<string, unknown>>).mark!
     : undefined
-  const xDef = fields.find((f) => f.channel === 'x')
-  const yDef = fields.find((f) => f.channel === 'y')
+  const xDef = fieldOn(fields, 'x')
+  const yDef = fieldOn(fields, 'y')
 
   for (const [channel, def, range] of [
     ['x', xDef, [0, { signal: 'width' }]],
@@ -5844,7 +5885,7 @@ function buildScalesOf(spec: VLSpec, fieldsIn: FieldDef[], mark: string, orient:
     // a secondary range channel (x2/y2 field) extends the scale domain to the
     // union of both endpoints (vega-lite scale/assemble: fields union)
     const ch2 = channel === 'x' ? 'x2' : 'y2'
-    const def2 = fields.find((f) => f.channel === ch2 && f.field)
+    const def2 = fieldDefOn(fields, ch2)
     // discrete y scales run top-to-bottom; continuous y scales are reversed
     const effRange = channel === 'y' && (type === 'band' || type === 'point') ? [0, { signal: 'height' }] : range
     const sc: ScaleSpec = {
@@ -5877,7 +5918,7 @@ function buildScalesOf(spec: VLSpec, fieldsIn: FieldDef[], mark: string, orient:
     if (def.sort === 'descending' && type !== 'band' && type !== 'point' && type !== 'ordinal' && type !== 'bin-ordinal' && sc.reverse === undefined) sc.reverse = true
     const measureChannel = orient === 'vertical' ? 'y' : 'x'
     // init.ts orient: a mark ranged on both axes has no orientation, so neither axis is its dimension (zero and padding follow config)
-    const rangedBoth = (mark === 'bar' || mark === 'rule') && fields.some((f) => f.channel === 'x2' && f.field) && fields.some((f) => f.channel === 'y2' && f.field)
+    const rangedBoth = (mark === 'bar' || mark === 'rule') && fieldDefOn(fields, 'x2') !== undefined && fieldDefOn(fields, 'y2') !== undefined
     // rect marks with two discrete channels (heatmaps) use unpadded bands
     // bar/rect marks pad the dimension channel; timeUnit dimensions use the
     // offset-encoded band layout instead and stay unpadded
@@ -6010,25 +6051,25 @@ function buildScalesOf(spec: VLSpec, fieldsIn: FieldDef[], mark: string, orient:
     recordExplicit(sc, def.scale)
     return sc
   }
-  const sizeDef = fields.find((f) => f.channel === 'size' && f.field)
+  const sizeDef = fieldDefOn(fields, 'size')
   // (properties.ts zero(): a size scale includes zero unless it discretizes a continuous domain)
   if (sizeDef) scales.push(numericScale('size', sizeDef, sizeRange(mark, cfgS, step, stepExpr), !['quantile', 'quantize', 'threshold'].includes(String(sizeDef.scale?.type)), true))
-  const strokeWidthDef = fields.find((f) => f.channel === 'strokeWidth' && f.field)
+  const strokeWidthDef = fieldDefOn(fields, 'strokeWidth')
   if (strokeWidthDef) scales.push(numericScale('strokeWidth', strokeWidthDef, [cfgS.minStrokeWidth, cfgS.maxStrokeWidth], false))
   for (const ch of ['opacity', 'fillOpacity', 'strokeOpacity']) {
-    const opacityDefS = fields.find((f) => f.channel === ch && f.field)
+    const opacityDefS = fieldDefOn(fields, ch)
     if (opacityDefS) scales.push(numericScale(ch, opacityDefS, [cfgS.minOpacity, cfgS.maxOpacity], false))
   }
   // angle: a linear scale to degrees (range.ts defaultRange: [0, 360])
-  const angleDefS = fields.find((f) => f.channel === 'angle' && f.field && !f.noScale)
+  const angleDefS = scaledFieldOn(fields, 'angle')
   if (angleDefS) scales.push(numericScale('angle', angleDefS, [0, 360], false))
   // xOffset/yOffset scales: discrete offsets use a band, continuous ones a
   // linear scale over the same band-width range (vega-lite probes).
   for (const ch of ['xOffset', 'yOffset'] as const) {
-    const offDef = fields.find((f) => f.channel === ch && f.field)
+    const offDef = fieldDefOn(fields, ch)
     if (offDef) {
       const dimChannel = ch === 'xOffset' ? 'x' : 'y'
-      const dimDef = fields.find((f) => f.channel === dimChannel && f.field)
+      const dimDef = fieldDefOn(fields, dimChannel)
       if (isDiscreteType(offDef.type)) {
         // scale/type.ts defaultType + properties.ts paddingOuter: a rect-based mark offsets within a band; any other mark
         // offsets along a point scale whose outer padding is half a step (so the points align with the band centres)
@@ -6060,7 +6101,7 @@ function buildScalesOf(spec: VLSpec, fieldsIn: FieldDef[], mark: string, orient:
   }
 
   // time scale (an animation's frames): a band scale, one step per frame (vega-lite scale/range.ts)
-  const timeDefS = fields.find((f) => f.channel === 'time' && f.field)
+  const timeDefS = fieldDefOn(fields, 'time')
   if (timeDefS) {
     scales.push({
       name: 'time',
@@ -6075,7 +6116,7 @@ function buildScalesOf(spec: VLSpec, fieldsIn: FieldDef[], mark: string, orient:
   if (shapeDefS) scales.push(numericScale('shape', shapeDefS, 'symbol', false))
 
   // stroke dash scale: the same over the default dash patterns (scale/range.ts STROKEDASH)
-  const strokeDashDefS = fields.find((f) => f.channel === 'strokeDash' && f.field)
+  const strokeDashDefS = fieldDefOn(fields, 'strokeDash')
   if (strokeDashDefS) scales.push(numericScale('strokeDash', strokeDashDefS, [[1, 0], [4, 2], [2, 1], [1, 1], [1, 2, 4, 2]], false))
 
   // theta and radius (scale/type.ts, range.ts, properties.ts zero, domain.ts): a polar position scale is linear (or the type asked for) over
@@ -6084,7 +6125,7 @@ function buildScalesOf(spec: VLSpec, fieldsIn: FieldDef[], mark: string, orient:
   // (a channel without a scale is a field of the encoding all the same: it takes part in deciding what stacks)
   const polarStackS = polarStackOf(fieldsIn, mark)
   for (const channel of ['theta', 'radius'] as const) {
-    const polarDef = fields.find((f) => f.channel === channel && f.field && !f.noScale)
+    const polarDef = scaledFieldOn(fields, channel)
     if (!polarDef || (mark !== 'arc' && mark !== 'text')) continue
     const sc = numericScale(channel, polarDef, channel === 'theta' ? [0, 6.283185307179586] : [0, { signal: 'min(width,height)/2' }], !polarDef.bin)
     const asked = polarDef.scale?.type as string | undefined
@@ -6105,7 +6146,7 @@ function buildScalesOf(spec: VLSpec, fieldsIn: FieldDef[], mark: string, orient:
   // (range.ts: a rect or a geoshape is coloured from the heatmap scheme; an image, which is laid out as a rect, is not one)
   const heatmapMark = (mark === 'rect' && !(isObject(spec.mark) && spec.mark.$image === true)) || mark === 'geoshape'
   for (const colorScaleName of PAINT_CHANNELS) {
-    const colorDef = fields.find((f) => f.channel === colorScaleName && f.field)
+    const colorDef = fieldDefOn(fields, colorScaleName)
     const numericAggregate = colorDef?.aggregate != null && ['count', 'distinct', 'valid', 'missing'].includes(colorDef.aggregate)
     if (colorDef) {
       if (isDiscreteType(colorDef.type) && !numericAggregate) {
@@ -6306,8 +6347,8 @@ function potentialStackChannel(mark: string, orientOf: string, fields: FieldDef[
   // (stack.ts potentialStackedChannel reads the mark def's orient, which is none where the encoding gives it none)
   const known = fields.find((f) => RAW_ORIENT.has(f))
   const orient = known !== undefined ? RAW_ORIENT.get(known) : orientOf
-  const xDef = fields.find((f) => f.channel === 'x')
-  const yDef = fields.find((f) => f.channel === 'y')
+  const xDef = fieldOn(fields, 'x')
+  const yDef = fieldOn(fields, 'y')
   // (stack.ts: a datum, or the field of a condition, is not a field of the encoding)
   const isField = (f: FieldDef | undefined): f is FieldDef => f != null && f.field != null && !f.datumOnly && !f.fromCondition
   const isUQ = (f: FieldDef | undefined): f is FieldDef =>
@@ -6471,7 +6512,7 @@ function sortedDomain(def: FieldDef, dataName: string, dc: DomainCtx): unknown {
     ])
     const order = (sort.order as string | null | undefined) ?? undefined
     if (sort.encoding !== undefined) {
-      const target = dc.fields.find((f) => f.channel === sort.encoding)
+      const target = fieldOn(dc.fields, sort.encoding)
       if (!target) throw new VLCompileError(`sort by encoding "${String(sort.encoding)}": that channel is not encoded`)
       if (target.argAgg) throw new VLCompileError('sorting by an argmax/argmin encoding is not supported')
       const isStackedMeasure = stacked && !dims.has(target.field)
@@ -6847,7 +6888,7 @@ function axisTitleParts(def: FieldDef, userAxis: Record<string, unknown> | null 
 /** The second channel (x2 / y2) of an axis' channel, if it holds a field. */
 function secondOf(def: FieldDef, fields: readonly FieldDef[]): FieldDef | undefined {
   const channel2 = def.channel === 'x' ? 'x2' : def.channel === 'y' ? 'y2' : undefined
-  return channel2 === undefined ? undefined : fields.find((f) => f.channel === channel2 && f.field && !f.datumOnly)
+  return channel2 === undefined ? undefined : namedFieldOn(fields, channel2)
 }
 
 function axisTitle(def: FieldDef, userAxis?: Record<string, unknown> | null, fields?: FieldDef[]): unknown {
@@ -6901,7 +6942,7 @@ function buildLegends(fields: FieldDef[], mark: string, markOpacity: number | { 
   // legend/properties.ts defaultSymbolType: a square for the marks drawn as boxes, a stroke for the lines, else the constant shape or a circle
   const symbolType = paint.shape ?? (['bar', 'rect', 'square'].includes(mark) ? 'square' : ['line', 'trail', 'rule'].includes(mark) ? 'stroke' : 'circle')
   // the colour legends: one for each paint channel with a field (a colour one names the property the colour paints; a trail's is its stroke)
-  for (const colorDef of PAINT_CHANNELS.map((ch) => fields.find((f) => f.channel === ch && f.field))) {
+  for (const colorDef of PAINT_CHANNELS.map((ch) => fieldDefOn(fields, ch))) {
     if (!colorDef || colorDef.legend === null || legendSuppressed(colorDef)) continue
     const userLegend = { ...cfgDefaults, ...(colorDef.legend ?? {}) }
     const lg: Record<string, unknown> = { title: legendTitle(colorDef, userLegend, cfgLegend) }
@@ -6950,7 +6991,7 @@ function buildLegends(fields: FieldDef[], mark: string, markOpacity: number | { 
     const update = symbolPaint(channel, userLegend)
     return { symbolType, encode: Object.keys(update).length ? { encode: { symbols: { update } } } : {} }
   }
-  const sizeDef = fields.find((f) => f.channel === 'size' && f.field)
+  const sizeDef = fieldDefOn(fields, 'size')
   if (sizeDef && sizeDef.legend !== null && !legendSuppressed(sizeDef)) {
     // vega-lite gives a standalone size legend the default symbol stroke
     // (#4c78a8) but drops it when a color legend coexists.
@@ -6995,7 +7036,7 @@ function buildLegends(fields: FieldDef[], mark: string, markOpacity: number | { 
     forwardLegendProps(shapeUser, shapeLg, false)
     push('shape', shapeLg, shapeDefL)
   }
-  const strokeWidthLegendDef = fields.find((f) => f.channel === 'strokeWidth' && f.field)
+  const strokeWidthLegendDef = fieldDefOn(fields, 'strokeWidth')
   if (strokeWidthLegendDef && strokeWidthLegendDef.legend !== null && !legendSuppressed(strokeWidthLegendDef)) {
     const swUser = { ...cfgDefaults, ...(strokeWidthLegendDef.legend ?? {}) }
     const swSym = symbolFor('strokeWidth', swUser)
@@ -7009,7 +7050,7 @@ function buildLegends(fields: FieldDef[], mark: string, markOpacity: number | { 
     forwardLegendProps(swUser, swLg, false)
     push('strokeWidth', swLg, strokeWidthLegendDef)
   }
-  const strokeDashLegendDef = fields.find((f) => f.channel === 'strokeDash' && f.field)
+  const strokeDashLegendDef = fieldDefOn(fields, 'strokeDash')
   if (strokeDashLegendDef && strokeDashLegendDef.legend !== null && !legendSuppressed(strokeDashLegendDef)) {
     const sdUser = { ...cfgDefaults, ...(strokeDashLegendDef.legend ?? {}) }
     const sdSym = symbolFor('strokeDash', sdUser)
@@ -7024,7 +7065,7 @@ function buildLegends(fields: FieldDef[], mark: string, markOpacity: number | { 
     push('strokeDash', sdLg, strokeDashLegendDef)
   }
   // (vega-lite makes no legend of fillOpacity or strokeOpacity)
-  const opacityLegendDef = fields.find((f) => f.channel === 'opacity' && f.field)
+  const opacityLegendDef = fieldDefOn(fields, 'opacity')
   if (opacityLegendDef && opacityLegendDef.legend !== null && !legendSuppressed(opacityLegendDef)) {
     const opUser = { ...cfgDefaults, ...(opacityLegendDef.legend ?? {}) }
     const opSym = symbolFor('opacity', opUser)
@@ -7150,9 +7191,9 @@ function rectAlignment(markDef: Record<string, unknown> | undefined, cfgType: Re
  */
 function refuseOwnSizeOnBinnedPosition(spec: VLSpec, mark: string, orient: string, fields: FieldDef[]): void {
   if (mark !== 'bar' && mark !== 'rect' && mark !== 'tick') return
-  const md = isObject(spec.mark) ? (spec.mark as Record<string, unknown>) : undefined
+  const md = markDefOf(spec)
   if (md === undefined) return
-  const enc = isObject(spec.encoding) ? (spec.encoding as Record<string, unknown>) : {}
+  const enc = specEncodingOf(spec)
   const channels: Array<'x' | 'y'> = mark === 'tick' ? [orient === 'horizontal' ? 'x' : 'y'] : ['x', 'y']
   for (const ch of channels) {
     const vg = ch === 'x' ? 'width' : 'height'
@@ -7161,7 +7202,7 @@ function refuseOwnSizeOnBinnedPosition(spec: VLSpec, mark: string, orient: strin
     // (position-rect.ts rectPosition: a size is read by its truth - a size of 0 is none, and the rect spans its bin)
     // (a rect's `size` only: a bar's width of 0 is read as a bar of the least width)
     if (own === 0 && mark === 'rect' && md[vg] === undefined) { ignore(md, 'size', 'a size of 0 is no size: the rect spans its bin (position-rect.ts rectPosition)'); continue }
-    const def = fields.find((f) => f.channel === ch && f.field && !f.fromCondition)
+    const def = ownFieldOn(fields, ch)
     if (def === undefined || peek(() => enc[`${ch}Offset`] !== undefined || enc.size !== undefined)) continue
     const binnedPosition = (def.bin && !binDiscrete(def)) || (def.tu !== undefined && def.tu !== null && enc[`${ch}2`] === undefined && positionalScaleType(mark, def) !== 'band' && positionalScaleType(mark, def) !== 'point')
     if (!binnedPosition) continue
@@ -7195,44 +7236,44 @@ function buildMarks(spec: VLSpec, fields: FieldDef[], mark: string, orient: stri
   const markOpacity = getMarkPropOrConfig(spec, mark, 'opacity') as number | undefined
   const specifiedFillOpacity = getMarkPropOrConfig(spec, mark, 'fillOpacity')
   const pointOpacityDefault = isAggregateEnc || markOpacity !== undefined || specifiedFillOpacity !== undefined ? undefined : C.pointOpacity
-  const xDef = fields.find((f) => f.channel === 'x')
-  const yDef = fields.find((f) => f.channel === 'y')
-  const sizeDef = fields.find((f) => f.channel === 'size' && f.field)
+  const xDef = fieldOn(fields, 'x')
+  const yDef = fieldOn(fields, 'y')
+  const sizeDef = fieldDefOn(fields, 'size')
   // (position-rect.ts positionAndSize: a bar takes the size channel on its band axis only when its encoding gives it an orientation -
   // `useVlSizeChannel` - and ignores it, with a warning, otherwise; the channel still makes its scale and legend)
   const barSizeApplies = mark !== 'bar' || markOrient(spec, mark, spec.mark, fields) !== undefined
   // (a tick likewise: with no orientation its size axis is a range, rangePosition, and the size channel sizes nothing)
   const tickOriented = mark !== 'tick' || markOrient(spec, mark, spec.mark, fields) !== undefined
   // (position-rect.ts: a tick's size axis is a band - sized by the channel - when it has an orientation or a discrete scale, a range otherwise)
-  const tickSizeAxisDef = mark === 'tick' ? (markOrient(spec, mark, spec.mark, fields) === 'horizontal' ? fields.find((f) => f.channel === 'x') : fields.find((f) => f.channel === 'y')) : undefined
+  const tickSizeAxisDef = mark === 'tick' ? (markOrient(spec, mark, spec.mark, fields) === 'horizontal' ? fieldOn(fields, 'x') : fieldOn(fields, 'y')) : undefined
   const sizeUsed = barSizeApplies && (tickOriented || (tickSizeAxisDef !== undefined && ['band', 'point'].includes(positionalScaleType(mark, tickSizeAxisDef)))) ? sizeDef : undefined
   const shapeDef = fields.find((f) => f.channel === 'shape' && f.field && f.type !== 'geojson')
-  const opacityDef = fields.find((f) => f.channel === 'opacity' && f.field)
-  const strokeWidthDef = fields.find((f) => f.channel === 'strokeWidth' && f.field)
+  const opacityDef = fieldDefOn(fields, 'opacity')
+  const strokeWidthDef = fieldDefOn(fields, 'strokeWidth')
   const update: Record<string, unknown> = {}
   /** the positions of a rect-based mark that are read at the middle of their bin or time unit, not along it */
   const pointAtMiddle = new Set<string>()
   /** valueref.ts midPoint with a centring position: the middle of a band, but a bin or a time unit on a band scale is at the band's start */
-  const centred = (def: FieldDef, pos: 'x' | 'y'): { band?: number } => (bandOfPosition(spec, mark, def, fields.some((f) => f.channel === `${pos}2`)) === undefined ? {} : { band: 0.5 })
+  const centred = (def: FieldDef, pos: 'x' | 'y'): { band?: number } => (bandOfPosition(spec, mark, def, hasFieldOn(fields, `${pos}2`)) === undefined ? {} : { band: 0.5 })
   /** the orientation the rule branch settled on (undefined: a line segment), for the geographic positions */
   let ruleOrientOut: string | undefined
   // (the Vega channel that places a tick's size axis: its align / baseline)
   let tickSizeAt: string | undefined
   /** The size axis of a tick that has no extent along it (a pre-binned field with no second channel): nothing places it, nothing is filled in. */
   let tickNoExtent: 'x' | 'y' | undefined
-  const xOffsetDefM = fields.find((f) => f.channel === 'xOffset' && f.field)
-  const yOffsetDefM = fields.find((f) => f.channel === 'yOffset' && f.field)
+  const xOffsetDefM = fieldDefOn(fields, 'xOffset')
+  const yOffsetDefM = fieldDefOn(fields, 'yOffset')
   const xOffsetPresent = xOffsetDefM != null
   const yOffsetPresent = yOffsetDefM != null
   // (an offset that is not laid out in bands leaves the mark its default size)
   // position-rect.ts rectPosition: a rect spans the bin or time unit of a position only when that position has no offset channel
-  const rectSpansUnit = (ch: 'x' | 'y'): boolean => !sizeDef && (mark !== 'rect' || !fields.some((f) => f.channel === `${ch}Offset` && f.field))
+  const rectSpansUnit = (ch: 'x' | 'y'): boolean => !sizeDef && (mark !== 'rect' || fieldDefOn(fields, `${ch}Offset`) === undefined)
   // (an offset without a scale has no band of its own: the mark takes its position's band, position-rect.ts defaultSizeRef)
   const xOffsetContinuous = xOffsetDefM != null && !xOffsetDefM.noScale && offsetScaleTypeOf(xOffsetDefM, mark) !== 'band'
   const yOffsetContinuous = yOffsetDefM != null && !yOffsetDefM.noScale && offsetScaleTypeOf(yOffsetDefM, mark) !== 'band'
   // config resolution (getMarkPropOrConfig): the mark def first, then the
   // mark-type config block, then the generic config.mark block
-  const userConfig = isObject(spec.config) ? (spec.config as Record<string, unknown>) : undefined
+  const userConfig = userConfigOf(spec)
   // (getMarkConfig: the mark type's config under the styles of the mark - its type, then `mark.style`, a later one winning - so that
   // `markDef ?? cfgType ?? cfgMark` is the order vega-lite resolves a property in)
   const cfgType = styledConfigOf(spec, mark)
@@ -7266,7 +7307,7 @@ function buildMarks(spec: VLSpec, fields: FieldDef[], mark: string, orient: stri
     // (a bar with no orientation has no end to round)
     if (cornerRadiusEnd != null && mark === 'bar' && barOrient === undefined && isObject(cornerRadiusEnd)) ignoreUnread(cornerRadiusEnd as Record<string, unknown>, 'a bar with no orientation rounds no end')
     if (barOrient !== undefined) {
-      const enc = isObject(spec.encoding) ? (spec.encoding as Record<string, unknown>) : {}
+      const enc = specEncodingOf(spec)
       if ((barOrient === 'horizontal' && enc.x2 != null) || (barOrient === 'vertical' && enc.y2 != null)) {
         update.cornerRadius = { value: cornerRadiusEnd }
       } else {
@@ -7313,7 +7354,7 @@ function buildMarks(spec: VLSpec, fields: FieldDef[], mark: string, orient: stri
       if (mark !== 'bar' && mark !== 'rect') return false
       const own = secondOrSize(spec, mark, ch)
       if (own === undefined) return false
-      update[own.size ? alignedAt(ch) : ch] = { scale: ch, field: aggFieldName(def) }
+      update[own.size ? alignedAt(ch) : ch] = fieldRef(ch, def)
       update[own.key] = own.ref
       return true
     }
@@ -7321,7 +7362,7 @@ function buildMarks(spec: VLSpec, fields: FieldDef[], mark: string, orient: stri
     const placeRect = (ch: 'x' | 'y', def: FieldDef): boolean => {
       const own = mark === 'rect' ? secondOrSize(spec, mark, ch) : undefined
       if (own === undefined || !own.size) return false
-      update[alignedPositionChannel(spec, mark, ch)] = { scale: ch, field: aggFieldName(def) }
+      update[alignedPositionChannel(spec, mark, ch)] = fieldRef(ch, def)
       update[own.key] = own.ref
       return true
     }
@@ -7335,12 +7376,12 @@ function buildMarks(spec: VLSpec, fields: FieldDef[], mark: string, orient: stri
           // a rect with a width of its own is placed by its alignment (centred by default)
         } else if (mark === 'rect' && xDef.timeUnit == null && !xDef.bin && sc !== 'band' && sc !== 'point') {
           // a continuous rect spans to the scale's zero/min (vega-lite rangePosition)
-          update.x = { scale: 'x', field: aggFieldName(xDef) }
+          update.x = fieldRef('x', xDef)
           update.x2 = rectEnd('x')
         } else if (xDef.timeUnit == null && !xDef.bin && xDef.type === 'temporal' && !xDef.datumOnly) {
           // a plain temporal dimension centers the bar with the continuous
           // band size (vega-lite's continuousBandSize)
-          update[mark === 'bar' ? alignedAt('x') : 'xc'] = { scale: 'x', field: aggFieldName(xDef) }
+          update[mark === 'bar' ? alignedAt('x') : 'xc'] = fieldRef('x', xDef)
           update.width = sizeUsed ? { scale: 'size', field: aggFieldName(sizeUsed) } : continuousBandRef('width')
         } else if (xDef.timeUnit && sc !== 'band' && rectSpansUnit('x')) {
           setBinnedRect(update, 'x', xDef, spec, mark)
@@ -7374,28 +7415,28 @@ function buildMarks(spec: VLSpec, fields: FieldDef[], mark: string, orient: stri
             update[at] = { scale: 'x', field: aggFieldName(xDef), ...(at === 'xc' ? centred(xDef, 'x') : {}) }
             update.width = barSize != null ? { value: barSize } : { signal: `max(0.25, bandwidth('x'))` }
           } else {
-            update.x = { scale: 'x', field: aggFieldName(xDef) }
+            update.x = fieldRef('x', xDef)
             if (xOffsetPresent) {
-              update.x = { scale: 'x', field: aggFieldName(xDef), offset: { scale: 'xOffset', field: aggFieldName(fields.find((f) => f.channel === 'xOffset')!) } }
+              update.x = { scale: 'x', field: aggFieldName(xDef), offset: { scale: 'xOffset', field: aggFieldName(fieldOn(fields, 'xOffset')!) } }
             }
             update.width = xOffsetContinuous ? { value: C.defaultStep } : { signal: `max(0.25, bandwidth('${xOffsetPresent && !xOffsetDefM!.noScale ? 'xOffset' : 'x'}'))` }
           }
         } else {
           if (mark === 'rect' && sc !== 'point') {
-            update.x = { scale: 'x', field: aggFieldName(xDef) }
+            update.x = fieldRef('x', xDef)
             update.x2 = rectEnd('x')
           } else {
-            update[mark === 'bar' ? alignedAt('x') : 'xc'] = { scale: 'x', field: aggFieldName(xDef) }
+            update[mark === 'bar' ? alignedAt('x') : 'xc'] = fieldRef('x', xDef)
             // a discrete point scale centers a default-step bar (18px); a
             // continuous measure uses the continuous band size
             update.width = sizeUsed ? { scale: 'size', field: aggFieldName(sizeUsed) } : sc === 'point' ? { value: barBandSize('width') ?? C.defaultStep } : continuousBandRef('width')
           }
         }
       }
-      const y2DefB = fields.find((f) => f.channel === 'y2' && f.field)
+      const y2DefB = fieldDefOn(fields, 'y2')
       if (yDef) {
         if (y2DefB && !binsItself(yDef)) {
-          update.y = { scale: 'y', field: aggFieldName(yDef) }
+          update.y = fieldRef('y', yDef)
           update.y2 = secondaryRef(spec, mark, 'y', yDef, y2DefB)
         } else if (mark === 'rect' && rectSpansUnit('y') && ((yDef.bin && !binDiscrete(yDef)) || (yDef.timeUnit && positionalScaleType(mark, yDef) !== 'band'))) {
           // a rect's second dimension may be binned too (2d heatmaps)
@@ -7418,18 +7459,18 @@ function buildMarks(spec: VLSpec, fields: FieldDef[], mark: string, orient: stri
             update.yc = { scale: 'y', field: aggFieldName(yDef), ...centred(yDef, 'y') }
             update.height = { value: ySize }
           } else {
-            if (yAlign === 'bottom') update.y2 = { scale: 'y', field: aggFieldName(yDef) }
+            if (yAlign === 'bottom') update.y2 = fieldRef('y', yDef)
             else if (yAlign === 'middle') update.yc = { scale: 'y', field: aggFieldName(yDef), ...centred(yDef, 'y') }
-            else update.y = { scale: 'y', field: aggFieldName(yDef) }
+            else update.y = fieldRef('y', yDef)
             update.height = { signal: `max(0.25, bandwidth('y'))` }
           }
         } else if (mark === 'rect' && placeRect('y', yDef)) {
           // (a rect with a height of its own, placed by its alignment)
         } else if (positionalScaleType(mark, yDef) === 'point') {
-          update.yc = { scale: 'y', field: aggFieldName(yDef) }
+          update.yc = fieldRef('y', yDef)
           update.height = { value: C.defaultStep }
         } else if (!sizedRange('y', yDef)) {
-          update.y = { scale: 'y', field: aggFieldName(yDef) }
+          update.y = fieldRef('y', yDef)
           if (mark === 'bar') update.y2 = zeroOrMinRef('y')
           else if (mark === 'rect') update.y2 = rectEnd('y')
         }
@@ -7440,10 +7481,10 @@ function buildMarks(spec: VLSpec, fields: FieldDef[], mark: string, orient: stri
         if (mark === 'rect' && yDef.timeUnit == null && !yDef.bin && sc !== 'band' && placeRect('y', yDef)) {
           // (a rect with a height of its own, placed by its alignment)
         } else if (mark === 'rect' && yDef.timeUnit == null && !yDef.bin && sc !== 'band' && sc !== 'point') {
-          update.y = { scale: 'y', field: aggFieldName(yDef) }
+          update.y = fieldRef('y', yDef)
           update.y2 = rectEnd('y')
         } else if (yDef.timeUnit == null && !yDef.bin && yDef.type === 'temporal' && !yDef.datumOnly) {
-          update[mark === 'bar' ? alignedAt('y') : 'yc'] = { scale: 'y', field: aggFieldName(yDef) }
+          update[mark === 'bar' ? alignedAt('y') : 'yc'] = fieldRef('y', yDef)
           update.height = sizeUsed ? { scale: 'size', field: aggFieldName(sizeUsed) } : continuousBandRef('height')
         } else if (yDef.timeUnit && sc !== 'band' && rectSpansUnit('y')) {
           setBinnedRect(update, 'y', yDef, spec, mark)
@@ -7469,31 +7510,31 @@ function buildMarks(spec: VLSpec, fields: FieldDef[], mark: string, orient: stri
             update[at] = { scale: 'y', field: aggFieldName(yDef), ...(at === 'yc' ? centred(yDef, 'y') : {}) }
             update.height = { value: hSize }
           } else {
-            if (yAlignH === 'bottom') update.y2 = { scale: 'y', field: aggFieldName(yDef) }
+            if (yAlignH === 'bottom') update.y2 = fieldRef('y', yDef)
             else if (yAlignH === 'middle') update.yc = { scale: 'y', field: aggFieldName(yDef), ...centred(yDef, 'y') }
-            else update.y = { scale: 'y', field: aggFieldName(yDef) }
+            else update.y = fieldRef('y', yDef)
             if (yOffsetPresent) {
               const ych = yAlignH === 'bottom' ? 'y2' : yAlignH === 'middle' ? 'yc' : 'y'
-              update[ych] = { scale: 'y', field: aggFieldName(yDef), offset: { scale: 'yOffset', field: aggFieldName(fields.find((f) => f.channel === 'yOffset')!) } }
+              update[ych] = { scale: 'y', field: aggFieldName(yDef), offset: { scale: 'yOffset', field: aggFieldName(fieldOn(fields, 'yOffset')!) } }
             }
             update.height = yOffsetContinuous ? { value: C.defaultStep } : { signal: `max(0.25, bandwidth('${yOffsetPresent && !yOffsetDefM!.noScale ? 'yOffset' : 'y'}'))` }
           }
         } else {
           if (mark === 'rect' && sc !== 'point') {
-            update.y = { scale: 'y', field: aggFieldName(yDef) }
+            update.y = fieldRef('y', yDef)
             update.y2 = rectEnd('y')
           } else {
-            update[mark === 'bar' ? alignedAt('y') : 'yc'] = { scale: 'y', field: aggFieldName(yDef) }
+            update[mark === 'bar' ? alignedAt('y') : 'yc'] = fieldRef('y', yDef)
             update.height = sizeUsed ? { scale: 'size', field: aggFieldName(sizeUsed) } : sc === 'point' ? { value: barBandSize('height') ?? C.defaultStep } : continuousBandRef('height')
           }
         }
       }
       if (xDef) {
-        const x2Field = fields.find((f) => f.channel === 'x2' && f.field)
+        const x2Field = fieldDefOn(fields, 'x2')
         const stackedX = !x2Field && isStacked(xDef, mark, orient, fields)
         if (x2Field && !binsItself(xDef)) {
           // an explicit x2 field: the bar spans x → x2 (ranged bar)
-          update.x = { scale: 'x', field: aggFieldName(xDef) }
+          update.x = fieldRef('x', xDef)
           update.x2 = secondaryRef(spec, mark, 'x', xDef, x2Field)
         } else if (mark === 'rect' && rectSpansUnit('x') && ((xDef.bin && !binDiscrete(xDef)) || (xDef.timeUnit && positionalScaleType(mark, xDef) !== 'band'))) {
           setBinnedRect(update, 'x', xDef, spec, mark)
@@ -7501,16 +7542,16 @@ function buildMarks(spec: VLSpec, fields: FieldDef[], mark: string, orient: stri
           update.x = { scale: 'x', field: `${aggFieldName(xDef)}_end` }
           update.x2 = { scale: 'x', field: `${aggFieldName(xDef)}_start` }
         } else if (!stackedX && positionalScaleType(mark, xDef) === 'band' && !xOffsetPresent) {
-          update.x = { scale: 'x', field: aggFieldName(xDef) }
+          update.x = fieldRef('x', xDef)
           update.width = { signal: `max(0.25, bandwidth('x'))` }
         } else if (mark === 'rect' && placeRect('x', xDef)) {
           // (a rect with a width of its own, placed by its alignment)
         } else if (positionalScaleType(mark, xDef) === 'point') {
           // (a point scale has no band to fill: the mark is a default step wide, centred on its point)
-          update.xc = { scale: 'x', field: aggFieldName(xDef) }
+          update.xc = fieldRef('x', xDef)
           update.width = { value: C.defaultStep }
         } else if (!sizedRange('x', xDef)) {
-          update.x = { scale: 'x', field: aggFieldName(xDef) }
+          update.x = fieldRef('x', xDef)
           if (mark === 'bar') update.x2 = zeroOrMinRef('x')
           else if (mark === 'rect') update.x2 = rectEnd('x')
         }
@@ -7519,11 +7560,11 @@ function buildMarks(spec: VLSpec, fields: FieldDef[], mark: string, orient: stri
     // (what is left of a bar's `width` / `height` vega-lite does not read: the size of a range that is stacked or has its second
     // position, a relative band size on a continuous scale is read by positionAndSizeRefs below)
     if (mark === 'bar' && markDef !== undefined) {
-      for (const vg of ['width', 'height'] as const) if (!isObject(peek(() => markDef[vg]))) ignore(markDef, vg, 'vega-lite reads no size of a bar\'s range that is stacked or has its second position')
+      for (const vg of ['width', 'height'] as const) if (!isObject(peekKey(markDef, vg))) ignore(markDef, vg, 'vega-lite reads no size of a bar\'s range that is stacked or has its second position')
       for (const k of ['align', 'baseline']) ignore(markDef, k, 'vega-lite places by `align` / `baseline` only a bar\'s sized position')
     }
     // (position-range.ts position2orSize: a relative size is not read where a range ends - vega-lite warns and keeps the default)
-    if (mark === 'bar' && markDef !== undefined && !fields.some((f) => f.channel === 'size')) {
+    if (mark === 'bar' && markDef !== undefined && !hasFieldOn(fields, 'size')) {
       // (positionAndSizeRefs, below, reads the one on the band axis; this consumes the one it does not)
       const bandAxis = orient === 'vertical' ? 'width' : 'height'
       ignore(markDef, bandAxis === 'width' ? 'height' : 'width', 'a relative size of the axis a bar ranges on is not read (position-range.ts position2orSize)')
@@ -7540,7 +7581,7 @@ function buildMarks(spec: VLSpec, fields: FieldDef[], mark: string, orient: stri
     // position-rect.ts rectPosition: a channel with a secondary channel (x + x2, y + y2) that is not binned is a plain range
     // between the two refs (rangePosition), whatever the scale: the band-size rules above are for single-channel positions
     for (const [pos, def] of [['x', xDef], ['y', yDef]] as const) {
-      const def2 = fields.find((f) => f.channel === `${pos}2` && f.field)
+      const def2 = fieldDefOn(fields, `${pos}2`)
       // (a constant second channel is a second channel too: the range ends at its pixel, set below, unless the first channel is stacked)
       if (!def || def.bin || (def2 === undefined && (!hasConstantSecond(spec, pos) || isStacked(def, mark, orient, fields)))) continue
       const bandAt = positionalScaleType(mark, def) === 'band' ? bandOfPosition(spec, mark, def, def2 !== undefined) : undefined
@@ -7578,7 +7619,7 @@ function buildMarks(spec: VLSpec, fields: FieldDef[], mark: string, orient: stri
         for (const k of [pos, `${pos}c`, `${pos}2`, pos === 'x' ? 'width' : 'height']) delete update[k]
         if (spansBin) setBinnedRect(update, pos, def, spec, mark)
         else {
-          update[pos] = { scale: pos, field: aggFieldName(def) }
+          update[pos] = fieldRef(pos, def)
           // (a bin or a time unit that a size takes off its span is a point: the middle of the bin, below)
           if (def.bin || def.timeUnit) pointAtMiddle.add(pos)
           endRange(pos, () => zeroOrMinRef(pos))
@@ -7614,8 +7655,8 @@ function buildMarks(spec: VLSpec, fields: FieldDef[], mark: string, orient: stri
     if (sizeDef) update.strokeWidth = { scale: 'size', field: aggFieldName(sizeDef) }
     const markInterpolate = isObject(spec.mark) ? (spec.mark.interpolate as string | undefined) : undefined
     if (markInterpolate) update.interpolate = { value: markInterpolate }
-    if (xDef) update.x = { scale: 'x', field: aggFieldName(xDef) }
-    if (yDef) update.y = { scale: 'y', field: aggFieldName(yDef) }
+    if (xDef) update.x = fieldRef('x', xDef)
+    if (yDef) update.y = fieldRef('y', yDef)
     { const dfn = definedSignal(spec, fields, mark); if (dfn !== undefined) update.defined = dfn }
   } else if (mark === 'area') {
     // (an area whose encoding leaves it no orientation says none, and spans neither axis)
@@ -7625,11 +7666,11 @@ function buildMarks(spec: VLSpec, fields: FieldDef[], mark: string, orient: stri
     if (areaInterpolate) update.interpolate = { value: areaInterpolate }
     const areaFillOpacity = isObject(spec.mark) ? (spec.mark.fillOpacity as number | undefined) : undefined
     if (areaFillOpacity != null) update.fillOpacity = { value: areaFillOpacity }
-    if (xDef) update.x = { scale: 'x', field: aggFieldName(xDef) }
+    if (xDef) update.x = fieldRef('x', xDef)
     if (yDef) {
       const stacked = isStacked(yDef, mark, orient, fields)
       update.y = { scale: 'y', field: stacked ? `${aggFieldName(yDef)}_end` : aggFieldName(yDef) }
-      const areaY2 = fields.find((f) => f.channel === 'y2' && f.field)
+      const areaY2 = fieldDefOn(fields, 'y2')
       if (areaY2 && areaOrient === 'vertical') {
         // a ranged area: y2 is the other end
         update.y2 = secondaryRef(spec, mark, 'y', yDef, areaY2)
@@ -7662,7 +7703,7 @@ function buildMarks(spec: VLSpec, fields: FieldDef[], mark: string, orient: stri
         update.x2 = { scale: 'x', field: `${aggFieldName(xDef)}_start` }
       } else {
         // a ranged area: x2 is the other end
-        const areaX2 = fields.find((f) => f.channel === 'x2' && f.field)
+        const areaX2 = fieldDefOn(fields, 'x2')
         const own = areaX2 ? undefined : secondOrSize(spec, mark, 'x')
         if (own !== undefined) {
           update[own.key] = own.ref
@@ -7673,7 +7714,7 @@ function buildMarks(spec: VLSpec, fields: FieldDef[], mark: string, orient: stri
     { const dfn = definedSignal(spec, fields, mark); if (dfn !== undefined) update.defined = dfn }
   } else if (mark === 'tick') {
     if (markOpacity != null || pointOpacityDefault != null) update.opacity = { value: markOpacity ?? pointOpacityDefault }
-    const tickDef = isObject(spec.mark) ? (spec.mark as Record<string, unknown>) : undefined
+    const tickDef = markDefOf(spec)
     update.ariaRoleDescription = { value: 'tick' }
     // Tick orientation is the opposite of bar/line/area's measure inference (mark/init.ts orient, which inferOrient ports): a
     // quantitative x over a discrete y is a VERTICAL tick (its size axis is y and its thickness axis is x). A tick whose
@@ -7708,11 +7749,11 @@ function buildMarks(spec: VLSpec, fields: FieldDef[], mark: string, orient: stri
       const isBand = positionalScaleType(mark, thickField) === 'band'
       const base = (tickDef?.baseline ?? cfgType?.baseline) as string | undefined
       if (isBand && thickAxis === 'y' && base === 'bottom') {
-        update.y2 = { scale: 'y', field: aggFieldName(thickField) }
+        update.y2 = fieldRef('y', thickField)
       } else {
         const key = `${thickAxis}c`
         // (pointPosition: a band is read at the field's own band position, the middle by default)
-        const at = isBand ? bandOfPosition(spec, mark, thickField, fields.some((f) => f.channel === `${thickAxis}2`)) : undefined
+        const at = isBand ? bandOfPosition(spec, mark, thickField, hasFieldOn(fields, `${thickAxis}2`)) : undefined
         update[key] = { scale: thickAxis, field: aggFieldName(thickField), ...(at !== undefined ? { band: at } : {}) }
       }
     }
@@ -7737,7 +7778,7 @@ function buildMarks(spec: VLSpec, fields: FieldDef[], mark: string, orient: stri
         update[sizeAxis] = givenOf(sizeAxis) ?? { value: 0 }
         endRangeOf(update, spec, mark, sizeAxis, () => ({ field: { group: sizeAxis === 'x' ? 'width' : 'height' } }))
       } else {
-        update[sizeAxis] = { scale: sizeAxis, field: aggFieldName(sizeField) }
+        update[sizeAxis] = fieldRef(sizeAxis, sizeField)
         // (a bin or a time unit that a size takes off its span is a point at its middle)
         if (sizeField.bin || sizeField.tu) pointAtMiddle.add(sizeAxis)
         endRangeOf(update, spec, mark, sizeAxis, () => zeroOrMinRef(sizeAxis))
@@ -7747,7 +7788,7 @@ function buildMarks(spec: VLSpec, fields: FieldDef[], mark: string, orient: stri
       // position-rect.ts rectPosition: a binned / time-unit size axis spans its bin (tick.ts calls rectPosition for it)
       const binnedSizeAxis = !isBand && !sizeDef && !sizeGiven && (sizeField.bin || (sizeField.tu && sizeField.type === 'temporal'))
         && !fields.some((f) => (f.channel === `${sizeAxis}2` && !binsItself(sizeField)) || f.channel === `${sizeAxis}Offset`)
-      if (binnedSizeAxis && isPrebinned(sizeField) && !fields.some((f) => f.channel === `${sizeAxis}2` && f.field)) {
+      if (binnedSizeAxis && isPrebinned(sizeField) && fieldDefOn(fields, `${sizeAxis}2`) === undefined) {
         tickNoExtent = sizeAxis
         // (position-rect.ts rectBinPosition: a pre-binned field with no second channel is placed by nothing - the tick has no extent along
         // its size axis, as vega-lite compiles it)
@@ -7768,7 +7809,7 @@ function buildMarks(spec: VLSpec, fields: FieldDef[], mark: string, orient: stri
         update[at] = { scale: sizeAxis, field: aggFieldName(sizeField), ...(at === `${sizeAxis}c` ? centred(sizeField, sizeAxis) : {}) }
         update[sizeVg] = { signal: `max(0.25, bandwidth('${sizeAxis}'))` }
       } else {
-        update[sizeAt] = { scale: sizeAxis, field: aggFieldName(sizeField) }
+        update[sizeAt] = fieldRef(sizeAxis, sizeField)
         // (a point scale has no band to fill: the tick is a default step wide, as a bar on one is)
         update[sizeVg] = { value: positionalScaleType(mark, sizeField) === 'point' ? C.defaultStep : ((rawCfgType?.continuousBandSize as number | undefined) ?? C.continuousBandSize) }
       }
@@ -7785,17 +7826,17 @@ function buildMarks(spec: VLSpec, fields: FieldDef[], mark: string, orient: stri
     // (tick.ts writes the thickness over the extent of the thickness axis, whatever size the mark def gave it)
     if (tickDef !== undefined) ignore(tickDef, thickVg, 'the tick\'s thickness is written over the size of its thickness axis')
   } else if (mark === 'rule') {
-    const ruleDef = isObject(spec.mark) ? (spec.mark as Record<string, unknown>) : {}
+    const ruleDef = specMarkOf(spec)
     // the rule runs along its orientation, or between two points when the encoding leaves it none
-    const x2Def = fields.find((f) => f.channel === 'x2' && f.field)
-    const y2Def = fields.find((f) => f.channel === 'y2' && f.field)
+    const x2Def = fieldDefOn(fields, 'x2')
+    const y2Def = fieldDefOn(fields, 'y2')
     const ruleOrient = ruleOrientOut = markOrient(spec, mark, spec.mark, fields)
     // pointPosition mid: band scales anchor at band 0.5 (both axes — the
     // band term keys on the scale type, not the orientation)
     const ruleXOff = ruleDef.xOffset as number | undefined
     const ruleYOff = ruleDef.yOffset as number | undefined
     const ruleBand = (def: FieldDef, pos: 'x' | 'y'): { band?: number } => {
-      const band = positionalScaleType(mark, def) === 'band' ? bandOfPosition(spec, mark, def, fields.some((f) => f.channel === `${pos}2`)) : undefined
+      const band = positionalScaleType(mark, def) === 'band' ? bandOfPosition(spec, mark, def, hasFieldOn(fields, `${pos}2`)) : undefined
       return band === undefined ? {} : { band }
     }
     if (xDef) update.x = { scale: 'x', field: aggFieldName(xDef), ...ruleBand(xDef, 'x'), ...(ruleXOff !== undefined ? { offset: ruleXOff } : {}) }
@@ -7843,8 +7884,8 @@ function buildMarks(spec: VLSpec, fields: FieldDef[], mark: string, orient: stri
     if (ruleDef.fillOpacity !== undefined) update.fillOpacity = { value: ruleDef.fillOpacity }
     if (markOpacity != null) update.opacity = { value: markOpacity }
   } else if (mark === 'text') {
-    const thetaDefT = fields.find((f) => f.channel === 'theta' && f.field)
-    const radiusDefT = fields.find((f) => f.channel === 'radius' && f.field)
+    const thetaDefT = fieldDefOn(fields, 'theta')
+    const radiusDefT = fieldDefOn(fields, 'radius')
     // (text.ts: a text is placed by x and y, and by theta and radius around that place: a pie label sits at the middle of the view;
     // any other text missing x or y takes the mark def's place, or the middle, below)
     const polarText = thetaDefT !== undefined || radiusDefT !== undefined
@@ -7859,7 +7900,7 @@ function buildMarks(spec: VLSpec, fields: FieldDef[], mark: string, orient: stri
       const mRadius = isObject(spec.mark) ? (spec.mark.radius as number | undefined) : undefined
       if (mRadius != null && !radiusDefT) update.radius = { value: mRadius }
     }
-    const textDef = fields.find((f) => f.channel === 'text')
+    const textDef = fieldOn(fields, 'text')
     if (textDef?.field) {
       update.text = { signal: fieldTextExpr(textDef, { lineBreaks: false, spec }) }
     } else if (textDef && (textDef.raw as { value?: unknown }).value !== undefined) {
@@ -7875,7 +7916,7 @@ function buildMarks(spec: VLSpec, fields: FieldDef[], mark: string, orient: stri
     if (mFontWeight != null) update.fontWeight = { value: mFontWeight }
     // pass-through text mark props (probed: size maps to fontSize, radius to
     // the polar radius; the paint/offset props go straight through)
-    const markPaint = isObject(spec.mark) ? (spec.mark as Record<string, unknown>) : undefined
+    const markPaint = markDefOf(spec)
     const textProp = (p: string): unknown => markPaint?.[p]
     // (a radius channel places the text; the mark's outer radius is its radius only without one)
     // (position-point.ts pointPositionDefaultRef: the mark def's `outerRadius`, its `radius`, then a style's and the config's)
@@ -7934,8 +7975,8 @@ function buildMarks(spec: VLSpec, fields: FieldDef[], mark: string, orient: stri
     }
     if (markSize != null) update.size = { value: markSize }
     if (sizeDef) update.size = { scale: 'size', field: aggFieldName(sizeDef) }
-    if (xDef) update.x = { scale: 'x', field: aggFieldName(xDef) }
-    if (yDef) update.y = { scale: 'y', field: aggFieldName(yDef) }
+    if (xDef) update.x = fieldRef('x', xDef)
+    if (yDef) update.y = fieldRef('y', yDef)
     { const dfn = definedSignal(spec, fields, mark); if (dfn !== undefined) update.defined = dfn }
   } else if (mark === 'geoshape') {
     // vega-lite mark/geoshape.ts: the shape itself is drawn by the `geoshape` transform below, from the projection
@@ -7953,13 +7994,13 @@ function buildMarks(spec: VLSpec, fields: FieldDef[], mark: string, orient: stri
     const datums = new Map<string, unknown>()
     for (const f of fields) if (f.datumOnly) datums.set(f.channel, f.datum)
     patchDatumRefs(update, datums)
-    const enc = isObject(spec.encoding) ? (spec.encoding as Record<string, unknown>) : {}
+    const enc = specEncodingOf(spec)
     for (const ch of ['x', 'y', 'x2', 'y2'] as const) {
       const d = enc[ch]
       if (isObject(d) && d.value !== undefined && d.field === undefined && d.datum === undefined) {
         // position-range.ts position2Ref: a secondary constant is where the range ends, unless the first channel is stacked (the stack's
         // start is) or spans its own bin (a rect's ends are the bin's)
-        const primary = ch.length === 2 ? fields.find((f) => f.channel === ch[0] && !f.datumOnly) : undefined
+        const primary = ch.length === 2 ? notDatumOn(fields, ch[0]) : undefined
         if (primary !== undefined && (isStacked(primary, mark, orient, fields) || (RECT_BASED_MARKS.has(mark) && binsItself(primary)))) continue
         // (tick.ts: the thickness axis of a tick is positioned by its centre, `xc` / `yc`)
         const thickness = mark === 'tick' && ch === (orient === 'horizontal' ? 'y' : 'x')
@@ -7973,7 +8014,7 @@ function buildMarks(spec: VLSpec, fields: FieldDef[], mark: string, orient: stri
       for (const ch of ['x', 'y'] as const) {
         const d = enc[ch]
         if (!isObject(d) || d.value === undefined || d.field !== undefined || d.datum !== undefined || update[`${ch}2`] !== undefined) continue
-        const second = fields.find((f) => f.channel === `${ch}2` && f.field && !f.datumOnly)
+        const second = namedFieldOn(fields, `${ch}2`)
         if (second !== undefined) update[`${ch}2`] = { field: aggFieldName(second) }
       }
     }
@@ -7988,7 +8029,7 @@ function buildMarks(spec: VLSpec, fields: FieldDef[], mark: string, orient: stri
   // (a map unit's positions come from its geopoint output, never from a default)
   if (!GEO_UNITS.has(spec)) {
     const givenPositions = { x: givenOf('x'), y: givenOf('y') }
-    const md0 = isObject(spec.mark) ? (spec.mark as Record<string, unknown>) : {}
+    const md0 = specMarkOf(spec)
     // position-point.ts pointPositionDefaultRef: the mark def's x / y position a point-placed mark that has no such channel
     if (mark === 'point' || mark === 'circle' || mark === 'square' || mark === 'text') {
       for (const ch of ['x', 'y'] as const) {
@@ -8014,8 +8055,8 @@ function buildMarks(spec: VLSpec, fields: FieldDef[], mark: string, orient: stri
   }
   {
     // markDef.ariaRoleDescription (vega-lite getMarkPropOrConfig): what a composite mark's parts call themselves
-    const md = isObject(spec.mark) ? (spec.mark as Record<string, unknown>) : {}
-    const cfg = isObject(spec.config) ? (spec.config as Record<string, unknown>) : {}
+    const md = specMarkOf(spec)
+    const cfg = specConfigOf(spec)
     // (mark/encode/aria.ts: the role, then its description)
     const role = getMarkPropOrConfig(spec, mark, 'ariaRole')
     if (typeof role === 'string' && cfg.aria !== false && md.aria !== false) update.ariaRole = { value: role }
@@ -8027,7 +8068,7 @@ function buildMarks(spec: VLSpec, fields: FieldDef[], mark: string, orient: stri
 
   // data-driven opacity, stroke width and stroke dash reach every mark
   for (const prop of ['opacity', 'fillOpacity', 'strokeOpacity', 'strokeWidth', 'strokeDash', 'angle']) {
-    const def = fields.find((f) => f.channel === prop && f.field)
+    const def = fieldDefOn(fields, prop)
     if (def && !(isObject(update[prop]) && 'scale' in (update[prop] as object))) update[prop] = { scale: prop, field: aggFieldName(def) }
   }
 
@@ -8052,7 +8093,7 @@ function buildMarks(spec: VLSpec, fields: FieldDef[], mark: string, orient: stri
   // its own precedence, which `assembleConfig` writes as vega-lite does), so it is not repeated here: encoded, it would sit above
   // Vega's own defaults for the mark (config.mark.strokeWidth on a symbol).
   // Explicit per-mark handling above takes precedence.
-  const markDefP = isObject(spec.mark) ? (spec.mark as Record<string, unknown>) : undefined
+  const markDefP = markDefOf(spec)
   const passProp = (p: string): unknown => markDefP?.[p]
   for (const p of [
     'strokeWidth', 'strokeDash', 'strokeCap', 'strokeJoin', 'strokeMiterLimit',
@@ -8075,7 +8116,7 @@ function buildMarks(spec: VLSpec, fields: FieldDef[], mark: string, orient: stri
   // aria.ts: `config.aria: false` leaves the role description out, whatever the mark def says; a mark with `aria: false` (its own, or
   // its mark type's or config.mark's) is hidden from the accessibility tree and encodes no aria property at all
   {
-    const cfgAll = isObject(spec.config) ? (spec.config as Record<string, unknown>) : {}
+    const cfgAll = specConfigOf(spec)
     const ariaOn = getMarkPropOrConfig(spec, mark, 'aria')
     if (cfgAll.aria === false || ariaOn === false) delete update.ariaRoleDescription
     // (aria.ts: an aria that is an expression is written into the encoding as it is)
@@ -8087,7 +8128,7 @@ function buildMarks(spec: VLSpec, fields: FieldDef[], mark: string, orient: stri
   // offset.ts positionOffset: an xOffset / yOffset channel that is a value (a condition on it is not read: a position takes no
   // condition) moves the mark's place by that many pixels, ahead of the mark def's offset
   {
-    const enc = isObject(spec.encoding) ? (spec.encoding as Record<string, unknown>) : {}
+    const enc = specEncodingOf(spec)
     for (const pos of ['x', 'y'] as const) {
       const off = enc[`${pos}Offset`]
       if (!isObject(off) || off.value === undefined || off.field !== undefined || off.datum !== undefined) continue
@@ -8112,17 +8153,17 @@ function buildMarks(spec: VLSpec, fields: FieldDef[], mark: string, orient: stri
   const y2Off = markDefP?.y2Offset as number | undefined
   // a secondary offset moves only its own endpoint and takes precedence over xOffset/yOffset there
   // (the implicit baseline / stack-start endpoint of a bar or area is not an x2 / y2 channel and stays put)
-  if (x2Off !== undefined && fields.some((f) => f.channel === 'x2')) withOffset('x2', x2Off)
-  if (y2Off !== undefined && fields.some((f) => f.channel === 'y2')) withOffset('y2', y2Off)
+  if (x2Off !== undefined && hasFieldOn(fields, 'x2')) withOffset('x2', x2Off)
+  if (y2Off !== undefined && hasFieldOn(fields, 'y2')) withOffset('y2', y2Off)
   // (a rule's baseline endpoint, the default of its second position, stays at zero; only its value endpoint shifts)
-  const baselineStays = (pos: 'x' | 'y'): boolean => mark === 'rule' && !fields.some((f) => f.channel === `${pos}2`)
+  const baselineStays = (pos: 'x' | 'y'): boolean => mark === 'rule' && !hasFieldOn(fields, `${pos}2`)
   if (xOff !== undefined) for (const ch of baselineStays('x') ? ['x', 'xc'] : ['x', 'x2', 'xc']) withOffset(ch, xOff)
   if (yOff !== undefined) for (const ch of baselineStays('y') ? ['y', 'yc'] : ['y', 'y2', 'yc']) withOffset(ch, yOff)
   // a stacked measure is positioned at the end of its stack on every mark that does not lay out the stack itself
   // (position-point.ts positionRef: `stack && channel === stack.fieldChannel` reads the `_end` field)
   if (mark !== 'bar' && mark !== 'rect' && mark !== 'arc') {
     for (const pos of ['x', 'y'] as const) {
-      const def = fields.find((f) => f.channel === pos && f.field && !f.datumOnly)
+      const def = namedFieldOn(fields, pos)
       if (!def || !isStacked(def, mark, orient, fields)) continue
       // (tick.ts: a tick lays out its own size axis as a rect does, not as a point - it reads the field, not the end of its stack)
       if (mark === 'tick' && pos === (orient === 'horizontal' ? 'x' : 'y')) continue
@@ -8144,9 +8185,9 @@ function buildMarks(spec: VLSpec, fields: FieldDef[], mark: string, orient: stri
   // a band scale is read at the middle of its bands, or where the field's band position says (valueref.ts midPoint)
   if (OFFSET_POINT_MARKS.has(mark)) {
     for (const pos of ['x', 'y'] as const) {
-      const def = fields.find((f) => f.channel === pos && f.field && !f.datumOnly)
+      const def = namedFieldOn(fields, pos)
       if (!def || positionalScaleType(mark, def) !== 'band') continue
-      const band = bandOfPosition(spec, mark, def, fields.some((f) => f.channel === `${pos}2`))
+      const band = bandOfPosition(spec, mark, def, hasFieldOn(fields, `${pos}2`))
       if (band === undefined) continue
       for (const key of [pos, `${pos}c`]) {
         const ref = update[key]
@@ -8162,7 +8203,7 @@ function buildMarks(spec: VLSpec, fields: FieldDef[], mark: string, orient: stri
   if (OFFSET_POINT_MARKS.has(mark) || mark === 'rect' || mark === 'arc') {
     for (const [pos, offCh] of [['x', 'xOffset'], ['y', 'yOffset']] as const) {
       if (mark === 'rect' && update[`${pos}2`] === undefined) continue
-      const offDef = fields.find((f) => f.channel === offCh && f.field && !f.fromCondition)
+      const offDef = ownFieldOn(fields, offCh)
       const ref = (update[pos] ?? update[`${pos}c`]) as Record<string, unknown> | undefined
       if (!offDef || !ref || (mark !== 'arc' && (ref.scale !== pos || ref.field === undefined))) continue
       delete ref.band
@@ -8229,14 +8270,14 @@ function buildMarks(spec: VLSpec, fields: FieldDef[], mark: string, orient: stri
     for (const v of Object.values(update)) place(v)
   }
   // arc polar offsets apply to the angles/radius channels (those a polar channel drives carry theirs already)
-  const thetaOff = fields.some((f) => f.channel === 'theta' && f.field) ? undefined : markDefP?.thetaOffset as number | undefined
+  const thetaOff = fieldDefOn(fields, 'theta') !== undefined ? undefined : markDefP?.thetaOffset as number | undefined
   if (thetaOff !== undefined) {
     for (const ch of ['startAngle', 'endAngle']) {
       const enc = update[ch] as Record<string, unknown> | undefined
       if (enc && typeof enc === 'object' && enc.offset === undefined) enc.offset = thetaOff
     }
   }
-  const radiusOff = fields.some((f) => f.channel === 'radius' && f.field) ? undefined : markDefP?.radiusOffset as number | undefined
+  const radiusOff = fieldDefOn(fields, 'radius') !== undefined ? undefined : markDefP?.radiusOffset as number | undefined
   if (radiusOff !== undefined) {
     const enc = update.outerRadius as Record<string, unknown> | undefined
     if (enc && typeof enc === 'object' && enc.offset === undefined) enc.offset = radiusOff
@@ -8265,7 +8306,7 @@ function buildMarks(spec: VLSpec, fields: FieldDef[], mark: string, orient: stri
     // (the role description of the mark it draws not: vega-lite writes it on the mark it makes of the encoding, and there is none)
     if (isObject(spec.mark)) {
       const md = spec.mark as Record<string, unknown>
-      const v = peek(() => md.ariaRoleDescription)
+      const v = peekKey(md, 'ariaRoleDescription')
       if (isObject(v)) consumeAll(v)
     }
   }
@@ -8275,19 +8316,19 @@ function buildMarks(spec: VLSpec, fields: FieldDef[], mark: string, orient: stri
     const md = spec.mark as Record<string, unknown>
     ignoreUnread(md, 'vega-lite reads it only where the chart bins or sizes a band (ignored-probe.mjs contexts)', ['binSpacing', 'align', 'baseline'])
     // (an expression there is not read at all)
-    for (const k of ['binSpacing', 'align', 'baseline']) { const v = peek(() => md[k]); if (isObject(v)) consumeAll(v) }
+    for (const k of ['binSpacing', 'align', 'baseline']) { const v = peekKey(md, k); if (isObject(v)) consumeAll(v) }
   }
   // (position-range.ts position2orSize: the size of a rect or a rule is read as the extent of a range that has no second position of its
   // own; where the chart gives both ends, or none, vega-lite reads no size)
   if ((mark === 'rect' || mark === 'rule') && isObject(spec.mark)) {
     const md = spec.mark as Record<string, unknown>
     ignoreUnread(md, 'vega-lite reads the size of a range only where the range has no second position (ignored-probe.mjs contexts)', ['width', 'height'])
-    for (const k of ['width', 'height']) { const v = peek(() => md[k]); if (isObject(v)) consumeAll(v) }
+    for (const k of ['width', 'height']) { const v = peekKey(md, k); if (isObject(v)) consumeAll(v) }
   }
   const markSpec: Record<string, unknown> = {
     name: 'marks',
     type: mark === 'bar' || mark === 'tick' ? 'rect' : mark === 'point' || mark === 'circle' || mark === 'square' ? 'symbol' : mark === 'geoshape' ? 'shape' : mark,
-    style: [mark, ...(isObject(spec.mark) ? ([] as string[]).concat((spec.mark.style as string | string[] | undefined) ?? []) : [])],
+    style: [mark, ...markStyles(spec)] as string[],
     from: { data: dataName },
     encode: { update },
   }
@@ -8313,7 +8354,7 @@ function buildMarks(spec: VLSpec, fields: FieldDef[], mark: string, orient: stri
   if (isObject(spec.mark) && spec.mark.$image) {
     // an image mark carries no paint; its bands are not floored at the rect minimum
     markSpec.type = 'image'
-    markSpec.style = ['image', ...(isObject(spec.mark) ? ([] as string[]).concat((spec.mark.style as string | string[] | undefined) ?? []) : [])]
+    markSpec.style = ['image', ...markStyles(spec)] as string[]
     // (a role description of the image's own mark def is the image's: aria.ts)
     const ownDescription = peek(() => (spec.mark as Record<string, unknown>).ariaRoleDescription) !== undefined
     for (const k of ['fill', 'stroke', ...(ownDescription ? [] : ['ariaRoleDescription'])]) delete update[k]
@@ -8369,7 +8410,7 @@ function buildMarks(spec: VLSpec, fields: FieldDef[], mark: string, orient: stri
       return (isObject(e) && ('signal' in e || Boolean(e.value))) || Boolean(getMarkPropOrConfig(spec, mark, k))
     })
     // (mark.ts getStackGroup: a stacked bar with no dimension channel - a single stack - is one group, grouped by nothing)
-    if (hasRadius && !fields.some((f) => f.channel === 'size') && measureDef && isStacked(measureDef, mark, orient, fields)) {
+    if (hasRadius && !hasFieldOn(fields, 'size') && measureDef && isStacked(measureDef, mark, orient, fields)) {
       const v = stackOnY
       const mc = v ? 'y' : 'x'
       const start = `${aggFieldName(measureDef)}_start`
@@ -8524,7 +8565,7 @@ function usesBinMid(spec: VLSpec, def: FieldDef | undefined, mark: string, field
 
 /** vega-lite `getMarkConfig(prop, mark, config)`: config.<mark>.<prop> over config.mark.<prop>. */
 function markConfigProp(spec: VLSpec, mark: string, prop: string): unknown {
-  const cfg = isObject(spec.config) ? (spec.config as Record<string, unknown>) : {}
+  const cfg = specConfigOf(spec)
   const ofType = isObject(cfg[mark]) ? (cfg[mark] as Record<string, unknown>)[prop] : undefined
   return styleConfigProp(spec, mark, prop) ?? ofType ?? (isObject(cfg.mark) ? (cfg.mark as Record<string, unknown>)[prop] : undefined)
 }
@@ -8538,9 +8579,9 @@ function markConfigProp(spec: VLSpec, mark: string, prop: string): unknown {
 function secondOrSize(spec: VLSpec, mark: string, pos: 'x' | 'y'): { key: string; ref: Record<string, unknown>; size: boolean } | undefined {
   const sizeCh = pos === 'x' ? 'width' : 'height'
   const ch2 = `${pos}2`
-  const cfg = isObject(spec.config) ? (spec.config as Record<string, unknown>) : {}
+  const cfg = specConfigOf(spec)
   const sources: Array<Record<string, unknown> | undefined> = [
-    isObject(spec.mark) ? (spec.mark as Record<string, unknown>) : undefined,
+    markDefOf(spec),
     { [ch2]: styleConfigProp(spec, mark, ch2), [sizeCh]: styleConfigProp(spec, mark, sizeCh) },
     isObject(cfg[configMarkOf(spec, mark)]) ? (cfg[configMarkOf(spec, mark)] as Record<string, unknown>) : undefined,
     isObject(cfg.mark) ? (cfg.mark as Record<string, unknown>) : undefined,
@@ -8559,8 +8600,8 @@ function secondOrSize(spec: VLSpec, mark: string, pos: 'x' | 'y'): { key: string
 
 /** position-align.ts vgAlignedPositionChannel: the Vega channel that places a sized range: by `align` (x) or `baseline` (y), centred by default. */
 function alignedPositionChannel(spec: VLSpec, mark: string, pos: 'x' | 'y'): string {
-  const cfg = isObject(spec.config) ? (spec.config as Record<string, unknown>) : {}
-  const a = rectAlignment(isObject(spec.mark) ? (spec.mark as Record<string, unknown>) : undefined, styledConfigOf(spec, mark), isObject(cfg.mark) ? (cfg.mark as Record<string, unknown>) : undefined, pos)
+  const cfg = specConfigOf(spec)
+  const a = rectAlignment(markDefOf(spec), styledConfigOf(spec, mark), isObject(cfg.mark) ? (cfg.mark as Record<string, unknown>) : undefined, pos)
   return pos === 'x' ? ({ left: 'x', right: 'x2' } as Record<string, string>)[a ?? ''] ?? 'xc' : ({ top: 'y', bottom: 'y2' } as Record<string, string>)[a ?? ''] ?? 'yc'
 }
 
@@ -8585,17 +8626,17 @@ function valueRefOf(v: unknown): Record<string, unknown> {
 
 /** The mark type the config is read under: an image is compiled as a rect, and keeps its own config (`config.image`, the `image` style). */
 function configMarkOf(spec: VLSpec, mark: string): string {
-  return isObject(spec.mark) && peek(() => (spec.mark as Record<string, unknown>).$image) === true ? 'image' : mark
+  return isObject(spec.mark) && peekKey(spec.mark as Record<string, unknown>, '$image') === true ? 'image' : mark
 }
 
 /** The mark type's config block with the mark's styles laid over it (a style wins over the type's config, a later style over an earlier one). */
 function styledConfigOf(spec: VLSpec, markType: string): Record<string, unknown> | undefined {
   const mark = configMarkOf(spec, markType)
-  const cfg = isObject(spec.config) ? (spec.config as Record<string, unknown>) : {}
+  const cfg = specConfigOf(spec)
   const ofType = isObject(cfg[mark]) ? (cfg[mark] as Record<string, unknown>) : undefined
   const styles = isObject(cfg.style) ? (cfg.style as Record<string, unknown>) : undefined
   if (styles === undefined) return ofType
-  const names = [mark, ...(isObject(spec.mark) ? ([] as unknown[]).concat(spec.mark.style ?? []) : [])]
+  const names = [mark, ...markStyles(spec)]
   let out = ofType
   for (const n of names) {
     const st = typeof n === 'string' ? styles[n] : undefined
@@ -8613,10 +8654,10 @@ function styledConfigOf(spec: VLSpec, markType: string): Record<string, unknown>
  */
 function getMarkConfig(spec: VLSpec, markType: string, prop: string, vgChannel?: string): unknown {
   const mark = configMarkOf(spec, markType)
-  const cfg = isObject(spec.config) ? (spec.config as Record<string, unknown>) : {}
+  const cfg = specConfigOf(spec)
   const ofType = isObject(cfg[mark]) ? (cfg[mark] as Record<string, unknown>) : undefined
   const ofMark = isObject(cfg.mark) ? (cfg.mark as Record<string, unknown>) : undefined
-  return styleConfigProp(spec, mark, prop)
+  return (isObject(cfg.style) ? styleValue(spec, cfg.style as Record<string, unknown>, mark, prop) : undefined)
     ?? (vgChannel !== undefined ? ofType?.[vgChannel] : undefined)
     ?? ofType?.[prop]
     ?? (vgChannel !== undefined ? ofMark?.[vgChannel] : ofMark?.[prop])
@@ -8627,7 +8668,7 @@ function getMarkConfig(spec: VLSpec, markType: string, prop: string, vgChannel?:
  * definition's own property of that name wins over the Vega-Lite one.
  */
 function getMarkPropOrConfig(spec: VLSpec, mark: string, prop: string, vgChannel?: string): unknown {
-  const md = isObject(spec.mark) ? (spec.mark as Record<string, unknown>) : undefined
+  const md = markDefOf(spec)
   if (vgChannel !== undefined && md?.[vgChannel] !== undefined) return md[vgChannel]
   return md?.[prop] ?? getMarkConfig(spec, mark, prop, vgChannel)
 }
@@ -8638,17 +8679,22 @@ function getMarkPropOrConfig(spec: VLSpec, mark: string, prop: string, vgChannel
  */
 function styleConfigProp(spec: VLSpec, markType: string, prop: string): unknown {
   const mark = configMarkOf(spec, markType)
-  const cfg = isObject(spec.config) ? (spec.config as Record<string, unknown>) : {}
-  const styles = isObject(cfg.style) ? (cfg.style as Record<string, unknown>) : undefined
-  if (!styles) return undefined
-  const names = [mark, ...(isObject(spec.mark) ? ([] as unknown[]).concat(spec.mark.style ?? []) : [])]
+  const cfg = specConfigOf(spec)
+  return isObject(cfg.style) ? styleValue(spec, cfg.style as Record<string, unknown>, mark, prop) : undefined
+}
+
+/** What the `styles` of the mark (config type `mark`, then the mark def's `style` names) give `prop`: the last that gives it wins. */
+function styleValue(spec: VLSpec, styles: Record<string, unknown>, mark: string, prop: string): unknown {
   let value: unknown
-  for (const n of names) {
+  for (const n of [mark, ...markStyles(spec)]) {
     const st = typeof n === 'string' ? styles[n] : undefined
     if (isObject(st) && st[prop] !== undefined) value = st[prop]
   }
   return value
 }
+
+/** The style names of the mark def (`mark.style`, one or a list). */
+const markStyles = (spec: VLSpec): unknown[] => (isObject(spec.mark) ? ([] as unknown[]).concat(spec.mark.style ?? []) : [])
 
 const RECT_BASED_MARKS = new Set(['rect', 'bar', 'image', 'arc', 'tick'])
 
@@ -8698,8 +8744,8 @@ function bandOfPosition(spec: VLSpec, mark: string, def: FieldDef, hasSecondary 
  */
 function positionAndSizeRefs(ch: 'x' | 'y', def: FieldDef | undefined, spec: VLSpec, mark: string, fields: FieldDef[]): Record<string, unknown> | null {
   const offsetCh = ch === 'x' ? 'xOffset' : 'yOffset'
-  const offDef = fields.find((f) => f.channel === offsetCh && f.field && !f.datumOnly)
-  const md = isObject(spec.mark) ? (spec.mark as Record<string, unknown>) : {}
+  const offDef = namedFieldOn(fields, offsetCh)
+  const md = specMarkOf(spec)
   const sizeProp = ch === 'x' ? 'width' : 'height'
   const sizeVal = md[sizeProp] ?? md.size ?? markConfigProp(spec, mark, sizeProp) ?? markConfigProp(spec, mark, 'size')
   const relative = isObject(sizeVal) && typeof sizeVal.band === 'number'
@@ -8707,9 +8753,9 @@ function positionAndSizeRefs(ch: 'x' | 'y', def: FieldDef | undefined, spec: VLS
   // (an absolute size with an offset channel: the mark is centred on its offset sub-band at that size, sizeMixins of positionAndSize)
   const absolute = !relative && offDef !== undefined && typeof sizeVal === 'number' && sizeVal !== 0
   if (sizeVal !== undefined && !relative && !absolute) return null
-  if (fields.some((f) => f.channel === 'size' && f.field)) return null
+  if (fieldDefOn(fields, 'size') !== undefined) return null
   if (def && def.bin) return null
-  const hasSecondary = fields.some((f) => f.channel === `${ch}2` && f.field)
+  const hasSecondary = fieldDefOn(fields, `${ch}2`) !== undefined
   if (hasSecondary) return null
   const scaleType = def ? positionalScaleType(mark, def) : undefined
   const offsetType = offDef ? offsetScaleTypeOf(offDef, mark) : undefined
@@ -8791,7 +8837,7 @@ const binsItself = (def: FieldDef): boolean => !!def.bin && !binDiscrete(def)
 
 function setBinnedRect(update: Record<string, unknown>, ch: 'x' | 'y', def: FieldDef, spec: VLSpec, mark: string, hasSecondary = false): void {
   const geometry = binGeometry(spec, mark)
-  const md = isObject(spec.mark) ? (spec.mark as Record<string, unknown>) : {}
+  const md = specMarkOf(spec)
   const sizeProp = ch === 'x' ? 'width' : 'height'
   // channeldef.ts getBandSize: the mark's own relative band, else the time unit's (config.timeUnitBandSize, 1) or the whole bin
   const markSize = md[sizeProp] ?? (isObject((spec.config as Record<string, unknown> | undefined)?.[mark]) ? ((spec.config as Record<string, Record<string, unknown>>)[mark]!)[sizeProp] : undefined)
@@ -8845,8 +8891,8 @@ function setBinnedRect(update: Record<string, unknown>, ch: 'x' | 'y', def: Fiel
   update[`${ch}2`] = interpolated(bandPositionForBandSize, offsetFor(ch === 'y', offset2))
 }
 function binGeometry(spec: VLSpec, mark: string): { spacing: number; minBandSize: number } {
-  const md = isObject(spec.mark) ? (spec.mark as Record<string, unknown>) : {}
-  const cfg = isObject(spec.config) ? (spec.config as Record<string, unknown>) : {}
+  const md = specMarkOf(spec)
+  const cfg = specConfigOf(spec)
   const cfgType = isObject(cfg[mark]) ? (cfg[mark] as Record<string, unknown>) : {}
   const cfgMark = isObject(cfg.mark) ? (cfg.mark as Record<string, unknown>) : {}
   const pick = (k: string): number | undefined => {
@@ -8905,7 +8951,7 @@ function applyGeoPositions(update: Record<string, unknown>, spec: VLSpec, mark: 
   // that name, whether or not a geopoint transform writes it)
   const prefix = GEO_UNITS.get(spec)?.prefix ?? GEO_NAME_PREFIX.get(spec)
   if (prefix === undefined || mark === 'geoshape') return
-  const enc = isObject(spec.encoding) ? (spec.encoding as Record<string, unknown>) : {}
+  const enc = specEncodingOf(spec)
   const has = (c: string): boolean => enc[c] != null
   if (!has('latitude') && !has('longitude')) return
   const out = (c: string): { field: string } => ({ field: `${prefix}${c}` })
@@ -8946,8 +8992,8 @@ function constantRectPosition(update: Record<string, unknown>, spec: VLSpec, mar
     // (the size of a band is the size channel's when there is one; else it is worked out for a mark with no scale on that axis)
     const sized = isObject(spec.encoding) && (spec.encoding as Record<string, unknown>).size != null
     if (!sized || update[size] === undefined) {
-      const md = isObject(spec.mark) ? (spec.mark as Record<string, unknown>) : {}
-      const cfg = isObject(spec.config) ? (spec.config as Record<string, unknown>) : {}
+      const md = specMarkOf(spec)
+      const cfg = specConfigOf(spec)
       const own = md.size ?? markConfigProp(spec, mark, 'size') ?? (isObject(cfg[mark]) ? (cfg[mark] as Record<string, unknown>).discreteBandSize : undefined)
       update[size] = own !== undefined ? constRef(own) : { value: viewDiscreteStep(spec, size) - 2 }
     }
@@ -9201,7 +9247,7 @@ function literalBody(text: string): string {
 
 /** tooltip / href / description fields (vega-lite mark/encode/tooltip.ts, text.ts). */
 function applyTextualChannels(update: Record<string, unknown>, spec: VLSpec, fields: FieldDef[], normalizedStack: (d: FieldDef) => boolean = () => false): void {
-  const enc = isObject(spec.encoding) ? (spec.encoding as Record<string, unknown>) : {}
+  const enc = specEncodingOf(spec)
   const tooltipTitle = (d: FieldDef): string => {
     // tooltip.ts add(): `fieldDef.title || defaultTitle(fieldDef)` - an empty or null title falls back to the default
     const t = channelTitle(d.title ? d : { ...d, title: undefined })
@@ -9237,7 +9283,7 @@ function applyTextualChannels(update: Record<string, unknown>, spec: VLSpec, fie
     return kv.length ? `{${kv.join(', ')}}` : undefined
   }
   // tooltip (getMarkPropOrConfig: the mark definition, then config.<mark>, then config.mark)
-  const tipCfg = isObject(spec.config) ? (spec.config as Record<string, unknown>) : {}
+  const tipCfg = specConfigOf(spec)
   // tooltip.ts tooltipData: the formats are the config's overlaid by config.tooltipFormat
   const tipSpec: VLSpec = isObject(tipCfg.tooltipFormat) ? { ...spec, config: { ...tipCfg, ...tipCfg.tooltipFormat } } : spec
   const tipMark = isObject(spec.mark) ? String((spec.mark as Record<string, unknown>).type) : String(spec.mark)
@@ -9264,14 +9310,14 @@ function applyTextualChannels(update: Record<string, unknown>, spec: VLSpec, fie
   }
   // href / description
   for (const ch of ['href', 'description', 'url'] as const) {
-    const d = fields.find((f) => f.channel === ch)
+    const d = fieldOn(fields, ch)
     if (d && isObject(enc[ch]) && ((enc[ch] as Record<string, unknown>).field !== undefined || d.datumOnly)) update[ch] = { signal: fieldTextExpr(d, { lineBreaks: false, spec }) }
   }
   // description (vega-lite mark/encode/aria.ts): the channel (above), else the mark's / config's own, else a summary of
   // the encoded fields, `title: text; title: text` -- the screen-reader text of every item
   if (update.description === undefined && !isObject(enc.description)) {
     const mt = isObject(spec.mark) ? String((spec.mark as Record<string, unknown>).type) : String(spec.mark)
-    const cfg = isObject(spec.config) ? (spec.config as Record<string, unknown>) : {}
+    const cfg = specConfigOf(spec)
     const pick = (prop: string): unknown => getMarkPropOrConfig(spec, mt, prop)
     if (pick('aria') !== false) {
       const own = pick('description')
@@ -9311,7 +9357,7 @@ const NON_POSITION_CHANNELS = new Set(['color', 'fill', 'stroke', 'opacity', 'fi
 
 /** vega-lite defaultFilled: every mark but point, line and rule is filled unless configured. */
 function markIsFilled(spec: VLSpec, mark: string): boolean {
-  const md = isObject(spec.mark) ? (spec.mark as Record<string, unknown>) : undefined
+  const md = markDefOf(spec)
   // vega-lite defaultFilled: a unit drawing a graticule is unfilled unless its mark def says otherwise
   if ((GRATICULE_UNITS.has(spec) || isGraticuleData(spec.data)) && typeof md?.filled !== 'boolean') return false
   const v = md?.filled ?? markConfigProp(spec, mark, 'filled')
@@ -9349,7 +9395,7 @@ function conditionEntries(spec: VLSpec, fields: FieldDef[], channel: string, def
     const entry: Record<string, unknown> = { test: conditionTest(spec, c) }
     if (c.value !== undefined) entry.value = c.value
     else if (c.field !== undefined || c.aggregate === 'count') {
-      const target = fields.find((f) => f.channel === channel && !f.datumOnly)
+      const target = notDatumOn(fields, channel)
       if (!target) throw new VLCompileError(`encoding.${channel}.condition: the conditional field has no scale`)
       const cf = c.field === undefined ? '__count' : flatField(String(c.field)).key
       if (cf !== target.field && !target.fromCondition) {
@@ -9379,7 +9425,7 @@ function withConditions(entries: Record<string, unknown>[], main: Record<string,
 }
 
 function applyNonPositionConstants(update: Record<string, unknown>, spec: VLSpec, fields: FieldDef[], mark: string): void {
-  const enc = isObject(spec.encoding) ? (spec.encoding as Record<string, unknown>) : {}
+  const enc = specEncodingOf(spec)
   const filled = markIsFilled(spec, mark)
   for (const [channel, def] of Object.entries(enc)) {
     // (the paint channels are the mark's paint: markPaint)
@@ -9425,8 +9471,8 @@ function constRef(v: unknown): Record<string, unknown> {
  * (`color` for the property the colour paints; none for the other).
  */
 function paintSource(spec: VLSpec, mark: string): (prop: string | undefined, vg: 'fill' | 'stroke', ownOnly: boolean) => unknown {
-  const md = isObject(spec.mark) ? (spec.mark as Record<string, unknown>) : {}
-  const cfg = isObject(spec.config) ? (spec.config as Record<string, unknown>) : {}
+  const md = specMarkOf(spec)
+  const cfg = specConfigOf(spec)
   const ofType = isObject(cfg[mark]) ? (cfg[mark] as Record<string, unknown>) : {}
   const ofMark = isObject(cfg.mark) ? (cfg.mark as Record<string, unknown>) : {}
   // (vega-lite's default config: config.mark.color, and a black colour on rules and text that config.mark.color does not reach)
@@ -9444,7 +9490,7 @@ function paintSource(spec: VLSpec, mark: string): (prop: string | undefined, vg:
 
 /** config.mark.color, vega-lite's default (#4c78a8) unless the config gives another. */
 function configMarkColor(spec: VLSpec): unknown {
-  const cfg = isObject(spec.config) ? (spec.config as Record<string, unknown>) : {}
+  const cfg = specConfigOf(spec)
   const ofMark = isObject(cfg.mark) ? (cfg.mark as Record<string, unknown>) : {}
   return ofMark.color === undefined ? C.blue : ofMark.color
 }
@@ -9459,13 +9505,13 @@ function paintChannelRef(spec: VLSpec, fields: FieldDef[], channel: PaintChannel
   const main = own === undefined || !own.field
     ? (def.value !== undefined ? constRef(def.value) : fallback)
     : own.datumOnly ? { scale: channel, ...datumValueRef(own.datum) }
-      : own.noScale ? { field: aggFieldName(own) } : { scale: channel, field: aggFieldName(own) }
+      : own.noScale ? { field: aggFieldName(own) } : fieldRef(channel, own)
   return withConditions(conditionEntries(spec, fields, channel, def), main)
 }
 
 /** The fill and stroke a unit's mark is painted with, the mark filled or not as `filled` says. */
 function markPaint(spec: VLSpec, mark: string, fields: FieldDef[], filled: boolean): Paint {
-  const enc = isObject(spec.encoding) ? (spec.encoding as Record<string, unknown>) : {}
+  const enc = specEncodingOf(spec)
   const source = paintSource(spec, mark)
   const defaultFill = source(filled ? 'color' : undefined, 'fill', false) ?? (filled ? configMarkColor(spec) : undefined) ?? (TRANSPARENT_FILL_MARKS.has(mark) ? 'transparent' : undefined)
   const defaultStroke = source(filled ? undefined : 'color', 'stroke', false) ?? (filled ? undefined : configMarkColor(spec))
@@ -9528,7 +9574,7 @@ function ignoreMarkPropsVegaLiteIgnores(markDef: Record<string, unknown>, mark: 
 const GEO_DEF_KEYS_IGNORED = ['scale', 'axis', 'legend', 'stack', 'impute', 'band', 'condition', 'bandPosition'] as const
 function ignoreUnreadGeoParts(enc: Record<string, unknown>): void {
   for (const ch of GEO_POSITION_CHANNELS) {
-    const def = peek(() => enc[ch])
+    const def = peekKey(enc, ch)
     if (!isObject(def)) continue
     const placed = peek(() => def.field !== undefined || def.datum !== undefined || def.aggregate === 'count')
     if (!placed) {
@@ -9537,9 +9583,9 @@ function ignoreUnreadGeoParts(enc: Record<string, unknown>): void {
     }
     for (const k of GEO_DEF_KEYS_IGNORED) ignore(def, k, 'a longitude / latitude is projected raw')
     // (a sort array makes the field ordinal, read as on any channel; any other sort orders nothing that is projected)
-    if (!Array.isArray(peek(() => def.sort))) ignore(def, 'sort', 'a longitude / latitude is projected raw')
-    const bin = peek(() => def.bin)
-    if (bin === 'binned' || (isObject(bin) && peek(() => bin.binned) === true)) ignore(def, 'bin', 'pre-binned data changes nothing on a longitude / latitude')
+    if (!Array.isArray(peekKey(def, 'sort'))) ignore(def, 'sort', 'a longitude / latitude is projected raw')
+    const bin = peekKey(def, 'bin')
+    if (bin === 'binned' || (isObject(bin) && peekKey(bin, 'binned') === true)) ignore(def, 'bin', 'pre-binned data changes nothing on a longitude / latitude')
   }
 }
 
@@ -9562,19 +9608,19 @@ export const HEADER_IGNORED_ON: ReadonlySet<string> = new Set([
 function ignoreUnreadChannelParts(enc: Record<string, unknown>): void {
   for (const ch of Object.keys(enc)) {
     if (!HEADER_IGNORED_ON.has(ch)) continue
-    const def = peek(() => enc[ch])
+    const def = peekKey(enc, ch)
     for (const d of Array.isArray(def) ? def : [def]) if (isObject(d)) ignore(d, 'header', 'a header belongs to a facet channel')
   }
   for (const ch of PLACING_CHANNELS) {
-    const def = peek(() => enc[ch])
+    const def = peekKey(enc, ch)
     if (!isObject(def)) continue
     const placed = peek(() => def.field !== undefined || def.datum !== undefined || def.value !== undefined || def.aggregate === 'count')
     if (placed) ignore(def, 'condition', 'a position takes no condition')
   }
-  const key = peek(() => enc.key)
+  const key = peekKey(enc, 'key')
   if (isObject(key)) for (const k of ['value', 'condition']) ignore(key, k, 'a key is a field')
   // (mark.ts getSort: an order is a field, a list of fields, or a null / false value; a condition orders nothing)
-  const order = peek(() => enc.order)
+  const order = peekKey(enc, 'order')
   if (isObject(order)) ignore(order, 'condition', 'an order takes no condition')
 }
 
@@ -9623,7 +9669,7 @@ const isPathMark = (mark: string): boolean => mark === 'line' || mark === 'area'
 
 /** The mark's `invalid` mode (markDef, then config[mark], then config.mark), normalized. */
 function invalidModeOf(spec: VLSpec, mark: string): InvalidMode {
-  const cfg = isObject(spec.config) ? (spec.config as Record<string, unknown>) : {}
+  const cfg = specConfigOf(spec)
   const blocks = [isObject(spec.mark) ? spec.mark : {}, isObject(cfg[mark]) ? cfg[mark] : {}, isObject(cfg.mark) ? cfg.mark : {}] as Record<string, unknown>[]
   const raw = blocks.find((blk) => blk.invalid !== undefined)?.invalid
   if (raw === undefined || raw === 'break-paths-show-path-domains') return isPathMark(mark) ? 'break-paths-show-domains' : 'filter'
@@ -9893,8 +9939,8 @@ function rootNamePrefix(spec: VLSpec): string {
 /** The projection component of one unit, and the geo facts its transforms and mark need. */
 function unitProjection(spec: VLSpec, prefix: string, handle: object): ProjectionComponent | undefined {
   const mark = typeof spec.mark === 'string' ? spec.mark : (spec.mark as Record<string, unknown>).type as string
-  const encoding = isObject(spec.encoding) ? (spec.encoding as Record<string, unknown>) : {}
-  const config = isObject(spec.config) ? (spec.config as Record<string, unknown>) : undefined
+  const encoding = specEncodingOf(spec)
+  const config = userConfigOf(spec)
   const unit: GeoUnit = {
     mark,
     encoding,
@@ -10044,7 +10090,7 @@ function compileUnitView(spec: VLSpec, ctx: CompileCtx): VLSpec {
   const markSize = isObject(markRaw) ? (markRaw.size as number | undefined) : undefined
   if (isGraticuleData(spec.data)) GRATICULE_UNITS.add(spec)
   initUnitEncoding(spec, mark)
-  const encoding = isObject(spec.encoding) ? (spec.encoding as Record<string, unknown>) : {}
+  const encoding = specEncodingOf(spec)
   const fields = parseEncodingFields(encoding, spec.config, markRaw)
 
   // orientation (bar/area/rule/tick): vertical unless the y channel is discrete
@@ -10064,13 +10110,13 @@ function compileUnitView(spec: VLSpec, ctx: CompileCtx): VLSpec {
   const data = buildData(spec, fields, mark, orient, undefined, ctx)
   // animation: the selection's frame filter leaves the main dataset for the `_curr` dataset the marks read
   const timerSel = unitSel ? Object.values(unitSel.cmpts).find(isTimerSelection) : undefined
-  const hasTimeChannel = fields.some((f) => f.channel === 'time')
+  const hasTimeChannel = hasFieldOn(fields, 'time')
   const animation = timerSel ? extractFrameFilter(data, timerSel.name) : undefined
   // vega-lite's default sizing: continuous dimensions get 300, discrete
   // dimensions size from the band step (bandspace(domain length) * step)
   // (a position without a scale sizes its view as one with no position does)
-  const xDefS = fields.find((f) => f.channel === 'x' && !f.noScale)
-  const yDefS = fields.find((f) => f.channel === 'y' && !f.noScale)
+  const xDefS = scaledOn(fields, 'x')
+  const yDefS = scaledOn(fields, 'y')
   const wSpec = sizeSpec(spec.width)
   const hSpec = sizeSpec(spec.height)
   const continuousDefault = mark === 'arc' || hasProjection(mark, encoding)
@@ -10082,7 +10128,7 @@ function compileUnitView(spec: VLSpec, ctx: CompileCtx): VLSpec {
   const height: unknown = 'fixed' in hPlan ? hPlan.fixed : 0
 
   const out: Record<string, unknown> = {}
-  const userConfig = isObject(spec.config) ? (spec.config as Record<string, unknown>) : undefined
+  const userConfig = userConfigOf(spec)
   if (spec.$schema) out.$schema = VEGA_SCHEMA
   // A clipped view cannot grow to contain overflowing guides: vega's
   // autosize-pad then measures only the (clipped) group, i.e. the plain view
@@ -10146,7 +10192,7 @@ function compileUnitView(spec: VLSpec, ctx: CompileCtx): VLSpec {
   }
   out.marks = builtMarks
   out.scales = buildScales(spec, fields, mark, orient, scaleDataName, wSpec, hSpec, data.seriesFields, pd.rawName)
-  applyScaleConfig(out.scales as ScaleSpec[], isObject(spec.config) ? (spec.config as Record<string, unknown>) : undefined)
+  applyScaleConfig(out.scales as ScaleSpec[], userConfigOf(spec))
   resolveZeroOrMin(builtMarks, out.scales as ScaleSpec[])
   showInvalidValues(spec, fields, mark, out.scales as ScaleSpec[], builtMarks)
   applyDomainUnion(fields, out.scales as ScaleSpec[])
@@ -10186,7 +10232,7 @@ const PRE_FILTER_UNITS = new WeakSet<object>()
 
 /** Legends of one unit: mark-def and config paint propagate onto the legend symbols. */
 function buildUnitLegends(spec: VLSpec, fields: FieldDef[], mark: string, markRaw: unknown): Record<string, unknown>[] {
-  const userConfig = isObject(spec.config) ? (spec.config as Record<string, unknown>) : undefined
+  const userConfig = userConfigOf(spec)
   // legend/encode.ts getMaxValue(encoding.opacity) ?? markDef.opacity: the largest opacity the channel can produce
   // (its value and the values of its conditions) is the opacity of the legend's symbols
   const opacityChannel = isObject(spec.encoding) ? (spec.encoding as Record<string, unknown>).opacity : undefined
@@ -10224,7 +10270,7 @@ function buildUnitLegends(spec: VLSpec, fields: FieldDef[], mark: string, markRa
 
 /** legend/properties.ts defaultSymbolType: a constant shape (a value def or its first condition's value, else the mark's) is every non-shape legend's symbol. */
 function constantShape(spec: VLSpec, markRaw: unknown): string | { signal: string } | undefined {
-  const enc = isObject(spec.encoding) ? (spec.encoding as Record<string, unknown>) : {}
+  const enc = specEncodingOf(spec)
   const d = enc.shape
   const own = isObject(d) && d.field === undefined && d.datum === undefined && typeof d.value === 'string' ? d.value : undefined
   const md = isObject(markRaw) ? markRaw : {}
@@ -10252,8 +10298,8 @@ function firstConditionValue(def: unknown): unknown {
  * property that only conditions paint takes the first value they give. The symbols carry the mark's opacity.
  */
 function legendSymbolPaint(spec: VLSpec, mark: string, fields: FieldDef[], channel: string, userLegend: Record<string, unknown>, channelOpacity: number | { signal: string } | undefined): Record<string, unknown> {
-  const enc = isObject(spec.encoding) ? (spec.encoding as Record<string, unknown>) : {}
-  const md = isObject(spec.mark) ? (spec.mark as Record<string, unknown>) : {}
+  const enc = specEncodingOf(spec)
+  const md = specMarkOf(spec)
   const cfgLegend = isObject(spec.config) && isObject((spec.config as Record<string, unknown>).legend) ? ((spec.config as Record<string, unknown>).legend as Record<string, unknown>) : {}
   const filled = markIsFilled(spec, mark) && mark !== 'trail'
   const out: Record<string, unknown> = {}
@@ -10375,7 +10421,7 @@ function prepareUnitSelections(
     throw new VLCompileError('mark.point / mark.line (a path mark with an overlay) cannot carry selection parameters: vega-lite splits it into layers; write the layers')
   }
   const extents = new Map<string, { param: string; field?: string; encoding?: string }>()
-  const fieldOf = (channel: string): FieldDef | undefined => fields.find((f) => f.channel === channel && f.field && !f.datumOnly)
+  const fieldOf = (channel: string): FieldDef | undefined => namedFieldOn(fields, channel)
   const unit: SelUnit = {
     name: opts.unitName,
     getName: (text) => varName((opts.unitName ? `${opts.unitName}_` : '') + text),
@@ -10414,7 +10460,7 @@ function prepareUnitSelections(
     nested: ctx.compositeDepth > 0,
     ...(ctx.facetFields.length ? { facetFields: ctx.facetFields } : {}),
     mark,
-    hasProjection: hasProjection(mark, isObject(spec.encoding) ? (spec.encoding as Record<string, unknown>) : {}),
+    hasProjection: hasProjection(mark, specEncodingOf(spec)),
     // (the projection's final name: a layer that took the unit's over, a composite that merged it, are known once the view is assembled)
     projectionName: () => finalProjectionName(GEO_UNITS.get(spec)?.component) ?? 'projection',
     firstMarkName: varName((opts.unitName ? `${opts.unitName}_` : '') + 'marks'),
@@ -10576,8 +10622,8 @@ function applyScaleExtents(sel: UnitSel | undefined, scales: ScaleSpec[], scaleN
  * its own, draws a geoshape, or has a tooltip (an encoding or the mark definition's).
  */
 function interactiveUnit(spec: VLSpec, mark: string, fields: FieldDef[], hasSelections: boolean): boolean {
-  const md = isObject(spec.mark) ? (spec.mark as Record<string, unknown>) : {}
-  return hasSelections || mark === 'geoshape' || fields.some((f) => f.channel === 'tooltip') || Boolean(md.tooltip)
+  const md = specMarkOf(spec)
+  return hasSelections || mark === 'geoshape' || hasFieldOn(fields, 'tooltip') || Boolean(md.tooltip)
 }
 
 /** mark.ts: the `interactive` flag, and `clip` for scales that follow a selection, on a unit's main marks. */
@@ -10669,7 +10715,7 @@ function applyLegendSelectionsOf(legends: Record<string, unknown>[], fields: Fie
     const key = LEGEND_SCALE_KEYS.find((k) => typeof lg[k] === 'string')
     if (!key) continue
     const channel = String(lg[key]) // the legend's scale is named after its channel
-    const def = fields.find((f) => f.channel === channel && f.field && !f.datumOnly)
+    const def = namedFieldOn(fields, channel)
     if (!def) continue
     const names = interactiveLegendSelections(cmpts, def.channel, def.source)
     if (names.length) applyLegendSelections(lg, def, names, unselected)

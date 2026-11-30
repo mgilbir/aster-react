@@ -15,7 +15,7 @@ import { renameDataRefs, renameExpr, renameFragment } from './embed.js'
 import { EXPRESSION_KEYS } from './embed.js'
 import { tokenize } from './expr-tokens.js'
 import { isRows, sameData, stringifyWithoutRows } from './rows.js'
-import { VLCompileError, isObj } from './names.js'
+import { VLCompileError, defineData, isObj } from './names.js'
 
 type Obj = Record<string, unknown>
 
@@ -599,7 +599,7 @@ function mergeFormats(later: Obj, earlier: Obj): Obj {
   const out: Obj = { ...later }
   for (const [k, v] of Object.entries(earlier)) {
     const value = isObj(v) && isObj(out[k]) ? mergeFormats(out[k] as Obj, v) : v
-    Object.defineProperty(out, k, { value, writable: true, enumerable: true, configurable: true })
+    defineData(out, k, value)
   }
   return out
 }

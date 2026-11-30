@@ -6,7 +6,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import { compile } from '../src/index.js'
-import { consumeAll, consumeWalks, ignore, withConsumption } from '../src/consume.js'
+import { arm, consumeAll, consumeWalks, derive, ignore, peek, unconsumedPaths, withConsumption } from '../src/consume.js'
 import { namesReadCount, refuseUndeclaredNames } from '../src/declared.js'
 import { dict } from '../src/names.js'
 import { cloneSpecStructure } from '../src/rows.js'
@@ -53,6 +53,28 @@ describe('the consumption check walks only what holds something', () => {
       expect(consumeWalks() - before).toBe(0)
       consumeAll({ x: 1 })
       expect(consumeWalks() - before).toBe(1)
+    })
+  })
+})
+
+describe('the consumption check pays once per property', () => {
+  it('ignoring a property an object does not have reads nothing of the object', () => {
+    const reads: PropertyKey[] = []
+    const o = new Proxy(Object.assign(dict(), { a: 1 }), { get: (t, k, r) => { reads.push(k); return Reflect.get(t, k, r) } })
+    withConsumption(() => ignore(o, 'header', 'absent'))
+    expect(reads.filter((k) => k === 'header')).toEqual([])
+  })
+  it('a copy of a property is plain data once it has been read outside a peek (later reads go through no accessor)', () => {
+    withConsumption(() => {
+      const o = Object.assign(dict(), { mark: 'point', opacity: 0.5 })
+      const copy = derive(arm(o, () => false))
+      expect(Object.getOwnPropertyDescriptor(copy, 'mark')!.get).toBeDefined()
+      peek(() => copy.mark)
+      expect(Object.getOwnPropertyDescriptor(copy, 'mark')!.get).toBeDefined()
+      expect(copy.mark).toBe('point')
+      expect(Object.getOwnPropertyDescriptor(copy, 'mark')!.get).toBeUndefined()
+      expect(copy.mark).toBe('point')
+      expect(unconsumedPaths()).toEqual(['opacity'])
     })
   })
 })
