@@ -272,7 +272,25 @@ function hostTimeZone(): string {
  * then, so it is part of every such key.
  */
 export function formatEnvironmentKey(): string {
-  return `${localeStamp()}\u0001${hostTimeZone()}`
+  return `${localeStamp()}\u0001${zoneScope > 0 ? (scopedZone ??= hostTimeZone()) : hostTimeZone()}`
+}
+
+/** Open `withOneTimeZoneReading` calls, and the zone read in the outermost one (read on first use). */
+let zoneScope = 0
+let scopedZone: string | undefined
+
+/**
+ * Run `fn` (one evaluation) reading the host's time zone at most once: every key it makes (the session's, each pass's, a kept mark's)
+ * names the zone it was read in at the first of them. The zone is the host's to change between evaluations, never inside one, and
+ * reading it costs a few microseconds (a date written as text), which an evaluation would otherwise pay for each of its keys.
+ */
+export function withOneTimeZoneReading<T>(fn: () => T): T {
+  if (zoneScope++ === 0) scopedZone = undefined
+  try {
+    return fn()
+  } finally {
+    if (--zoneScope === 0) scopedZone = undefined
+  }
 }
 
 /** A chart's own locale (`config.locale`): a number half, a time half, or both, as vega-view reads `spec.locale`. */

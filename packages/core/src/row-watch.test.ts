@@ -87,6 +87,24 @@ describe('a row changed in place warns once per chart and dataset', () => {
     stream.close()
   })
 
+  it('a stream: the rows of the spec it was made from, changed in place, warn before a flush refused for its limits fails', () => {
+    const { warnings, logger } = logged()
+    const values = rows(10)
+    const stream = createChartStream(spec(values), { initial: { logger } })
+    stream.flush()
+    values[0]!.v = 42
+    stream.push({ limits: { notALimit: 1 } as never })
+    const seen: number[] = []
+    expect(() => { try { stream.flush() } finally { seen.push(warnings.length) } }).toThrow()
+    // (the warning was given by the time the refusal reached the host, and only once: the next flush says nothing more)
+    expect(seen).toEqual([1])
+    expect(warnings[0]).toMatch(/dataset "t"/)
+    stream.discard()
+    stream.flush()
+    expect(warnings).toHaveLength(1)
+    stream.close()
+  })
+
   it('two datasets changed in place: one warning each', () => {
     const { warnings, logger } = logged()
     const session = createChartSession()

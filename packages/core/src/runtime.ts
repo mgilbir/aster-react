@@ -5062,6 +5062,10 @@ function buildDatasetsOf(ctx: EvalContext, inputData: Record<string, unknown[]>)
   // The params this build pass runs under: cached pipeline state is only valid
   // for the identical context (any signal/size/override change re-derives).
   const passFp = ctxFpOf(ctx)
+  // (what every signal holds as the pass starts, and the memos keyed on it: see the end of the pass)
+  const keyedOn = Object.entries(ctx.signalParams)
+  const readsMemoAtStart = ctx.readsMemo
+  const epochAtStart = expressionRegistryEpoch()
 
   const build = (name: string, seen: Set<string>): Row[] => {
     ctx.checkDeadline?.('dataset build')
@@ -5341,9 +5345,16 @@ function buildDatasetsOf(ctx: EvalContext, inputData: Record<string, unknown[]>)
   } finally {
     ctx.buildOnDemand = undefined
   }
-  // Transforms (extent, bin with a signal output) may have written signals.
-  ctx.fpMemo = undefined
-  ctx.readsMemo = undefined
+  // Transforms (extent, bin with a signal output) may have written signals: what was keyed on the signals is kept only when no write
+  // site cleared it during the pass and every signal still holds the very value it held when the pass started (a transform writes a
+  // signal by assigning it a value; a value assigned again is keyed alike), else it is keyed again.
+  // (and the expression functions registered are those of then: both keys name them)
+  const names = Object.keys(ctx.signalParams)
+  if (ctx.fpMemo !== passFp || ctx.readsMemo !== readsMemoAtStart || expressionRegistryEpoch() !== epochAtStart || names.length !== keyedOn.length
+    || keyedOn.some(([name, value], i) => names[i] !== name || !Object.is(ctx.signalParams[name], value))) {
+    ctx.fpMemo = undefined
+    ctx.readsMemo = undefined
+  }
 }
 
 const copyRows = (rows: readonly Row[]): Row[] => {
@@ -6730,6 +6741,8 @@ function reencodeChannels(mark: CompiledMark, ctx: EvalContext, prevGroup: Scene
   const gen = ctx.gen
   const out = new Array<SceneItem>(record.items.length)
   try {
+    // (each channel's entry read once for the pass, not once per item: see channelResolver)
+    const resolve = record.items.length ? order.map((k) => channelResolver(encode[k], ctx, binding)) : []
     for (let i = 0; i < record.items.length; i++) {
       const before = record.items[i]! as unknown as Record<string, unknown>
       const datum = before.datum as Row
@@ -6738,7 +6751,7 @@ function reencodeChannels(mark: CompiledMark, ctx: EvalContext, prevGroup: Scene
       for (let c = 0; c < order.length; c++) {
         const k = order[c]!
         // (a link as the policy makes it, as a whole encode makes it: `vetItemUrls`)
-        const v = k === 'href' ? vetLink(resolveEncodeProperty(encode[k], datum, ctx, binding), ctx) : resolveEncodeProperty(encode[k], datum, ctx, binding)
+        const v = k === 'href' ? vetLink(resolve[c]!(datum), ctx) : resolve[c]!(datum)
         if ((v === undefined) !== (before[k] === undefined) || (v === undefined) !== !(k in before)) { whole = true; break }
         if (Object.is(v, before[k])) continue
         if (copy === undefined) copy = { ...before }
@@ -6763,6 +6776,22 @@ function reencodeChannels(mark: CompiledMark, ctx: EvalContext, prevGroup: Scene
   }
   if (ctx.markGradients) ctx.markGradients.partial = true
   return out
+}
+
+/**
+ * What `resolveEncodeProperty(spec, datum, ctx, binding)` gives each item of one pass, as a function of the datum. An entry that is a
+ * signal alone (`{signal: 'size'}`) is that expression evaluated with the item's datum, as `resolveEncodeValueInternal` evaluates it:
+ * the entry is read, and its expression looked up, once for the pass (a signal write re-encodes such a channel on every item). Any
+ * other entry is resolved as before.
+ */
+function channelResolver(spec: EncodeValue | EncodeValue[] | undefined, ctx: EvalContext, binding: EncodeBinding | undefined): (datum: Row) => unknown {
+  const signal = (spec as { signal?: unknown } | undefined)?.signal
+  // (every own name, enumerable or not: the resolver reads any of them)
+  if (typeof signal === 'string' && signal && Object.getPrototypeOf(spec) === Object.prototype && Object.getOwnPropertyNames(spec).length === 1) {
+    const fn = ctx.runtime.expr(signal)
+    return (datum) => fn(datum, ctx.signalParams, undefined, ctx.encodeItem)
+  }
+  return (datum) => resolveEncodeProperty(spec, datum, ctx, binding)
 }
 
 /** Record what each channel of a top-level leaf mark was encoded under (see `reencodeChannels`), when the pass made it whole and clean. */

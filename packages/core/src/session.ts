@@ -27,12 +27,13 @@ import { checkHintShapes, evaluateChartPending, keepsTupleHistory, type DataStab
 import { applyOneWithState } from './incremental-state.js'
 import { optionalPart } from './engine-parts.js'
 import { refId, valueKey } from './fingerprint.js'
-import { formatEnvironmentKey } from './locale.js'
+import { formatEnvironmentKey, withOneTimeZoneReading } from './locale.js'
 import { getTextMetricsProvider } from './text-metrics.js'
 import { expressionRegistryEpoch } from './expression.js'
 import { assertSpecDepthIsPlain, checkSpecLimits, checkSceneLimits, createLimitClock, withLimits, activeMeter } from './limits.js'
 import { diffRows, type DataPulse } from './pulse.js'
 import { checkChartRows } from './row-watch.js'
+import type { Logger } from './logger.js'
 import type { CompiledChart, RuntimeInput, SceneRoot, VgSpec } from './types.js'
 
 /**
@@ -304,10 +305,10 @@ function metaKeyOf(skeleton: string, input: RuntimeInput): string {
 }
 
 /** Fingerprint a spec + input for the no-op cache (skeleton + data refs + size/signals). */
-function fingerprint(spec: VgSpec, input: RuntimeInput, skeleton: string = skeletonOf(spec)): string {
+function fingerprint(spec: VgSpec, input: RuntimeInput, skeleton: string = skeletonOf(spec), metaKey: string = metaKeyOf(skeleton, input)): string {
   const parts: string[] = []
   dataKeyOf(spec, input, parts)
-  return `${metaKeyOf(skeleton, input)}\u0000${parts.join('\u0001')}`
+  return `${metaKey}\u0000${parts.join('\u0001')}`
 }
 
 /** The inputs that describe one call's changes, or its data: a `change` does not carry them over from the last evaluation. */
@@ -354,6 +355,38 @@ export interface ChartSessionOptions {
   runningView?: boolean
 }
 
+/** The rows a stream's host spec holds, to be watched by the evaluation about to start (see `evaluateWatchingHostRows`). */
+interface HostRows { owner: object; spec: unknown; input: { logger?: Logger } }
+let hostRows: HostRows | undefined
+
+/**
+ * `session.evaluate(spec, input)`, with the rows of `host.spec` -- the spec a stream was made from, which the stream evaluates a copy of --
+ * looked at by the development row watch (row-watch.ts) under `host.owner`, as the evaluation's own rows are, just before them and
+ * under the same check of the build: a stream's flush reads the environment once. Internal (stream.ts).
+ */
+export function evaluateWatchingHostRows(session: ChartSession, spec: VgSpec, input: RuntimeInput, host: HostRows): SceneRoot {
+  hostRows = host
+  try {
+    return session.evaluate(spec, input)
+  } catch (e) {
+    // (refused before it looked at the rows -- invalid limits: they are looked at now, so a warning comes before the error, as it
+    // always has for a stream's flush)
+    if (hostRows !== undefined) {
+      try {
+        if (process.env.NODE_ENV !== 'production') checkChartRows(host.owner, host.spec, host.input)
+      } catch (err) {
+        if (typeof process !== 'undefined') throw err
+      }
+    }
+    throw e
+  } finally {
+    hostRows = undefined
+  }
+}
+
+/** What a session that is no running view adds to an evaluation's input (see `continued`): nothing. */
+const NOTHING_RETAINED: Partial<RuntimeInput> = Object.freeze({})
+
 /** What each session's last evaluation compiled and drew (see `lastEvaluation`). */
 const lastOfSession = new WeakMap<ChartSession, () => { chart: CompiledChart; scene: SceneRoot } | null>()
 
@@ -376,6 +409,8 @@ export function createChartSession(options: ChartSessionOptions = {}): ChartSess
    */
   let lastSize = ''
   const continued = (scene: SceneRoot | null, input: RuntimeInput): Partial<RuntimeInput> => {
+    // (only a running view continues a scene: another session never reads the size it was given last)
+    if (!running) return NOTHING_RETAINED
     const size = `${valueKey(input.width)}|${valueKey(input.height)}|${valueKey(input.measuredSize)}|${valueKey(input.containerSize)}`
     const same = size === lastSize
     lastSize = size
@@ -501,9 +536,15 @@ export function createChartSession(options: ChartSessionOptions = {}): ChartSess
 
   const evaluateOnce = (spec: VgSpec, input: RuntimeInput = {}): SceneRoot => {
     const clock = activeMeter()?.clock ?? createLimitClock(input.limits)
-    // (development builds: rows changed in place since the last evaluation are warned about, see row-watch.ts)
+    // (development builds: rows changed in place since the last evaluation are warned about, see row-watch.ts; a stream's flush has
+    // the rows of its host's spec looked at first, under the same check: see `evaluateWatchingHostRows`)
+    const host = hostRows
+    hostRows = undefined
     try {
-      if (process.env.NODE_ENV !== 'production') checkChartRows(session, spec, input as never)
+      if (process.env.NODE_ENV !== 'production') {
+        if (host !== undefined) checkChartRows(host.owner, host.spec, host.input)
+        checkChartRows(session, spec, input as never)
+      }
     } catch (e) {
       if (typeof process !== 'undefined') throw e
     }
@@ -514,7 +555,8 @@ export function createChartSession(options: ChartSessionOptions = {}): ChartSess
     const again = lastSpec !== null && spec === lastSpec && !lastSkeleton.startsWith(UNCACHEABLE) && isDeepFrozen(spec)
     const skeleton = again ? lastSkeleton : skeletonOf(spec)
     const metaKey = metaKeyOf(skeleton, input)
-    const key = fingerprint(spec, input, skeleton)
+    // (the key of everything but the data is the one just made: it is made once per evaluation)
+    const key = fingerprint(spec, input, skeleton, metaKey)
     const currentRaw = rawDatasets(spec, input)
     const { input: effectiveInput, pulse } = withAutoPulse(input, currentRaw)
     // An explicit change description (per-datum changeset, pulse, or a named
@@ -598,19 +640,24 @@ export function createChartSession(options: ChartSessionOptions = {}): ChartSess
     lastScene = pending.scene
     // Every key follows the state that was just committed, or the no-op cache
     // would serve a scene built for different inputs.
-    lastKey = fingerprint(lastSpec, { ...effectiveInput, data: dataInput(currentRaw) }, lastSkeleton)
+    const keyInput = { ...effectiveInput, data: dataInput(currentRaw) }
     lastMetaKey = metaKeyOf(lastSkeleton, effectiveInput)
+    // (`keyInput` differs from `effectiveInput` in its data only, which the meta key does not read)
+    lastKey = fingerprint(lastSpec, keyInput, lastSkeleton, lastMetaKey)
     lastRaw = currentRaw
     lastPulse = pulse
     return lastScene
   }
 
   const session: ChartSession = {
-    evaluate: (spec, input = {}) => { assertSpecObject(spec, 'ChartSession.evaluate'); return withLimits(input.limits, () => evaluateOnce(spec, input)) },
+    evaluate: (spec, input = {}) => {
+      assertSpecObject(spec, 'ChartSession.evaluate')
+      return withOneTimeZoneReading(() => withLimits(input.limits, () => evaluateOnce(spec, input)))
+    },
     change: (given = {}) => {
       // (the limits too: a change after an evaluation under limits runs under them, unless it gives its own)
       const input = withSettings(lastSettings, given)
-      return withLimits(input.limits, () => changeOnce(input))
+      return withOneTimeZoneReading(() => withLimits(input.limits, () => changeOnce(input)))
     },
     pulse: () => lastPulse,
   }
