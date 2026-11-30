@@ -457,7 +457,9 @@ function disjointSymbolRun(items: SceneItem[], from: number, chunkSize: number, 
   let layers: SymbolLayers
   if (resume !== undefined) layers = resume.layers!
   else {
-    layers = RUN_LAYERS ??= new SymbolLayers()
+    // (the layers this run kept last time, which this build replaces, else the scratch ones)
+    const kept = cached?.layered?.layers
+    layers = kept != null ? kept : (RUN_LAYERS ??= new SymbolLayers())
     layers.reset(chunkSize, items.length - from)
   }
   const before = resume !== undefined ? resume.sizes : []
@@ -491,6 +493,7 @@ function disjointSymbolRun(items: SceneItem[], from: number, chunkSize: number, 
   // (a run that reached the end keeps its layers for an append to fill; the scratch layers then belong to it)
   const open = to === items.length
   if (open && layers === RUN_LAYERS) RUN_LAYERS = null
+  else if (!open && RUN_LAYERS === null) RUN_LAYERS = layers
   const layered: LayeredRun = { layers: open ? layers : null, stop: items[to], sizes, firsts, ds, descs }
   chunks.set(from, { from, to, first, last: items[to - 1]!, desc: descs[0]!, gen: CURRENT_GEN, stamped, d: '', open: false, layered })
   return to
