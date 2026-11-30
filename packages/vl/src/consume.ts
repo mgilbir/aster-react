@@ -415,10 +415,18 @@ export function ignoreUnread(obj: Obj, why: string, only?: readonly string[]): v
   }
 }
 
+/** How many walks `consumeAll` has made (a test counts them: a value with nothing below it takes none). */
+export function consumeWalks(): number {
+  return walks
+}
+let walks = 0
+
 /** Consume everything below `node`: it is forwarded to Vega as it is. */
 export function consumeAll(node: unknown): void {
   const t = active
-  if (t === undefined) return
+  // (a value that holds nothing - most of what `ignore` is given is absent or a scalar - has nothing below it to consume)
+  if (t === undefined || node === null || typeof node !== 'object') return
+  walks++
   const seen = new Set<object>()
   const visit = (n: unknown): void => {
     if (n === null || typeof n !== 'object' || seen.has(n)) return

@@ -6,11 +6,10 @@
  * reference) that names a parameter that does not exist is a mistake the compile can say so about, so it does, naming the expression.
  */
 import { nextSolid, prevSolid, tokenize } from './expr-tokens.js'
-import { VLCompileError } from './names.js'
+import { VLCompileError, isObj } from './names.js'
 import { isRows } from './rows.js'
 
 type Obj = Record<string, unknown>
-const isObj = (v: unknown): v is Obj => v !== null && typeof v === 'object' && !Array.isArray(v)
 
 /** What a Vega expression may name without a signal: the root signals every view has, the datum / event / item / parent a scope gives (a group's title reads its parent), and vega's constants. */
 export const GLOBAL_NAMES: ReadonlySet<string> = new Set([
@@ -20,8 +19,37 @@ export const GLOBAL_NAMES: ReadonlySet<string> = new Set([
   'null', 'true', 'false',
 ])
 
-/** Expressions that name nothing but globals (so they are fine whatever the spec declares): kept, bounded, so a text is read once. */
-const GLOBAL_ONLY = new Set<string>()
+/**
+ * The names other than globals that an expression reads, by its text: kept, bounded, so a text is read once (the same text turns up
+ * again - in every dataset a filter is repeated in, and in the next compile of a spec being edited).
+ */
+const NAMES_READ = new Map<string, readonly string[]>()
+const NO_NAMES: readonly string[] = []
+const NAMES_KEPT = 4096
+/** (a longer text is read each time: what is kept stays small) */
+const KEPT_TEXT = 1024
+
+/** `readNames(expr)` without the globals. */
+function namesRead(expr: string): readonly string[] {
+  let names = NAMES_READ.get(expr)
+  if (names !== undefined) return names
+  readCount++
+  const all = readNames(expr)
+  let own: string[] | undefined
+  for (const name of all) if (!GLOBAL_NAMES.has(name)) (own ??= []).push(name)
+  names = own ?? NO_NAMES
+  if (expr.length <= KEPT_TEXT) {
+    if (NAMES_READ.size >= NAMES_KEPT) NAMES_READ.clear()
+    NAMES_READ.set(expr, names)
+  }
+  return names
+}
+
+/** How many expression texts have been read (not found among those kept): a test counts the reads a compile makes. */
+export function namesReadCount(): number {
+  return readCount
+}
+let readCount = 0
 const STRING_LITERAL = /"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/g
 const NAME = /[A-Za-z_$][\w$]*/g
 
@@ -98,37 +126,35 @@ export function declaredSignals(node: unknown, into: Set<string>, inTransform = 
  *
  * One walk of the spec does both jobs: it collects the declared signals and the non-global names the expressions read (with where they
  * were read), and the first read, in the order the walk met them, whose name nothing declares is the one refused. (The path of an
- * expression is made only for a name that is not a global: most expressions read none.)
+ * expression is made only for a name that is not a global: most expressions read none.) `scope`, when given, is called on each scope of
+ * the spec as the walk enters it - the root, and every group mark of a scope's `marks`, a group before the groups below it: compile.ts
+ * checks the names a scope declares there, in the same walk.
  */
-export function refuseUndeclaredNames(out: Obj): void {
+export function refuseUndeclaredNames(out: Obj, scope?: (node: Obj, where: string) => void): void {
   const declared = new Set<string>()
   const reads: Array<{ name: string; expr: string; at: Array<string | number> }> = []
   const segs: Array<string | number> = []
+  // (the walk lists keys with for-in, which reads their values faster than Object.keys over objects of as many shapes as these; an
+  // object of the output inherits Object.prototype, whose keys for-in lists too only once something has added enumerable ones)
+  const inherits = Object.keys(Object.prototype).length > 0
   const check = (expr: string): void => {
-    if (GLOBAL_ONLY.has(expr)) return
-    let globalOnly = true
-    for (const name of readNames(expr)) {
-      if (GLOBAL_NAMES.has(name)) continue
-      globalOnly = false
-      reads.push({ name, expr, at: segs.slice() })
-    }
-    // (the same text turns up again - in every dataset a filter is repeated in, and in the next compile of a spec being edited)
-    if (globalOnly) {
-      if (GLOBAL_ONLY.size >= 4096) GLOBAL_ONLY.clear()
-      GLOBAL_ONLY.add(expr)
-    }
+    for (const name of namesRead(expr)) reads.push({ name, expr, at: segs.slice() })
   }
-  const walk = (node: unknown, inTransform: boolean): void => {
+  // (`scopes`: the node is a scope, or the `marks` of one)
+  const walk = (node: unknown, inTransform: boolean, scopes?: boolean): void => {
     if (Array.isArray(node)) {
       for (let i = 0; i < node.length; i++) {
+        const x = node[i]
         segs.push(i)
-        walk(node[i], inTransform)
+        walk(x, inTransform, scopes && isObj(x) && x.type === 'group')
         segs.pop()
       }
       return
     }
     if (!isObj(node)) return
-    for (const k of Object.keys(node)) {
+    if (scopes) scope!(node, node === out ? 'spec' : typeof node.name === 'string' ? `group "${node.name}"` : 'group')
+    for (const k in node) {
+      if (inherits && !Object.hasOwn(node, k)) continue
       const v = node[k]
       if (k === 'signals' && Array.isArray(v)) for (const sig of v) if (isObj(sig) && typeof sig.name === 'string') declared.add(sig.name)
       if (k === 'signal' && inTransform && typeof v === 'string') declared.add(v)
@@ -146,11 +172,11 @@ export function refuseUndeclaredNames(out: Obj): void {
       } else if (k === 'value' || k === 'default' || k === 'keyvals') {
         // (a literal: `{expr: ...}` here is data a transform or a signal holds, as vega-lite writes it; a signal it declares still counts)
         if (v !== null && typeof v === 'object' && !isRows(v)) declaredSignals(v, declared)
-      } else if (v !== null && typeof v === 'object' && !isRows(v)) walk(v, k === 'transform')
+      } else if (v !== null && typeof v === 'object' && !isRows(v)) walk(v, k === 'transform', scopes && k === 'marks' && Array.isArray(v))
       segs.pop()
     }
   }
-  walk(out, false)
+  walk(out, false, !!scope)
   for (const r of reads) {
     if (declared.has(r.name)) continue
     let where = ''

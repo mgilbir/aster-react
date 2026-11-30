@@ -14,6 +14,9 @@
  *    different inputs from colliding after sanitizing.
  */
 
+/** A plain object: not null, not an array (the one test of the modules of the compiler). */
+export const isObj = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v)
+
 /**
  * The prototype of a `dict`: no string keys at all, and none behind it (its own prototype is null). It only answers a coercion as
  * an ordinary object does (`String(t)` is "[object Object]", `+t` is NaN), so a value of the wrong type in a spec is coerced, as

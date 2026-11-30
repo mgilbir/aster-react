@@ -6,13 +6,13 @@
  * The three share their anatomy: one continuous axis the statistics are of, the other channels every part draws, the parts the mark
  * def and the config switch on and off, and the tooltip that lists the statistics. They differ in the statistics and in the parts.
  */
-import { VLCompileError, dict, genName, guardedPathRef, splitAccessPath } from './names.js'
+import { VLCompileError, dict, genName, guardedPathRef, isObj as isPlain, splitAccessPath } from './names.js'
 import { getTimeUnitParts } from './timeunit.js'
 import { normalizeTimeUnit } from './validate.js'
 import { derive, deriveWithout } from './consume.js'
 
 type Obj = Record<string, any>
-const isObj = (v: unknown): v is Obj => v !== null && typeof v === 'object' && !Array.isArray(v)
+const isObj: (v: unknown) => v is Obj = isPlain
 /**
  * The channel definitions whose `title` is made of the continuous field's name as the spec wrote it (`Max of a\\.b`), not of text the user
  * wrote: the compiler writes such a title into an expression's literal as it does a field's default title (escapes kept, which the literal reads).

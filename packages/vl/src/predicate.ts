@@ -3,11 +3,10 @@
  * of a date that a time unit is compared with. A selection predicate (`param`) is written by the compile context, which knows the
  * selections.
  */
-import { flatAccessRef, VLCompileError } from './names.js'
+import { flatAccessRef, isObj, VLCompileError } from './names.js'
 import { CALENDAR_PARTS, normalizeTimeUnit, timeUnitFieldExpr } from './timeunit.js'
 
 type Obj = Record<string, unknown>
-const isObj = (v: unknown): v is Obj => v !== null && typeof v === 'object' && !Array.isArray(v)
 
 // --- DateTime objects ------------------------------------------------------------------------------------------------------------
 

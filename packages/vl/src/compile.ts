@@ -11,7 +11,7 @@ import { EXPRESSION_KEYS, LEGEND_SCALE_PROPS, relabelUnits, renameDataRefs, rena
 import { refuseUndeclaredNames } from './declared.js'
 import { mergeBins, mergeChainedBins, optimizeData } from './optimize.js'
 import { tokenize } from './expr-tokens.js'
-import { VLCompileError, pushAll, flatField, datumRef as dref, genName, safeKey, splitAccessPath, dict, own, setOwn } from './names.js'
+import { VLCompileError, pushAll, flatField, datumRef as dref, genName, safeKey, splitAccessPath, dict, isObj as isObject, own, setOwn } from './names.js'
 import { validateGeoUnit, validateSpec } from './validate.js'
 import { isLiteralValue } from './schema.js'
 import { cloneSpecStructure, detachRows, isRows, jsonWithRows, sameJson, stringifyWithoutRows, withRows, type RowPayloads } from './rows.js'
@@ -123,10 +123,6 @@ const C = {
   defaultStep: 18,
 }
 
-function isObject(v: unknown): v is Record<string, unknown> {
-  return v !== null && typeof v === 'object' && !Array.isArray(v)
-}
-
 // --- entry -------------------------------------------------------------------
 
 /**
@@ -156,37 +152,36 @@ function compileTwice(input: VLSpec, payloads: RowPayloads): VLSpec {
   const forwardSelections = first.misses.size > 0 && [...first.misses].some((n) => first.selections.has(n)) ? first.selections : undefined
   const forwardLookups = first.lookups.size > 0 ? first.lookups : undefined
   const out = !forwardSelections && !forwardLookups ? first.out : compileOnce(input, payloads, forwardSelections, forwardLookups).out
-  refuseDuplicateNames(out)
-  refuseUndeclaredNames(out)
+  // (one walk of the output checks both: the names each scope declares, then the names its expressions read)
+  refuseUndeclaredNames(out, (node, where) => refuseDuplicateNames(node, where, node === out))
   return out
 }
 
 /**
  * Vega refuses a spec that declares a signal, a dataset, a scale or a projection twice in one scope ("Duplicate signal name"); so does
  * vega-lite's output for the same specs. They are spec names the gate cannot see collide - a parameter named as a name the compiler
- * makes (`unit` beside a selection, `x_step`), one selection name in two layers, two views of one name - and are refused here, by name.
+ * makes (`unit` beside a selection, `x_step`), one selection name in two layers, two views of one name - and are refused here, by name,
+ * one scope at a time (`node`: the root, or a group mark; declared.ts refuseUndeclaredNames walks to each).
  */
-function refuseDuplicateNames(out: VLSpec): void {
-  // (a named mark is a dataset of its scope too: Vega's "Duplicate data set name"; the root's own size, padding, autosize and background
-  // signals are Vega's, which a spec's signal of that name updates rather than declares again)
-  const KINDS: Array<[string[], string]> = [[['signals'], 'signal'], [['data', 'marks'], 'dataset'], [['scales'], 'scale'], [['projections'], 'projection']]
-  const VEGA_ROOT_SIGNALS = new Set(['width', 'height', 'padding', 'autosize', 'background'])
-  const scope = (node: Record<string, unknown>, where: string): void => {
-    for (const [keys, what] of KINDS) {
-      const seen = new Set<string>()
-      for (const d of keys.flatMap((key) => (node[key] as unknown[] | undefined) ?? [])) {
+// (a named mark is a dataset of its scope too: Vega's "Duplicate data set name"; the root's own size, padding, autosize and background
+// signals are Vega's, which a spec's signal of that name updates rather than declares again)
+const NAME_KINDS: ReadonlyArray<readonly [readonly string[], string]> = [[['signals'], 'signal'], [['data', 'marks'], 'dataset'], [['scales'], 'scale'], [['projections'], 'projection']]
+const VEGA_ROOT_SIGNALS: ReadonlySet<string> = new Set(['width', 'height', 'padding', 'autosize', 'background'])
+function refuseDuplicateNames(node: Record<string, unknown>, where: string, root: boolean): void {
+  for (const [keys, what] of NAME_KINDS) {
+    let seen: Set<string> | undefined
+    for (const key of keys) {
+      const list = node[key] ?? []
+      for (const d of Array.isArray(list) ? list : [list]) {
         const name = isObject(d) ? d.name : undefined
-        if (typeof name !== 'string') continue
-        if (what === 'signal' && node === out && VEGA_ROOT_SIGNALS.has(name)) continue
-        if (seen.has(name)) {
+        if (typeof name !== 'string' || (root && what === 'signal' && VEGA_ROOT_SIGNALS.has(name))) continue
+        if (seen?.has(name)) {
           throw new VLCompileError(`the compiled ${where} declares the Vega ${what} "${name}" twice, which Vega (and vega-lite 6.4.3's output) refuses: two names of the spec collide - a parameter named as a name the compiler makes (\`unit\` beside a selection, \`x_step\`), one selection name in two views, or two views of one \`name\`; rename one`)
         }
-        seen.add(name)
+        (seen ??= new Set()).add(name)
       }
     }
-    for (const m of (node.marks as unknown[] | undefined) ?? []) if (isObject(m) && m.type === 'group') scope(m, typeof m.name === 'string' ? `group "${m.name}"` : 'group')
   }
-  scope(out, 'spec')
 }
 
 /** The root properties of a spec the consumption check does not hold the compiler to (compileOnce). */
@@ -206,55 +201,8 @@ function compileOnce(input: VLSpec, payloads: RowPayloads, forward?: ReadonlyMap
   })
 }
 
-/**
- * What vega-lite reads of a view at the root only: a nested view's `background`, `padding` and `autosize`; and the `view` background of
- * a composition operator (its views draw their own). Consumed as ignored (consume.ts).
- */
-function ignoreNestedChrome(spec: VLSpec): void {
-  const visit = (n: unknown, root: boolean): void => {
-    if (!isObject(n)) return
-    if (!root) for (const k of ['background', 'padding', 'autosize']) ignore(n, k, 'vega-lite reads it on the root view only')
-    const operator = ['hconcat', 'vconcat', 'concat', 'repeat'].some((k) => n[k] !== undefined) || (n.facet !== undefined && isObject(n.spec))
-    if (operator) ignore(n, 'view', 'a composition operator draws no view background; its views draw theirs')
-    for (const k of ['layer', 'hconcat', 'vconcat', 'concat']) if (Array.isArray(n[k])) for (const c of n[k] as unknown[]) visit(c, false)
-    if (isObject(n.spec)) visit(n.spec, false)
-  }
-  peek(() => visit(spec, true))
-}
-
-/**
- * A view nested in the spec with the root view's own `name`: vega-lite 6.4.3 renames that view's size signals (`r_width`) as the root's
- * (`width`), so its scales span the root's size, not its own, and its group is drawn at the root's (C428). Refused (DECISIONS Q9).
- */
-function refuseRootNameReuse(spec: VLSpec): void {
-  const root = peek(() => spec.name)
-  if (typeof root !== 'string' || root === '') return
-  const visit = (n: unknown, path: string): void => {
-    if (!isObject(n)) return
-    for (const k of ['layer', 'hconcat', 'vconcat', 'concat'] as const) {
-      const list = peek(() => n[k])
-      if (!Array.isArray(list)) continue
-      list.forEach((c, i) => {
-        const at = `${path}${k}[${i}]`
-        if (isObject(c) && peek(() => c.name) === root) {
-          throw new VLCompileError(`${at}.name: a view named as the root view ("${root}") is not supported: vega-lite 6.4.3 sizes it by the root's width and height, not its own; rename one of them`)
-        }
-        visit(c, `${at}.`)
-      })
-    }
-    const inner = peek(() => n.spec)
-    if (isObject(inner)) {
-      if (peek(() => inner.name) === root) throw new VLCompileError(`${path}spec.name: a view named as the root view ("${root}") is not supported: vega-lite 6.4.3 sizes it by the root's width and height, not its own; rename one of them`)
-      visit(inner, `${path}spec.`)
-    }
-  }
-  visit(spec, '')
-}
-
 function compileValidated(spec: VLSpec, forward?: ReadonlyMap<string, Selection>, forwardLookups?: ReadonlyMap<string, { name: string }>): { out: VLSpec; misses: ReadonlySet<string>; selections: ReadonlyMap<string, Selection>; lookups: ReadonlyMap<string, { name: string }> } {
   const userConfig = isObject(spec.config) ? (spec.config as Record<string, unknown>) : undefined
-  ignoreNestedChrome(spec)
-  refuseRootNameReuse(spec)
   peek(() => normalizeNestedFacetedUnits(spec, false))
   applyCompositionConfig(spec, spec)
   const normalized = normalizeUnits(spec, userConfig, unitStackProps) as VLSpec
@@ -4616,7 +4564,10 @@ function userDatasetNames(top: VLSpec): Set<string> {
     if (!isObject(n)) return
     if (isObject(n.data) && typeof n.data.name === 'string') names.add(n.data.name)
     if (isObject(n.from) && isObject(n.from.data) && typeof n.from.data.name === 'string') names.add(n.from.data.name)
-    for (const [k, v] of Object.entries(n)) if ((k !== 'data' || isObject(v)) && !isRows(v)) visit(v)
+    for (const k of Object.keys(n)) {
+      const v = n[k]
+      if ((k !== 'data' || isObject(v)) && !isRows(v)) visit(v)
+    }
   }
   visit(top)
   if (isObject(top.datasets)) for (const k of Object.keys(top.datasets)) names.add(k)
@@ -6239,8 +6190,9 @@ function buildScalesOf(spec: VLSpec, fieldsIn: FieldDef[], mark: string, orient:
     if (sc && !EXPLICIT_SCALE_PROPS.has(sc)) recordExplicit(sc, f.scale)
   }
   // the scales of a unit come in the order of the channels (vega-lite's), whichever order they were made in
-  const rank = (sc: ScaleSpec): number => { const i = UNIT_CHANNEL_ORDER.indexOf(String(sc.name)); return i < 0 ? UNIT_CHANNEL_ORDER.length : i }
-  return scales.map((sc, i) => [sc, i] as const).sort(([a, i], [b, j]) => rank(a) - rank(b) || i - j).map(([sc]) => sc)
+  // (each scale's place is looked up once; most units make them in that order already, and a sort is stable)
+  const ranks = scales.map((sc) => { const i = UNIT_CHANNEL_ORDER.indexOf(String(sc.name)); return i < 0 ? UNIT_CHANNEL_ORDER.length : i })
+  return ranks.every((r, i) => i === 0 || ranks[i - 1]! <= r) ? scales : scales.map((sc, i) => [sc, ranks[i]!] as const).sort((a, b) => a[1] - b[1]).map(([sc]) => sc)
 }
 
 function rangeRef(def: FieldDef, dataName: string, range: unknown): unknown {

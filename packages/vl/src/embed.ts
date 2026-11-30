@@ -9,9 +9,8 @@
 
 import { nextSolid, prevSolid, tokenize } from './expr-tokens.js'
 import { isRows } from './rows.js'
+import { isObj } from './names.js'
 
-type Obj = Record<string, unknown>
-const isObj = (v: unknown): v is Obj => v !== null && typeof v === 'object' && !Array.isArray(v)
 
 /** Vega expression functions whose FIRST argument is a scale name. */
 const SCALE_FUNCTIONS = new Set(['scale', 'invert', 'domain', 'range', 'bandwidth', 'bandspace', 'copy', 'gradient', 'scaleGradient'])

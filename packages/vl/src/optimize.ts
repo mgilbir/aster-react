@@ -15,10 +15,9 @@ import { renameDataRefs, renameExpr, renameFragment } from './embed.js'
 import { EXPRESSION_KEYS } from './embed.js'
 import { tokenize } from './expr-tokens.js'
 import { isRows, sameData, stringifyWithoutRows } from './rows.js'
-import { VLCompileError } from './names.js'
+import { VLCompileError, isObj } from './names.js'
 
 type Obj = Record<string, unknown>
-const isObj = (v: unknown): v is Obj => v !== null && typeof v === 'object' && !Array.isArray(v)
 
 /** A filter that only keeps the rows whose fields are valid numbers / dates: `isValid(f) && isFinite(+f) && ...` in any order. */
 const INVALID_TERM = /isValid\((datum\["(?:[^"\\]|\\.)*"\])\) && isFinite\(\+\1\)|\(isDate\((datum\["(?:[^"\\]|\\.)*"\])\) \|\| \(isValid\(\2\) && isFinite\(\+\2\)\)\)/g
@@ -493,27 +492,29 @@ function removeUnusedDatasets(out: Obj, removable: (name: string) => boolean): v
   delete rest.data
   // (the user's rows name no dataset: they are left out of the text)
   const outside = stringifyWithoutRows(rest)
-  // (and every name and string an expression spells, as vega's lexer reads them: `data("row\\u005fdomain")` reads `row_domain`)
-  const collect = (spelled: Set<string>) => {
+  // (and every name and string an expression spells, as vega's lexer reads them: `data("row\\u005fdomain")` reads `row_domain`. Only an
+  // escape can make a name the text does not hold as it is: a name or string written without one is found in the text below, bounded as
+  // the lexer bounds it; so only a text with a backslash is read token by token. JSON writes a backslash as two, and the rows' marker as
+  // `\\u0000`: a text without either holds no string with a backslash, and no rows, so then there is nothing to walk)
+  const spelledIn = (v: unknown, text: string): Set<string> => {
+    const spelled = new Set<string>()
     const walk = (v: unknown, key: string): void => {
-      // (only an escape can make a name the text does not hold as it is: a name or string written without one is found in the text
-      // below, bounded as the lexer bounds it; so only a text with a backslash is read token by token)
       if (typeof v === 'string') { if (v.includes('\\') && EXPRESSION_KEYS.has(key)) for (const t of tokenize(v)) if (t.value !== undefined) spelled.add(t.value) }
       else if (Array.isArray(v)) v.forEach((x) => walk(x, key))
       else if (isObj(v)) for (const [k, x] of Object.entries(v)) if (k !== 'values') walk(x, k)
     }
-    return walk
+    if (text.includes('\\\\') || text.includes('\\u0000')) walk(v, '')
+    return spelled
   }
-  const outsideSpelled = new Set<string>()
-  collect(outsideSpelled)(rest, '')
+  const outsideSpelled = spelledIn(rest, outside)
   // (each dataset is read once however many rounds the loop takes: a round only drops datasets)
   const own = new Map<Obj, { text: string; spelled: Set<string> }>()
   const ownOf = (d: Obj): { text: string; spelled: Set<string> } => {
     let o = own.get(d)
     if (o === undefined) {
-      const spelled = new Set<string>()
-      collect(spelled)({ ...d, name: undefined }, '')
-      own.set(d, (o = { text: stringifyWithoutRows({ ...d, name: undefined }), spelled }))
+      const v = { ...d, name: undefined }
+      const text = stringifyWithoutRows(v)
+      own.set(d, (o = { text, spelled: spelledIn(v, text) }))
     }
     return o
   }
