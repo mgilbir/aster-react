@@ -48,6 +48,7 @@ Writing compile code under the check:
 - A read is a consumption, whatever form it takes (`spec.width`, a destructuring, `Object.entries`, a spread, `JSON.stringify`). Read a
   property where its value is used.
 - Code that only looks (a decision about the spec's shape, a comparison, a cache key, a walk that collects names) runs inside `peek(() => ...)`.
+  A single such read is `peekKey(obj, key)` (the same, without a closure per read).
 - Code that rewrites a spec object to be compiled further copies it with `derive(src, over)`, `deriveWithout(src, keys)`, `pick(src, keys)`,
   `transfer(src, key, dst)` or `deriveDeep(v)` instead of a spread, a destructuring or `structuredClone`: the copy's properties stand for the
   original's until the copy's are read. `merge(base, top)` is `{...base, ...top}` where `top` overrides `base` as vega-lite's merges do

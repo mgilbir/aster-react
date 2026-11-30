@@ -19,6 +19,7 @@
  * Reading a property is consuming it, whatever the read is: `spec.width`, a destructuring, `Object.entries`, a spread, a
  * `JSON.stringify`. The primitives below keep that honest where a read is not a use, or where a value moves:
  *  - `peek(f)`: what `f` reads is not consumed (a comparison, a cache key, a decision on the spec's shape that compiles nothing).
+ *    `peekKey(obj, key)` is one such read, without the closure.
  *  - `derive(src, over)`, `deriveWithout(src, keys)`, `pick(src, keys)`, `transfer(src, key, dst)`: copies of `src`'s properties
  *    that stand for `src`'s until the COPY's are read. Use them, not a spread or a destructuring, where a spec object is rewritten to
  *    be compiled further.
@@ -30,8 +31,9 @@
  *
  * What it costs. The check runs in every compile, so it is built to cost little: the spec is armed while it is copied (no second
  * copy), each object keeps its state in one hidden record of arrays (no object per property), every tracked object shares one accessor
- * per key name (objects of one shape keep sharing one hidden class), and the paths of a refusal are only worked out when there is
- * something to refuse.
+ * per key name (objects of one shape keep sharing one hidden class), a copy that has consumed what it stands for is plain data from
+ * then on, `ignore` of a property an object does not have does nothing at all, and the paths of a refusal are only worked out when
+ * there is something to refuse.
  *
  * See packages/vl/CONTRIBUTING.md ("The consumption check") for how to adopt it in a compile function.
  */
