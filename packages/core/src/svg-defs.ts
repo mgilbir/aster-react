@@ -28,10 +28,39 @@ export function hash53(str: string, seed = 0): string {
     h1 = Math.imul(h1 ^ ch, 2654435761)
     h2 = Math.imul(h2 ^ ch, 1597334677)
   }
+  return digest53(h1, h2)
+}
+
+/**
+ * The end of `hash53`: the two lanes' final mix, as one 53-bit number written in base 36 (`base36`).
+ */
+export function digest53(h1: number, h2: number): string {
   h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909)
   h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909)
-  return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36)
+  return base36(4294967296 * (2097151 & h2) + (h1 >>> 0))
 }
+
+/** `v.toString(36)` for a whole number `v` from 0 to 2^53 - 1 (the quotient of such a number by 36 is exact). */
+export function base36(v: number): string {
+  const d = DIGITS
+  let i = 11
+  do {
+    const q = Math.floor(v / 36)
+    d[--i] = BASE36[v - q * 36]!
+    v = q
+  } while (v > 0)
+  // (at most 11 digits: 36^11 > 2^53; the two lengths nearly every hash has are written without a slice)
+  return i === 0 ? String.fromCharCode(d[0]!, d[1]!, d[2]!, d[3]!, d[4]!, d[5]!, d[6]!, d[7]!, d[8]!, d[9]!, d[10]!)
+    : i === 1 ? String.fromCharCode(d[1]!, d[2]!, d[3]!, d[4]!, d[5]!, d[6]!, d[7]!, d[8]!, d[9]!, d[10]!)
+      : shortDigits(d, i)
+}
+function shortDigits(d: readonly number[], from: number): string {
+  let s = ''
+  for (let j = from; j < 11; j++) s += String.fromCharCode(d[j]!)
+  return s
+}
+const BASE36: readonly number[] = Array.from('0123456789abcdefghijklmnopqrstuvwxyz', (c) => c.charCodeAt(0))
+const DIGITS: number[] = new Array<number>(11).fill(0)
 
 /**
  * `hash53` of a string given in pieces, without joining them first: `add` the pieces in order, `digest` once. The digest is
@@ -53,11 +82,7 @@ export class Hash53Stream {
     return this
   }
   digest(): string {
-    let h1 = this.h1
-    let h2 = this.h2
-    h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909)
-    h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909)
-    return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36)
+    return digest53(this.h1, this.h2)
   }
 }
 

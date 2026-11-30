@@ -714,8 +714,10 @@ export function itemBounds(bounds: Bounds, type: string, it: SceneItem): Bounds 
  */
 export function boundItemOfKind(b: Bounds, it: SceneItem, kind: string): void {
   if (kind === 'leaf') { boundLeaf(b, it); return }
-  b.union(itemBounds(new Bounds(), kind, it))
+  // (measured into a box of its own, emptied first, then unioned: `itemBounds` never comes back here, so one box serves every call)
+  b.union(itemBounds(OF_KIND.clear(), kind, it))
 }
+const OF_KIND = new Bounds()
 
 /** Bound one leaf item (or nested group/mark item) into `bounds`. */
 export function boundLeaf(bounds: Bounds, it: SceneItem, miterPaths = false, kind?: string): Bounds {
@@ -738,8 +740,10 @@ export function boundLeaf(bounds: Bounds, it: SceneItem, miterPaths = false, kin
     boundTypedMark(b, it as unknown as SceneGroup)
     return bounds.union(b)
   }
-  return bounds.union(kind !== undefined ? itemBounds(new Bounds(), kind, it) : boundIsolated(it, miterPaths))
+  // (a leaf's own box is measured into a scratch box, emptied first, and unioned at once: what measures a leaf never bounds a leaf)
+  return bounds.union(kind !== undefined ? itemBounds(new Bounds(), kind, it) : boundIsolated(it, miterPaths, LEAF.clear()))
 }
+const LEAF = new Bounds()
 
 /**
  * The bounds of an axis group as vega's layout reads them: the bounds its axis layout left on the mark (the spine plus the tick and
@@ -863,8 +867,7 @@ function boundPathItem(bounds: Bounds, it: SceneItem, miter: boolean, nullIsOrig
  * box, a symbol's outline), a legend symbol, an image, a rect, a rule, a point symbol. A mark's item never comes here: its mark's
  * type says what it is (`itemBounds`).
  */
-function boundIsolated(it: SceneItem, miterPaths = false): Bounds {
-  const bounds = new Bounds()
+function boundIsolated(it: SceneItem, miterPaths = false, bounds = new Bounds()): Bounds {
   if (it._kind === 'text' || (it._kind === undefined && it.text != null)) return boundText(bounds, it)
   // a guide's rule says what it is, whatever other channels (a width, a height) its encode gave it
   if (it._kind === 'rule') return boundRule(bounds, it)

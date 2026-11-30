@@ -27,7 +27,7 @@
  * the same description they would get from upstream Vega.
  */
 import { Bounds as Box, boundItemOfKind } from './bounds.js'
-import { Hash53Stream, hash53 } from './svg-defs.js'
+import { base36, hash53 } from './svg-defs.js'
 import { withSceneOutput } from './scene-output.js'
 import type { SceneGroup, SceneItem, SceneNode, SceneRoot } from './types.js'
 import { axisLabel, guideTitleText, legendLabel, scalesFromSnapshots } from './guide-caption.js'
@@ -96,17 +96,20 @@ export interface A11yOptions {
 
 interface Bounds { x1: number; y1: number; x2: number; y2: number }
 
-/** The box an item is measured into (one per module: `itemBounds` reads its four numbers at once, and does not recurse). */
+/** The box an item is measured into (one per module: `itemBox` reads its four numbers at once, and does not recurse). */
 const SCRATCH = new Box()
 
 /** The marks whose items are the points of one path: an item's node is the point it stands for. */
 const PATH_MARKS = new Set(['line', 'area', 'trail'])
 
+/** The box `itemBox` measured last (one per module: every caller reads its four numbers before it measures another item). */
+const ITEM: Bounds = { x1: 0, y1: 0, x2: 0, y2: 0 }
+
 /**
  * The box of an item at (tx, ty) (see the module comment): its bounds as the hit index measures an item of a mark of `kind`
- * (`leaf` for a guide's part), the point of a path mark's item, never smaller than 2 x 2 and always finite.
+ * (`leaf` for a guide's part), the point of a path mark's item, never smaller than 2 x 2 and always finite. Written into `ITEM`.
  */
-function itemBounds(it: SceneItem, tx: number, ty: number, kind: string): Bounds {
+function itemBox(it: SceneItem, tx: number, ty: number, kind: string): Bounds {
   const px = +(it.x as number) || 0
   const py = +(it.y as number) || 0
   let x1 = px, y1 = py, x2 = px, y2 = py
@@ -121,7 +124,28 @@ function itemBounds(it: SceneItem, tx: number, ty: number, kind: string): Bounds
   // (at least 2 x 2, about its centre)
   if (x2 - x1 < 2) { const c = (x1 + x2) / 2; x1 = c - 1; x2 = c + 1 }
   if (y2 - y1 < 2) { const c = (y1 + y2) / 2; y1 = c - 1; y2 = c + 1 }
-  return { x1: tx + x1, y1: ty + y1, x2: tx + x2, y2: ty + y2 }
+  ITEM.x1 = tx + x1; ITEM.y1 = ty + y1; ITEM.x2 = tx + x2; ITEM.y2 = ty + y2
+  return ITEM
+}
+
+/**
+ * The union of boxes made one at a time (`add` each, then `box`): the first box as it is, every next one met with `Math.min` /
+ * `Math.max` -- the numbers `union` gives for the same boxes in the same order, without a box object per item.
+ */
+class Union {
+  x1 = 0
+  y1 = 0
+  x2 = 0
+  y2 = 0
+  any = false
+  add(b: Bounds): void {
+    if (!this.any) { this.any = true; this.x1 = b.x1; this.y1 = b.y1; this.x2 = b.x2; this.y2 = b.y2; return }
+    this.x1 = Math.min(this.x1, b.x1); this.y1 = Math.min(this.y1, b.y1)
+    this.x2 = Math.max(this.x2, b.x2); this.y2 = Math.max(this.y2, b.y2)
+  }
+  box(): Bounds | null {
+    return this.any ? { x1: this.x1, y1: this.y1, x2: this.x2, y2: this.y2 } : null
+  }
 }
 
 function union(b: Bounds[]): Bounds | null {
@@ -154,56 +178,192 @@ let reading: object = {}
 /** The box of a mark summarised as one node: the union of its items' boxes (kept with an engine node, see `kept`). */
 function summaryBox(group: SceneGroup, items: SceneItem[], gx: number, gy: number): Bounds {
   const kind = String(group.marktype)
-  return kept(SUMMARY_BOXES, group, gx, gy, () => union(items.map((it) => itemBounds(it, gx, gy, kind))) ?? { x1: gx, y1: gy, x2: gx + 2, y2: gy + 2 })
-}
-
-/**
- * The part of a mark item's id that is its datum's (see `markIds`): the datum's own primitive fields, hashed; nothing when it has
- * none (or cannot be read), in which case the item's position stands in.
- */
-function datumKey(datum: unknown): string | undefined {
-  if (datum == null || typeof datum !== 'object') return datum == null ? undefined : `v${hash53(typeof datum + ':' + String(datum))}`
-  // (the text `<k.length>:<k>=<typeof v>:<String(v)>;` of each primitive field, hashed as it is read: no text of the datum is made)
-  const h = new Hash53Stream()
-  let any = false
-  const rec = datum as Record<string, unknown>
-  for (const k of Object.keys(rec)) {
-    const v = rec[k]
-    if (v === null || (typeof v !== 'object' && typeof v !== 'function')) {
-      any = true
-      h.add(String(k.length)).add(':').add(k).add('=').add(typeof v).add(':').add(String(v)).add(';')
-    }
-  }
-  return any ? `d${h.digest()}` : undefined
-}
-
-/**
- * The ids of a mark's item nodes: `mark-<mark>-<datum key>`, a repeated key (two items of equal data) told apart by its
- * occurrence; an item with no datum key by its position (`mark-<mark>-i<index>`).
- */
-function markIds(markId: string, items: readonly SceneItem[]): string[] {
-  const seen = new Map<string, number>()
-  return items.map((it, i) => {
-    const key = datumKey(it.datum)
-    if (key === undefined) return `${markId}-i${i}`
-    const n = seen.get(key) ?? 0
-    seen.set(key, n + 1)
-    return n === 0 ? `${markId}-${key}` : `${markId}-${key}_${n}`
+  return kept(SUMMARY_BOXES, group, gx, gy, () => {
+    const u = new Union()
+    for (const it of items) u.add(itemBox(it, gx, gy, kind))
+    return u.box() ?? { x1: gx, y1: gy, x2: gx + 2, y2: gy + 2 }
   })
 }
 
-function primitiveDatumLabel(datum: unknown): string | undefined {
-  if (datum == null || typeof datum !== 'object') return undefined
-  const rec = datum as Record<string, unknown>
-  let out: string | undefined
-  let n = 0
+/** What `readDatum` read last: the key's 53-bit number and its low 32 bits (for `Occurrences`), and the caption. */
+let READ_VALUE = 0
+let READ_LOW = 0
+let READ_LABEL: string | undefined
+/** The pieces of the caption being read (scratch, emptied after each datum; a tree made inside a tree's callback has its own). */
+const LABEL_PARTS: string[] = []
+/** The digits of a whole number being hashed, least significant first (`readDatum`). */
+const DECIMAL = new Int32Array(10)
+/** How many `buildA11yTree` calls are running (a host's callback -- `isSelected`, a field's `toString` -- may make another tree). */
+let depth = 0
+
+/**
+ * What a mark item's node reads of its datum (`rec`), in one pass over its own fields, each read once; true when it has a key.
+ *  - The key: the hash of the text `<k.length>:<k>=<typeof v>:<String(v)>;` of every primitive (or null) field, in key order
+ *    (`hash53` of it, see svg-defs.ts), written `d<hash>`: `READ_VALUE` is that hash. A datum with no such field has no key, and
+ *    its item's position stands in.
+ *  - The caption, when `label` asks (an item with a `description` does not): the first four fields that are not `__` ones, nor
+ *    null, undefined or objects, as `k: v` joined by `, `, in `READ_LABEL`; undefined when there are none.
+ * Nothing is kept from one tree to the next: a host may write into a row, and a later tree reads what it wrote.
+ */
+function readDatum(rec: Record<string, unknown>, label: boolean): boolean {
+  // (the two lanes of hash53, mixed one character code at a time -- `<k.length>:<k>=<typeof v>:<String(v)>;` -- with no text made)
+  let h1 = 0xdeadbeef
+  let h2 = 0x41c6ce57
+  let any = false
+  let n = label ? 0 : 4
+  const parts = depth > 1 ? [] : LABEL_PARTS
   for (const k of Object.keys(rec)) {
     const v = rec[k]
-    if (k.startsWith('__') || v == null || typeof v === 'object') continue
-    out = out === undefined ? `${k}: ${String(v)}` : `${out}, ${k}: ${String(v)}`
-    if (++n >= 4) break
+    const type = typeof v
+    if (v !== null && type === 'object') continue
+    // (the text of the value, where the caption has made it: the hash reads the same characters)
+    let text: string | undefined
+    if (n < 4 && v !== undefined && v !== null && !k.startsWith('__')) {
+      text = type === 'string' ? v as string : String(v)
+      if (n > 0) parts.push(', ')
+      parts.push(k, ': ', text)
+      n++
+    }
+    if (type === 'function') continue
+    any = true
+    const len = k.length
+    if (len < 10) {
+      h1 = Math.imul(h1 ^ (48 + len), 2654435761); h2 = Math.imul(h2 ^ (48 + len), 1597334677)
+    } else {
+      const t = String(len)
+      for (let i = 0; i < t.length; i++) { const c = t.charCodeAt(i); h1 = Math.imul(h1 ^ c, 2654435761); h2 = Math.imul(h2 ^ c, 1597334677) }
+    }
+    h1 = Math.imul(h1 ^ 58, 2654435761); h2 = Math.imul(h2 ^ 58, 1597334677) // ':'
+    for (let i = 0; i < len; i++) { const c = k.charCodeAt(i); h1 = Math.imul(h1 ^ c, 2654435761); h2 = Math.imul(h2 ^ c, 1597334677) }
+    h1 = Math.imul(h1 ^ 61, 2654435761); h2 = Math.imul(h2 ^ 61, 1597334677) // '='
+    if (type === 'number') {
+      // ('number', its six codes written out: the most common type, mixed without reading the name)
+      h1 = Math.imul(h1 ^ 110, 2654435761); h2 = Math.imul(h2 ^ 110, 1597334677)
+      h1 = Math.imul(h1 ^ 117, 2654435761); h2 = Math.imul(h2 ^ 117, 1597334677)
+      h1 = Math.imul(h1 ^ 109, 2654435761); h2 = Math.imul(h2 ^ 109, 1597334677)
+      h1 = Math.imul(h1 ^ 98, 2654435761); h2 = Math.imul(h2 ^ 98, 1597334677)
+      h1 = Math.imul(h1 ^ 101, 2654435761); h2 = Math.imul(h2 ^ 101, 1597334677)
+      h1 = Math.imul(h1 ^ 114, 2654435761); h2 = Math.imul(h2 ^ 114, 1597334677)
+    } else {
+      for (let i = 0; i < type.length; i++) { const c = type.charCodeAt(i); h1 = Math.imul(h1 ^ c, 2654435761); h2 = Math.imul(h2 ^ c, 1597334677) }
+    }
+    h1 = Math.imul(h1 ^ 58, 2654435761); h2 = Math.imul(h2 ^ 58, 1597334677) // ':'
+    if (text === undefined && type === 'number' && ((v as number) | 0) === v) {
+      // (String(v) of a 32-bit whole number is its decimal digits, a minus before a negative one, and -0 is "0": the digits are
+      // found from the least significant up, and mixed from the most significant down)
+      let x = (v as number) | 0
+      if (x < 0) { h1 = Math.imul(h1 ^ 45, 2654435761); h2 = Math.imul(h2 ^ 45, 1597334677) }
+      let i = 0
+      do {
+        const q = (x / 10) | 0
+        DECIMAL[i++] = x - q * 10
+        x = q
+      } while (x !== 0)
+      while (i > 0) {
+        const d = DECIMAL[--i]!
+        const c = 48 + (d < 0 ? -d : d)
+        h1 = Math.imul(h1 ^ c, 2654435761); h2 = Math.imul(h2 ^ c, 1597334677)
+      }
+    } else {
+      const t = text ?? (type === 'string' ? v as string : String(v))
+      for (let i = 0; i < t.length; i++) { const c = t.charCodeAt(i); h1 = Math.imul(h1 ^ c, 2654435761); h2 = Math.imul(h2 ^ c, 1597334677) }
+    }
+    h1 = Math.imul(h1 ^ 59, 2654435761); h2 = Math.imul(h2 ^ 59, 1597334677) // ';'
   }
-  return out
+  // (joined, not added up: one flat text kept with the node, where a sum is a tree of the pieces)
+  READ_LABEL = parts.length === 0 ? undefined : parts.join('')
+  parts.length = 0
+  if (!any) return false
+  // (hash53's final mix: the key is `d` and this number in base 36, see svg-defs.ts `digest53`)
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909)
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909)
+  READ_LOW = h1
+  READ_VALUE = 4294967296 * (2097151 & h2) + (h1 >>> 0)
+  return true
+}
+
+/**
+ * How often each datum key of one mark has come so far (`next`): an open-addressing table of the keys' 53-bit numbers, with no
+ * object per key. Two keys are the same key exactly when their numbers are (a key is `d` and its number in base 36).
+ */
+class Occurrences {
+  keys: Float64Array
+  counts: Int32Array
+  mask: number
+  constructor(size: number) {
+    this.keys = new Float64Array(size)
+    this.counts = new Int32Array(size)
+    this.mask = size - 1
+  }
+  /** The occurrences of `value` before this one (`low`: its low 32 bits, where its slot is looked for first). */
+  next(value: number, low: number): number {
+    const { keys, counts, mask } = this
+    let j = low & mask
+    while (counts[j] !== 0) {
+      if (keys[j] === value) return counts[j]!++
+      j = (j + 1) & mask
+    }
+    keys[j] = value
+    counts[j] = 1
+    return 0
+  }
+}
+/**
+ * The table the marks count in, emptied for each mark and kept for the next: made anew for every mark of a large chart, its typed
+ * arrays (memory outside the heap) would ask the collector for a full collection after a few trees. It grows to the largest mark
+ * met, up to 32 768 slots (16 384 items, 384 kB); a larger mark's table is its own, let go after it, as is that of a tree made inside
+ * another's callback.
+ */
+let OCCURRENCES = new Occurrences(64)
+const OCCURRENCES_MAX = 32768
+function occurrencesFor(items: number): Occurrences {
+  let size = 16
+  while (size < 2 * items) size *= 2
+  if (size > OCCURRENCES_MAX || depth > 1) return new Occurrences(size)
+  if (size > OCCURRENCES.keys.length) return (OCCURRENCES = new Occurrences(size))
+  OCCURRENCES.counts.fill(0, 0, size)
+  OCCURRENCES.mask = size - 1
+  return OCCURRENCES
+}
+
+/**
+ * The item nodes of a mark, in item order. An item's id is `mark-<mark>-<datum key>` (a datum that is not an object is keyed `v`
+ * and the hash of `<typeof>:<value>`), a repeated key (two items of equal data) told apart by its occurrence, an item with no
+ * datum key by its position (`mark-<mark>-i<index>`). An item hidden from the tree (`aria: false`) is no node, and its key counts
+ * as an occurrence. Each datum is read once, for its key and its caption together (`readDatum`).
+ */
+function markItemNodes(markId: string, items: readonly SceneItem[], group: SceneGroup, tx: number, ty: number, opts: A11yOptions, nodes: A11yNode[]): number {
+  const seen = occurrencesFor(items.length)
+  const prefix = `${markId}-d`
+  const marktype = group.marktype ?? 'mark'
+  const named = `${marktype} mark`
+  let primitive: Map<string, number> | undefined
+  let made = 0
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i]!
+    const datum = it.datum
+    let label: string | undefined
+    let id: string
+    if (datum == null) id = `${markId}-i${i}`
+    else if (typeof datum !== 'object') {
+      const key = `v${hash53(typeof datum + ':' + String(datum))}`
+      primitive ??= new Map()
+      const n = primitive.get(key) ?? 0
+      primitive.set(key, n + 1)
+      id = n === 0 ? `${markId}-${key}` : `${markId}-${key}_${n}`
+    } else {
+      const keyed = readDatum(datum as Record<string, unknown>, it.aria !== false && it.description == null)
+      label = READ_LABEL
+      if (!keyed) id = `${markId}-i${i}`
+      else {
+        const n = seen.next(READ_VALUE, READ_LOW)
+        id = n === 0 ? prefix + base36(READ_VALUE) : `${prefix}${base36(READ_VALUE)}_${n}`
+      }
+    }
+    const node = markNode(it, marktype, named, id, label, tx, ty, opts)
+    if (node) { nodes.push(node); made++ }
+  }
+  return made
 }
 
 function textOf(items: SceneItem[] | undefined): string | undefined {
@@ -215,18 +375,21 @@ function textOf(items: SceneItem[] | undefined): string | undefined {
   return texts.length ? texts.join(' ') : undefined
 }
 
-function markNode(it: SceneItem, group: SceneGroup, id: string, tx: number, ty: number, opts: A11yOptions): A11yNode | null {
+/**
+ * The node of a mark item (`datumLabel`: the caption of its datum, see `readDatum`, when it has no `description`; `named`: its
+ * mark's `<marktype> mark`, made once per mark).
+ */
+function markNode(it: SceneItem, marktype: string, named: string, id: string, datumLabel: string | undefined, tx: number, ty: number, opts: A11yOptions): A11yNode | null {
   if (it.aria === false) return null
-  const marktype = group.marktype ?? 'mark'
-  const b = itemBounds(it, tx, ty, marktype)
-  const datumLabel = it.description ?? (it.datum != null ? primitiveDatumLabel(it.datum) : undefined)
-  const label = datumLabel ?? (it.text != null ? String(it.text) : `${marktype} mark`)
+  const b = itemBox(it, tx, ty, marktype)
+  datumLabel = it.description ?? datumLabel
+  const label = datumLabel ?? (it.text != null ? String(it.text) : named)
   const node: A11yNode = {
     id,
     kind: 'mark',
     marktype,
     role: it.ariaRole ?? 'graphics-symbol',
-    roleDescription: (it as Record<string, unknown>).ariaRoleDescription as string | undefined ?? `${marktype} mark`,
+    roleDescription: (it as Record<string, unknown>).ariaRoleDescription as string | undefined ?? named,
     label,
     description: datumLabel,
     x: b.x1, y: b.y1, width: b.x2 - b.x1, height: b.y2 - b.y1,
@@ -245,7 +408,7 @@ function guideNode(group: SceneGroup, id: string, tx: number, ty: number, scales
   const gx = tx + (group.x ?? 0)
   const gy = ty + (group.y ?? 0)
   // Guides often nest a local group holding the visible items.
-  const absolute: Bounds[] = []
+  const absolute = new Union()
   const collect = (node: SceneNode, ax: number, ay: number): void => {
     const kids = (node as SceneGroup).items
     if (Array.isArray(kids)) {
@@ -253,12 +416,12 @@ function guideNode(group: SceneGroup, id: string, tx: number, ty: number, scales
       for (const c of kids) collect(c, ax + (n.x ?? 0), ay + (n.y ?? 0))
       return
     }
-    absolute.push(itemBounds(node as SceneItem, ax, ay, 'leaf'))
+    absolute.add(itemBox(node as SceneItem, ax, ay, 'leaf'))
   }
   // (the box of a node of a scene the engine returned, at the same place, is the box it had: see `kept`)
   const b = kept(GUIDE_BOXES, group, tx, ty, () => {
     collect(group, tx, ty)
-    return union(absolute) ?? { x1: gx, y1: gy, x2: gx + (group.width ?? 2), y2: gy + (group.height ?? 2) }
+    return absolute.box() ?? { x1: gx, y1: gy, x2: gx + (group.width ?? 2), y2: gy + (group.height ?? 2) }
   })
   const allText = textOf((group.items ?? []).flatMap((x) => (Array.isArray((x as SceneGroup).items) ? (x as SceneGroup).items as SceneItem[] : [x as SceneItem])))
   if (role === 'title') {
@@ -340,7 +503,9 @@ function legendEntryNodes(
       if (text && out.length < limit) {
         const value = String(text.it.text)
         const key = `${gm.legendScale ?? 'legend'}:${value}`
-        const b = union(leaves.map((l) => itemBounds(l.it, l.x, l.y, 'leaf'))) ?? { x1: nx, y1: ny, x2: nx + 2, y2: ny + 2 }
+        const u = new Union()
+        for (const l of leaves) u.add(itemBox(l.it, l.x, l.y, 'leaf'))
+        const b = u.box() ?? { x1: nx, y1: ny, x2: nx + 2, y2: ny + 2 }
         const fill = typeof symbol?.it.fill === 'string' && symbol.it.fill !== 'transparent' ? symbol.it.fill : undefined
         const stroke = typeof symbol?.it.stroke === 'string' ? symbol.it.stroke : undefined
         out.push({
@@ -379,7 +544,10 @@ function legendEntryNodes(
           const key = `${gm.legendScale ?? 'legend'}:${value}`
           const fill = typeof symbol.it.fill === 'string' && symbol.it.fill !== 'transparent' ? symbol.it.fill : undefined
           const stroke = typeof symbol.it.stroke === 'string' ? symbol.it.stroke : undefined
-          const b = union([itemBounds(symbol.it, symbol.x, symbol.y, 'leaf'), itemBounds(it, leaf.x, leaf.y, 'leaf')]) ?? { x1: leaf.x, y1: leaf.y, x2: leaf.x + 2, y2: leaf.y + 2 }
+          const u = new Union()
+          u.add(itemBox(symbol.it, symbol.x, symbol.y, 'leaf'))
+          u.add(itemBox(it, leaf.x, leaf.y, 'leaf'))
+          const b = u.box()!
           out.push({
             id: `${guideId}-entry-${seq++}`, kind: 'legend-entry', marktype: 'group', role: 'button',
             roleDescription: 'legend entry', label: value,
@@ -409,7 +577,12 @@ export function buildA11yTree(
   options: A11yOptions = {},
 ): A11yTree {
   // (a text's box is measured with the measurer the scene was laid out with, as the hit index measures it: scene-output.ts)
-  return withSceneOutput(scene, () => treeOf(scene, scales, options))
+  depth++
+  try {
+    return withSceneOutput(scene, () => treeOf(scene, scales, options))
+  } finally {
+    depth--
+  }
 }
 
 function treeOf(scene: SceneRoot, scales: Map<string, unknown>, options: A11yOptions): A11yTree {
@@ -489,11 +662,7 @@ function treeOf(scene: SceneRoot, scales: Map<string, unknown>, options: A11yOpt
           x: b.x1, y: b.y1, width: b.x2 - b.x1, height: b.y2 - b.y1, count: items.length,
         })
       } else {
-        const ids = markIds(markId, items)
-        for (let i = 0; i < items.length; i++) {
-          const n = markNode(items[i]!, group, ids[i]!, gx, gy, options)
-          if (n) { nodes.push(n); markNodes++ }
-        }
+        markNodes += markItemNodes(markId, items, group, gx, gy, options, nodes)
       }
       return
     }
