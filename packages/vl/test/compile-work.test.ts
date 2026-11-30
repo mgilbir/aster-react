@@ -1,7 +1,7 @@
 // @vitest-environment node
 /**
- * What a compile does, counted: the checks every compile runs (the schema, the declared names of the expressions, the consumption
- * check) pay for each piece of work once, not once per object, per expression or per compile. A test here fails when a cost that was
+ * What a compile does, counted: the checks every compile runs (the declared names of the expressions, the consumption check, the
+ * copy of the spec) pay for each piece of work once, not once per expression or per compile. A test here fails when a cost that was
  * removed comes back (docs/PERFORMANCE.md). Counts, not timings: a timing in the unit suite is flaky on a shared runner.
  */
 import { describe, expect, it } from 'vitest'
@@ -9,7 +9,6 @@ import { compile } from '../src/index.js'
 import { consumeAll, consumeWalks, ignore, withConsumption } from '../src/consume.js'
 import { namesReadCount, refuseUndeclaredNames } from '../src/declared.js'
 import { dict } from '../src/names.js'
-import { checkSchema, plansMade } from '../src/schema.js'
 import { cloneSpecStructure } from '../src/rows.js'
 import { ARMING } from '../src/consume.js'
 
@@ -39,25 +38,6 @@ describe('the declared-name check reads each expression text once', () => {
   it('the refusal still names the first undeclared read, by its path', () => {
     const out = { signals: [{ name: 's', value: 1 }], data: [{ name: 'a', transform: [{ type: 'filter', expr: 's > 0' }, { type: 'filter', expr: 's + nope > 0' }] }] }
     expect(() => refuseUndeclaredNames(out)).toThrow('data[0].transform[1].expr: the expression "s + nope > 0" reads "nope", which no parameter or signal declares (declare it in `params`)')
-  })
-})
-
-describe('the schema check weighs the alternatives of a type once per set of keys', () => {
-  it('a spec checked again makes no new plan', () => {
-    for (const [name, spec] of Object.entries(SPECS)) {
-      checkSchema(spec)
-      const before = plansMade()
-      checkSchema(spec)
-      expect(plansMade() - before, name).toBe(0)
-    }
-  })
-  it('objects of one set of keys in one spec share a plan', () => {
-    const many = (n: number): Record<string, unknown> => ({ data: { name: 'src' }, layer: Array.from({ length: n }, () => ({ mark: 'point', encoding: { x: { field: 'a', type: 'quantitative', title: 'distinct-keys-1729' } } })) })
-    const before = plansMade()
-    checkSchema(many(1))
-    const one = plansMade() - before
-    checkSchema(many(40))
-    expect(plansMade() - before - one).toBe(0)
   })
 })
 

@@ -125,46 +125,23 @@ export function declaredSignals(node: unknown, into: Set<string>, inTransform = 
 /**
  * Throws a VLCompileError for the first expression of `out` that reads a name no signal of `out` declares.
  *
- * One walk of the spec does both jobs: it collects the declared signals and the non-global names the expressions read, and the first
- * read, in the order the walk met them, whose name nothing declares is the one refused. Where that read is in the spec is only worked
- * out when there is one: a second walk, which keeps the path, stops at it.
+ * One walk of the spec does both jobs: it collects the declared signals and the non-global names the expressions read (with where they
+ * were read), and the first read, in the order the walk met them, whose name nothing declares is the one refused. (The path of an
+ * expression is made only for a name that is not a global: most expressions read none.)
  */
 export function refuseUndeclaredNames(out: Obj): void {
   const declared = new Set<string>()
-  const reads: Array<{ name: string; expr: string }> = []
-  walkExpressions(out, declared, (expr) => {
-    for (const name of namesRead(expr)) reads.push({ name, expr })
-  })
-  let n = 0
-  for (const r of reads) {
-    if (!declared.has(r.name)) break
-    n++
-  }
-  if (n === reads.length) return
-  // (the path of the n-th read: the same walk, keeping the keys down to it)
+  const reads: Array<{ name: string; expr: string; at: Array<string | number> }> = []
   const segs: Array<string | number> = []
-  let k = 0
-  let at: Array<string | number> | undefined
-  walkExpressions(out, new Set(), (expr) => {
-    for (let i = namesRead(expr).length; at === undefined && i > 0; i--) if (k++ === n) at = segs.slice()
-  }, segs)
-  const r = reads[n]!
-  let where = ''
-  for (const x of at!) where = typeof x === 'number' ? `${where}[${x}]` : where === '' ? x : `${where}.${x}`
-  throw new VLCompileError(`${where}: the expression ${JSON.stringify(r.expr)} reads "${r.name}", which no parameter or signal declares (declare it in \`params\`)`)
-}
-
-/**
- * Walk `out`: collect the signals it declares into `declared`, and give each expression the spec holds to `check`, in the order of the
- * spec. With `segs`, the keys from `out` down to the expression are in it when `check` runs.
- */
-function walkExpressions(out: Obj, declared: Set<string>, check: (expr: string) => void, segs?: Array<string | number>): void {
+  const check = (expr: string): void => {
+    for (const name of namesRead(expr)) reads.push({ name, expr, at: segs.slice() })
+  }
   const walk = (node: unknown, inTransform: boolean): void => {
     if (Array.isArray(node)) {
       for (let i = 0; i < node.length; i++) {
-        segs?.push(i)
+        segs.push(i)
         walk(node[i], inTransform)
-        segs?.pop()
+        segs.pop()
       }
       return
     }
@@ -173,7 +150,7 @@ function walkExpressions(out: Obj, declared: Set<string>, check: (expr: string) 
       const v = node[k]
       if (k === 'signals' && Array.isArray(v)) for (const sig of v) if (isObj(sig) && typeof sig.name === 'string') declared.add(sig.name)
       if (k === 'signal' && inTransform && typeof v === 'string') declared.add(v)
-      segs?.push(k)
+      segs.push(k)
       if (typeof v === 'string') {
         // (the `signal` of a data transform names the signal it publishes; an `expr` is a filter's or a formula's)
         if ((k === 'signal' && !inTransform) || k === 'expr' || k === 'test' || k === 'update' || k === 'init') check(v)
@@ -188,8 +165,14 @@ function walkExpressions(out: Obj, declared: Set<string>, check: (expr: string) 
         // (a literal: `{expr: ...}` here is data a transform or a signal holds, as vega-lite writes it; a signal it declares still counts)
         if (v !== null && typeof v === 'object' && !isRows(v)) declaredSignals(v, declared)
       } else if (v !== null && typeof v === 'object' && !isRows(v)) walk(v, k === 'transform')
-      segs?.pop()
+      segs.pop()
     }
   }
   walk(out, false)
+  for (const r of reads) {
+    if (declared.has(r.name)) continue
+    let where = ''
+    for (const x of r.at) where = typeof x === 'number' ? `${where}[${x}]` : where === '' ? x : `${where}.${x}`
+    throw new VLCompileError(`${where}: the expression ${JSON.stringify(r.expr)} reads "${r.name}", which no parameter or signal declares (declare it in \`params\`)`)
+  }
 }
