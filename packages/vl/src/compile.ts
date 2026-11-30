@@ -167,26 +167,33 @@ function compileTwice(input: VLSpec, payloads: RowPayloads): VLSpec {
  * makes (`unit` beside a selection, `x_step`), one selection name in two layers, two views of one name - and are refused here, by name.
  */
 function refuseDuplicateNames(out: VLSpec): void {
-  // (a named mark is a dataset of its scope too: Vega's "Duplicate data set name"; the root's own size, padding, autosize and background
-  // signals are Vega's, which a spec's signal of that name updates rather than declares again)
-  const KINDS: Array<[string[], string]> = [[['signals'], 'signal'], [['data', 'marks'], 'dataset'], [['scales'], 'scale'], [['projections'], 'projection']]
-  const VEGA_ROOT_SIGNALS = new Set(['width', 'height', 'padding', 'autosize', 'background'])
-  const scope = (node: Record<string, unknown>, where: string): void => {
-    for (const [keys, what] of KINDS) {
-      const seen = new Set<string>()
-      for (const d of keys.flatMap((key) => (node[key] as unknown[] | undefined) ?? [])) {
+  scopeNames(out, out, 'spec')
+}
+
+/** (a named mark is a dataset of its scope too: Vega's "Duplicate data set name") */
+const DUPLICATE_KINDS: ReadonlyArray<readonly [readonly string[], string]> = [[['signals'], 'signal'], [['data', 'marks'], 'dataset'], [['scales'], 'scale'], [['projections'], 'projection']]
+/** The root's own size, padding, autosize and background signals are Vega's, which a spec's signal of that name updates rather than declares again. */
+const VEGA_ROOT_SIGNALS: ReadonlySet<string> = new Set(['width', 'height', 'padding', 'autosize', 'background'])
+
+/** refuseDuplicateNames for the scope `node` (the root `out`, or a group of it) and the groups below it. */
+function scopeNames(out: VLSpec, node: Record<string, unknown>, where: string): void {
+  for (const [keys, what] of DUPLICATE_KINDS) {
+    let seen: Set<string> | undefined
+    for (const key of keys) {
+      const list = node[key]
+      if (list === undefined || list === null) continue
+      for (const d of Array.isArray(list) ? list : [list]) {
         const name = isObject(d) ? d.name : undefined
         if (typeof name !== 'string') continue
         if (what === 'signal' && node === out && VEGA_ROOT_SIGNALS.has(name)) continue
-        if (seen.has(name)) {
+        if ((seen ??= new Set()).has(name)) {
           throw new VLCompileError(`the compiled ${where} declares the Vega ${what} "${name}" twice, which Vega (and vega-lite 6.4.3's output) refuses: two names of the spec collide - a parameter named as a name the compiler makes (\`unit\` beside a selection, \`x_step\`), one selection name in two views, or two views of one \`name\`; rename one`)
         }
         seen.add(name)
       }
     }
-    for (const m of (node.marks as unknown[] | undefined) ?? []) if (isObject(m) && m.type === 'group') scope(m, typeof m.name === 'string' ? `group "${m.name}"` : 'group')
   }
-  scope(out, 'spec')
+  for (const m of (node.marks as unknown[] | undefined) ?? []) if (isObject(m) && m.type === 'group') scopeNames(out, m, typeof m.name === 'string' ? `group "${m.name}"` : 'group')
 }
 
 /** The root properties of a spec the consumption check does not hold the compiler to (compileOnce). */
@@ -4616,7 +4623,10 @@ function userDatasetNames(top: VLSpec): Set<string> {
     if (!isObject(n)) return
     if (isObject(n.data) && typeof n.data.name === 'string') names.add(n.data.name)
     if (isObject(n.from) && isObject(n.from.data) && typeof n.from.data.name === 'string') names.add(n.from.data.name)
-    for (const [k, v] of Object.entries(n)) if ((k !== 'data' || isObject(v)) && !isRows(v)) visit(v)
+    for (const k of Object.keys(n)) {
+      const v = n[k]
+      if ((k !== 'data' || isObject(v)) && !isRows(v)) visit(v)
+    }
   }
   visit(top)
   if (isObject(top.datasets)) for (const k of Object.keys(top.datasets)) names.add(k)
