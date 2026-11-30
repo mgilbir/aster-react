@@ -1573,7 +1573,9 @@ function scopedProjections(mark: CompiledMark, ctx: EvalContext, params: Record<
       registry.set(p.name, buildProjectionOf(inScope, p, true))
     } catch (e) {
       // (vega logs the one error that stopped the pass; what the pass would have found after it never ran)
-      failPass(ctx, { path, axis: 0, projection: true }, e)
+      refuseUnrecoverable(e)
+      ctx.failed = true
+      ctx.abort.failures.push({ path, axis: 0, projection: true, error: e })
       return { registry, failed: true }
     }
   }

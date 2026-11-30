@@ -2,7 +2,7 @@
  * The ids and captions of the accessible tree's mark nodes, made in one pass over each datum (perf lane `a11y`, 2026-11-30): they
  * are the values the tree gave before, for every kind of field, and the work that made them twice is not done again.
  */
-import { describe, it, expect, vi } from 'vitest'
+import { describe, it, expect } from 'vitest'
 import { base36, buildA11yTree } from './a11y.js'
 import { hash53 } from './svg-defs.js'
 import type { SceneRoot } from './types.js'
