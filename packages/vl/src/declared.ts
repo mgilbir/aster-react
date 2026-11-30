@@ -6,7 +6,7 @@
  * reference) that names a parameter that does not exist is a mistake the compile can say so about, so it does, naming the expression.
  */
 import { nextSolid, prevSolid, tokenize } from './expr-tokens.js'
-import { VLCompileError, isObj } from './names.js'
+import { VLCompileError, isObj, keep } from './names.js'
 import { isRows } from './rows.js'
 
 type Obj = Record<string, unknown>
@@ -25,11 +25,8 @@ export const GLOBAL_NAMES: ReadonlySet<string> = new Set([
  */
 const NAMES_READ = new Map<string, readonly string[]>()
 const NO_NAMES: readonly string[] = []
-const NAMES_KEPT = 4096
-/** (a longer text is read each time, and the texts kept hold no more than KEPT_CHARS together: what is kept stays small) */
+/** (a longer text is read each time; the texts kept are at most 65536 characters, or 4096 texts: names.ts keep) */
 const KEPT_TEXT = 1024
-const KEPT_CHARS = 65536
-let keptChars = 0
 
 /** `readNames(expr)` without the globals. */
 function namesRead(expr: string): readonly string[] {
@@ -40,14 +37,7 @@ function namesRead(expr: string): readonly string[] {
   let own: string[] | undefined
   for (const name of all) if (!GLOBAL_NAMES.has(name)) (own ??= []).push(name)
   names = own ?? NO_NAMES
-  if (expr.length <= KEPT_TEXT) {
-    if (NAMES_READ.size >= NAMES_KEPT || keptChars + expr.length > KEPT_CHARS) {
-      NAMES_READ.clear()
-      keptChars = 0
-    }
-    NAMES_READ.set(expr, names)
-    keptChars += expr.length
-  }
+  if (expr.length <= KEPT_TEXT) keep(NAMES_READ, expr, names, 16)
   return names
 }
 

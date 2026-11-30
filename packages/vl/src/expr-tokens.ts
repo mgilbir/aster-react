@@ -7,6 +7,7 @@
  * Each token keeps its text (`raw`, so text that is not rewritten is given back as it was written) and, for a name or a string,
  * what it stands for (`value`).
  */
+import { keep } from './names.js'
 
 export type TokenKind = 'name' | 'string' | 'number' | 'regexp' | 'blank' | 'punct'
 export interface Token { kind: TokenKind; raw: string; value?: string }
@@ -80,23 +81,12 @@ function regexpAllowed(prev: Token | undefined): boolean {
  * are no more than its characters: past either bound the cache starts again.)
  */
 const TOKENS = new Map<string, Token[]>()
-const MAX_CACHED_TOKENS = 2048
 const MAX_CACHED_TEXT = 2048
-const MAX_CACHED_CHARS = 65536
-let cachedChars = 0
 
 export function tokenize(text: string): Token[] {
   if (text.length > MAX_CACHED_TEXT) return tokenizeText(text)
-  let tokens = TOKENS.get(text)
-  if (tokens === undefined) {
-    if (TOKENS.size >= MAX_CACHED_TOKENS || cachedChars + text.length > MAX_CACHED_CHARS) {
-      TOKENS.clear()
-      cachedChars = 0
-    }
-    TOKENS.set(text, (tokens = tokenizeText(text)))
-    cachedChars += text.length
-  }
-  return tokens
+  // (at most 65536 characters of text, or 2048 texts: names.ts keep)
+  return TOKENS.get(text) ?? keep(TOKENS, text, tokenizeText(text), 32)
 }
 
 

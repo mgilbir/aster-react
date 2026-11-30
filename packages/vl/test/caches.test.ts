@@ -88,8 +88,14 @@ describe('the consumption check keeps a bounded table of accessors', () => {
     for (let i = 0; i < 1100; i++) getter(`name${i}`)
     expect(getter('kept')).not.toBe(g)
   })
-  it('a long key\'s accessor is not kept', () => {
-    const long = 'w'.repeat(10_000)
-    expect(getter(long)).not.toBe(getter(long))
+  it('the names kept never hold more than 65536 characters together: long names are let go after a few', () => {
+    const long = (i: number): string => `${i}`.padEnd(10_000, 'w')
+    const g = getter(long(0))
+    expect(getter(long(0))).toBe(g)
+    for (let i = 1; i <= 7; i++) getter(long(i))
+    expect(getter(long(0))).not.toBe(g)
+    // (and one name longer than the whole table holds is never kept)
+    const huge = 'h'.repeat(100_000)
+    expect(getter(huge)).not.toBe(getter(huge))
   })
 })
