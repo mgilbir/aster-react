@@ -116,8 +116,13 @@ function consumeAt(r: Rec, i: number): void {
   if (trace !== undefined) trace(pathOf(o.t, o, j), new Error().stack)
 }
 
-/** One accessor per key name, shared by every tracked object (objects of one shape share one hidden class): it reads the object's record. */
+/**
+ * One accessor per key name, shared by every tracked object (objects of one shape share one hidden class): it reads the object's record.
+ * (The accessors kept are bounded in number, and a long key's is made each time: names a spec makes up never pile up here.)
+ */
 const ACCESSORS = new Map<string, PropertyDescriptor>()
+const MAX_ACCESSORS = 1024
+const MAX_ACCESSOR_KEY = 64
 function accessorFor(key: string): PropertyDescriptor {
   let d = ACCESSORS.get(key)
   if (d === undefined) {
@@ -127,8 +132,16 @@ function accessorFor(key: string): PropertyDescriptor {
       get(this: Tracked): unknown {
         const r = this[REC]!
         const i = r.keys.lastIndexOf(key)
-        if ((r.flags[i]! & DONE) === 0 && (active !== r.t || r.t.peeking === 0)) consumeAt(r, i)
-        return r.values[i]
+        const v = r.values[i]
+        if ((r.flags[i]! & DONE) === 0) {
+          if (active === r.t && r.t.peeking !== 0) return v
+          consumeAt(r, i)
+        }
+        // (a copy - derive, transfer ... - read outside a peek has consumed what it stands for: from here on it is plain data, and the
+        // compile's many later reads of it are plain reads. A write to it then marks no STALE: liveEntry tells a written-over value by
+        // comparing it, and a copy of a consumed property consumes nothing more)
+        if (i >= r.armed) Object.defineProperty(this, key, { value: v, writable: true, enumerable: true, configurable: true })
+        return v
       },
       // (a write: the property becomes ordinary data, and what it held is not consumed by it)
       set(this: Tracked, v: unknown): void {
@@ -137,7 +150,10 @@ function accessorFor(key: string): PropertyDescriptor {
         Object.defineProperty(this, key, { value: v, writable: true, enumerable: true, configurable: true })
       },
     }
-    ACCESSORS.set(key, d)
+    if (key.length <= MAX_ACCESSOR_KEY) {
+      if (ACCESSORS.size >= MAX_ACCESSORS) ACCESSORS.clear()
+      ACCESSORS.set(key, d)
+    }
   }
   return d
 }
@@ -243,6 +259,11 @@ function peekAt(t: Tracking | undefined, obj: Obj, key: string): unknown {
   } finally {
     t.peeking--
   }
+}
+
+/** `obj[key]`, not consumed: a `peek` of one read, without the closure. */
+export function peekKey<T extends object, K extends keyof T>(obj: T, key: K): T[K] {
+  return peekAt(active, obj as Obj, key as string) as T[K]
 }
 
 /** Run `f` without consuming what it reads. */
@@ -390,6 +411,8 @@ export function ignore(obj: Obj, key: string, _why: string): void {
   const t = active
   if (t === undefined) return
   const r = recOf(obj)
+  // (the common case: `obj` has no such property, and never had a tracked one - nothing to consume, and nothing below it)
+  if (typeof obj === 'object' && !(key in obj) && (r === undefined || r.t !== t || !r.keys.includes(key))) return
   const i = liveEntry(t, r, obj, key)
   if (i >= 0) consumeAt(r!, i)
   consumeAll(i >= 0 ? r!.values[i] : peekAt(t, obj, key))
@@ -427,25 +450,25 @@ export function consumeAll(node: unknown): void {
   // (a value that holds nothing - most of what `ignore` is given is absent or a scalar - has nothing below it to consume)
   if (t === undefined || node === null || typeof node !== 'object') return
   walks++
-  const seen = new Set<object>()
-  const visit = (n: unknown): void => {
-    if (n === null || typeof n !== 'object' || seen.has(n)) return
-    seen.add(n)
-    if (Array.isArray(n)) {
-      n.forEach(visit)
-      return
-    }
-    // (the properties of an armed object, and those a copy stands for: each key's live entry, written over or not)
-    const r = recOf(n)
-    if (r !== undefined && r.t === t) {
-      for (let i = 0; i < r.keys.length; i++) {
-        if (i < r.armed && (r.flags[i]! & TRACKED) === 0) continue
-        if (r.keys.lastIndexOf(r.keys[i]!) === i) consumeAt(r, i)
-      }
-    }
-    for (const k of Object.keys(n)) visit(peekAt(t, n as Obj, k))
+  consumeBelow(t, node, new Set())
+}
+
+function consumeBelow(t: Tracking, n: unknown, seen: Set<object>): void {
+  if (n === null || typeof n !== 'object' || seen.has(n)) return
+  seen.add(n)
+  if (Array.isArray(n)) {
+    n.forEach((x) => consumeBelow(t, x, seen))
+    return
   }
-  visit(node)
+  // (the properties of an armed object, and those a copy stands for: each key's live entry, written over or not)
+  const r = recOf(n)
+  if (r !== undefined && r.t === t) {
+    for (let i = 0; i < r.keys.length; i++) {
+      if (i < r.armed && (r.flags[i]! & TRACKED) === 0) continue
+      if (r.keys.lastIndexOf(r.keys[i]!) === i) consumeAt(r, i)
+    }
+  }
+  for (const k of Object.keys(n)) consumeBelow(t, peekAt(t, n as Obj, k), seen)
 }
 
 /** Visit every armed entry of the spec with its path, depth first in the spec's order (a refusal, the debugging hook). */
