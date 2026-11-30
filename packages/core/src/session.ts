@@ -169,13 +169,14 @@ export function skeletonOf(spec: VgSpec): string {
   }
 }
 
-function dataKeyOf(spec: VgSpec, input: RuntimeInput, out: string[]): void {
+/** The spec's top-level datasets: its `data` list, or the one object it is. */
+function dataListOf(spec: VgSpec): Array<Record<string, unknown>> {
   const data = (spec as { data?: unknown }).data
-  const lists: Array<Record<string, unknown>> = Array.isArray(data)
-    ? (data as Array<Record<string, unknown>>)
-    : data && typeof data === 'object'
-      ? [data as Record<string, unknown>]
-      : []
+  return Array.isArray(data) ? data : data && typeof data === 'object' ? [data as Record<string, unknown>] : []
+}
+
+function dataKeyOf(spec: VgSpec, input: RuntimeInput, out: string[]): void {
+  const lists = dataListOf(spec)
   for (const d of lists) {
     if (typeof d.name !== 'string') continue
     const override = ownGet(input.data, d.name)
@@ -189,12 +190,7 @@ function dataKeyOf(spec: VgSpec, input: RuntimeInput, out: string[]): void {
 /** Source datasets (inline/spec values or input overrides), keyed by name. */
 function rawDatasets(spec: VgSpec, input: RuntimeInput): Map<string, unknown> {
   const out = new Map<string, unknown>()
-  const data = (spec as { data?: unknown }).data
-  const lists: Array<Record<string, unknown>> = Array.isArray(data)
-    ? (data as Array<Record<string, unknown>>)
-    : data && typeof data === 'object'
-      ? [data as Record<string, unknown>]
-      : []
+  const lists = dataListOf(spec)
   for (const d of lists) {
     if (typeof d.name !== 'string') continue
     // Derived datasets (source:) are rebuilt from their parent; input overrides
@@ -273,12 +269,9 @@ export interface ChartSession {
  * scene was accepted under specific budgets.
  */
 function metaKeyOf(skeleton: string, input: RuntimeInput): string {
-  const parts: string[] = []
-  parts.push(`w=${valueKey(input.width)}`, `h=${valueKey(input.height)}`)
-  // a scene made under another default locale or in another time zone formats its text and dates otherwise
-  parts.push(`fmt=${formatEnvironmentKey()}`)
-  // a function registered (or replaced) since is called in its new form: the scene made with the old one is not this one
-  parts.push(`fx=${expressionRegistryEpoch()}`)
+  // (a scene made under another default locale or in another time zone formats its text and dates otherwise; a function registered,
+  // or replaced, since is called in its new form: the scene made with the old one is not this one)
+  const parts = [`w=${valueKey(input.width)}`, `h=${valueKey(input.height)}`, `fmt=${formatEnvironmentKey()}`, `fx=${expressionRegistryEpoch()}`]
   // `containerSize()` is read by the spec's width / height signals: a resized container is a different view
   if (input.containerSize) parts.push(`cs=${valueKey(input.containerSize)}`)
   if (input.measuredSize) parts.push(`ms=${valueKey(input.measuredSize)}`)
@@ -418,7 +411,7 @@ export function createChartSession(options: ChartSessionOptions = {}): ChartSess
     const size = `${valueKey(input.width)}|${valueKey(input.height)}|${valueKey(input.measuredSize)}|${valueKey(input.containerSize)}`
     const same = size === lastSize
     lastSize = size
-    return running && same && scene !== null && input.retainFrom === undefined ? { retainFrom: scene } : {}
+    return same && scene !== null && input.retainFrom === undefined ? { retainFrom: scene } : {}
   }
   let lastMetaKey = ''
   let lastSkeleton = ''
@@ -572,15 +565,9 @@ export function createChartSession(options: ChartSessionOptions = {}): ChartSess
     // again to another object is a run of vega's dataflow even when the object holds what the one before held)
     const signalSetAgain = lastChart !== null && skeleton === lastSkeleton && keepsTupleHistory(lastChart) && setAgain(lastSignals, input.signals)
     lastSignals = input.signals
-    if (!hinted && !signalSetAgain && key === lastKey && lastScene) {
-      lastRaw = currentRaw
-      lastPulse = pulse
-      lastSettings = settingsOf(input)
-      return lastScene
-    }
-    // New row arrays with identical values are a no-op for the scene: the
-    // inferred pulse is empty and everything else matches the previous run.
-    if (input.autoChanges !== false && !hinted && !signalSetAgain && !pulse.datasets.size && !pulse.structural.size && metaKey === lastMetaKey && lastScene) {
+    // (or new row arrays with identical values, a no-op for the scene: the inferred pulse is empty and everything else matches the
+    // previous run)
+    if (!hinted && !signalSetAgain && lastScene && (key === lastKey || (input.autoChanges !== false && !pulse.datasets.size && !pulse.structural.size && metaKey === lastMetaKey))) {
       lastRaw = currentRaw
       lastPulse = pulse
       lastSettings = settingsOf(input)
