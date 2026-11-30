@@ -346,10 +346,16 @@ function checkBatch(batch: StreamBatch): void {
   }
 }
 
+/** The dataset names of `lists`, in order, each once (into `into`). */
+function addNames(into: Set<string>, lists: Record<string, unknown> | undefined): Set<string> {
+  if (lists) for (const name of Object.keys(lists)) into.add(name)
+  return into
+}
+
 /** Rows a batch adds to the queue once folded onto `fold` (snapshots replace what was queued). */
 function rowDelta(fold: Fold | null, batch: StreamBatch): number {
   let delta = 0
-  const names = new Set<string>([...Object.keys(batch.data ?? {}), ...Object.keys(batch.append ?? {})])
+  const names = addNames(addNames(new Set<string>(), batch.data), batch.append)
   for (const name of names) {
     const cur = fold?.targets.get(name)?.rows ?? 0
     const snap = batch.data && has(batch.data, name) ? batch.data[name]!.length : cur
@@ -395,9 +401,7 @@ function compose(t: Target, p: StreamPulse, preLen: number): boolean {
 }
 
 function foldBatch(fold: Fold, batch: StreamBatch, baseLenOf: (name: string) => number): void {
-  const names = new Set<string>([
-    ...Object.keys(batch.data ?? {}), ...Object.keys(batch.append ?? {}), ...Object.keys(batch.pulse ?? {}),
-  ])
+  const names = addNames(addNames(addNames(new Set<string>(), batch.data), batch.append), batch.pulse)
   for (const name of names) {
     let t = fold.targets.get(name)
     if (!t) {
@@ -537,6 +541,15 @@ export function createChartStream(given: VgSpec, options: StreamOptions = {}): C
     }
   }
   const owned = new Set<string>()
+  /**
+   * `base` as the record a flush hands its session as `input.data`, made again only when `base` names another array for a dataset
+   * (an append grows an array the stream owns in place: the record is the same). The session only reads it during the evaluation.
+   */
+  let baseRecord: Record<string, unknown[]> | null = null
+  const setBase = (name: string, rows: unknown[]): void => {
+    if (base.get(name) !== rows) baseRecord = null
+    base.set(name, rows)
+  }
   let signals: Record<string, unknown> = dict(options.initial?.signals)
   let width = options.initial?.width
   let height = options.initial?.height
@@ -762,7 +775,10 @@ export function createChartStream(given: VgSpec, options: StreamOptions = {}): C
     // in place so repeated appends are O(appended). (A scene never holds these
     // arrays: the evaluation copies a host's rows into the datasets it publishes.)
     const undo: Array<() => void> = []
-    const rollback = (): void => { for (let i = undo.length - 1; i >= 0; i--) undo[i]!() }
+    const rollback = (): void => {
+      for (let i = undo.length - 1; i >= 0; i--) undo[i]!()
+      baseRecord = null
+    }
     let scene: SceneRoot
     try {
       for (const [name, t] of f.targets) {
@@ -772,7 +788,7 @@ export function createChartStream(given: VgSpec, options: StreamOptions = {}): C
           const wasOwned = owned.has(name)
           undo.push(() => { if (prev) base.set(name, prev); else base.delete(name); if (wasOwned) owned.add(name); else owned.delete(name) })
           if (t.finalOwned) owned.add(name); else owned.delete(name)
-          base.set(name, arr)
+          setBase(name, arr)
         } else if (t.chunks.length) {
           const prev = base.get(name)
           const wasOwned = owned.has(name)
@@ -786,7 +802,7 @@ export function createChartStream(given: VgSpec, options: StreamOptions = {}): C
             undo.push(() => { arr.length = keep })
           }
           for (const c of t.chunks) for (let i = 0; i < c.length; i++) arr.push(c[i])
-          base.set(name, arr)
+          setBase(name, arr)
         }
       }
       // The stream states exactly what changed (including in-place edits and
@@ -794,7 +810,7 @@ export function createChartStream(given: VgSpec, options: StreamOptions = {}): C
       // it by diffing row identity: a row object edited in place compares
       // equal to itself and its change would be lost.
       // (assigned, not spread: this is built for every flush)
-      const input: RuntimeInput = { data: Object.fromEntries(base), autoChanges: false }
+      const input: RuntimeInput = { data: (baseRecord ??= Object.fromEntries(base)), autoChanges: false }
       if (nextSignals !== undefined && Object.keys(nextSignals).length) input.signals = nextSignals
       if (nextWidth != null) input.width = nextWidth
       if (nextHeight != null) input.height = nextHeight
@@ -899,6 +915,7 @@ export function createChartStream(given: VgSpec, options: StreamOptions = {}): C
       queuedRows = 0
       fold = null
       base.clear()
+      baseRecord = null
       owned.clear()
       signals = dict()
       domainRaw = undefined

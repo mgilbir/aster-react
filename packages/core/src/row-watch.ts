@@ -50,23 +50,35 @@ interface Print {
   picks: Array<{ at: number; row: unknown; fields: string[]; values: unknown[] }>
 }
 
-function printOf(rows: readonly unknown[]): Print {
+type Pick = Print['picks'][number]
+
+/**
+ * The print of `rows`. A pick of `before` (an earlier print) at the same index whose row is the very object it was and prints as it
+ * did is that pick, not a new one: the print is the same, read field by field as a new one is, and an array that grew by a few rows
+ * (a stream's flush) allocates only the picks that moved. Picks are never written once made.
+ */
+function printOf(rows: readonly unknown[], before?: Print): Print {
   const n = rows.length
   const picks: Print['picks'] = []
   const count = Math.min(n, SAMPLE_ROWS)
+  const old = before?.picks
+  let j = 0
   let last = -1
   for (let k = 0; k < count; k++) {
     const at = count === 1 ? 0 : Math.round((k * (n - 1)) / (count - 1))
     if (at === last) continue
     last = at
     const row = rows[at]
-    picks.push({ at, row, ...printRow(row) })
+    // (the picks of a print are in index order: the one at `at`, if any, is at or after the last one looked at)
+    if (old !== undefined) while (j < old.length && old[j]!.at < at) j++
+    const p = old !== undefined && j < old.length && old[j]!.at === at ? old[j]! : undefined
+    picks.push(p !== undefined && Object.is(row, p.row) && printsAsBefore(p, row) ? p : pickOf(at, row))
   }
   return { rows, length: n, picks }
 }
 
-/** A row's first fields and their values (a getter is present, never called). */
-function printRow(row: unknown): { fields: string[]; values: unknown[] } {
+/** A row's pick: its index, the row, its first fields and their values (a getter is present, never called). */
+function pickOf(at: number, row: unknown): Pick {
   const fields: string[] = []
   const values: unknown[] = []
   if (row !== null && typeof row === 'object') {
@@ -77,7 +89,22 @@ function printRow(row: unknown): { fields: string[]; values: unknown[] } {
       values.push(d === undefined ? undefined : 'value' in d ? d.value : ACCESSOR)
     }
   }
-  return { fields, values }
+  return { at, row, fields, values }
+}
+
+/** Whether `row` (the row of pick `p`) holds the fields and values `p` read from it: what `pickOf` would read now, read as it reads. */
+function printsAsBefore(p: Pick, row: unknown): boolean {
+  if (row === null || typeof row !== 'object') return true
+  let j = 0
+  for (const f in row) {
+    if (!Object.hasOwn(row, f)) continue
+    if (j === SAMPLE_FIELDS) break
+    if (f !== p.fields[j]) return false
+    const d = Object.getOwnPropertyDescriptor(row, f)
+    if (!Object.is(d === undefined ? undefined : 'value' in d ? d.value : ACCESSOR, p.values[j])) return false
+    j++
+  }
+  return j === p.fields.length
 }
 
 function samePrint(a: Print, b: Print): boolean {
@@ -100,18 +127,7 @@ function unchangedSince(before: Print, rows: readonly unknown[]): boolean {
   if (before.length !== rows.length) return false
   for (const p of before.picks) {
     const row = rows[p.at]
-    if (!Object.is(row, p.row)) return false
-    if (row === null || typeof row !== 'object') continue
-    let j = 0
-    for (const f in row) {
-      if (!Object.hasOwn(row, f)) continue
-      if (j === SAMPLE_FIELDS) break
-      if (f !== p.fields[j]) return false
-      const d = Object.getOwnPropertyDescriptor(row, f)
-      if (!Object.is(d === undefined ? undefined : 'value' in d ? d.value : ACCESSOR, p.values[j])) return false
-      j++
-    }
-    if (j !== p.fields.length) return false
+    if (!Object.is(row, p.row) || !printsAsBefore(p, row)) return false
   }
   return true
 }
@@ -122,20 +138,8 @@ function unchangedSince(before: Print, rows: readonly unknown[]): boolean {
  * rows (the same objects) as it takes the same array.
  */
 function rowsChangedInPlace(before: Print, rows: readonly unknown[]): boolean {
-  for (const p of before.picks) {
-    if (rows[p.at] !== p.row || p.row === null || typeof p.row !== 'object') continue
-    // (field by field, as `printRow` reads them, without making a print: this runs on every evaluation given a new array)
-    let j = 0
-    for (const f in p.row) {
-      if (!Object.hasOwn(p.row, f)) continue
-      if (j === SAMPLE_FIELDS) break
-      if (f !== p.fields[j]) return true
-      const d = Object.getOwnPropertyDescriptor(p.row, f)
-      if (!Object.is(d === undefined ? undefined : 'value' in d ? d.value : ACCESSOR, p.values[j])) return true
-      j++
-    }
-    if (j !== p.fields.length) return true
-  }
+  // (field by field, as `pickOf` reads them, without making a print: this runs on every evaluation given a new array)
+  for (const p of before.picks) if (rows[p.at] === p.row && !printsAsBefore(p, p.row)) return true
   return false
 }
 
@@ -195,7 +199,7 @@ export function checkChartRows(owner: object, spec: unknown, input: RowWatchInpu
     const prev = w.prints.get(name)
     // (the same array, printing as it did: nothing to keep, nothing to say)
     if (prev !== undefined && prev.rows === arr && unchangedSince(prev, arr)) return
-    const next = printOf(arr)
+    const next = printOf(arr, prev)
     w.prints.set(name, next)
     if (prev === undefined || hinted.has(name) || w.warned.has(name)) return
     if (prev.rows === arr ? samePrint(prev, next) : !rowsChangedInPlace(prev, arr)) return

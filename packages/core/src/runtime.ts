@@ -6731,6 +6731,8 @@ function reencodeChannels(mark: CompiledMark, ctx: EvalContext, prevGroup: Scene
   const gen = ctx.gen
   const out = new Array<SceneItem>(record.items.length)
   try {
+    // (each channel's entry read once for the pass, not once per item: see channelResolver)
+    const resolve = record.items.length ? order.map((k) => channelResolver(encode[k], ctx, binding)) : []
     for (let i = 0; i < record.items.length; i++) {
       const before = record.items[i]! as unknown as Record<string, unknown>
       const datum = before.datum as Row
@@ -6739,7 +6741,7 @@ function reencodeChannels(mark: CompiledMark, ctx: EvalContext, prevGroup: Scene
       for (let c = 0; c < order.length; c++) {
         const k = order[c]!
         // (a link as the policy makes it, as a whole encode makes it: `vetItemUrls`)
-        const v = k === 'href' ? vetLink(resolveEncodeProperty(encode[k], datum, ctx, binding), ctx) : resolveEncodeProperty(encode[k], datum, ctx, binding)
+        const v = k === 'href' ? vetLink(resolve[c]!(datum), ctx) : resolve[c]!(datum)
         if ((v === undefined) !== (before[k] === undefined) || (v === undefined) !== !(k in before)) { whole = true; break }
         if (Object.is(v, before[k])) continue
         if (copy === undefined) copy = { ...before }
@@ -6764,6 +6766,25 @@ function reencodeChannels(mark: CompiledMark, ctx: EvalContext, prevGroup: Scene
   }
   if (ctx.markGradients) ctx.markGradients.partial = true
   return out
+}
+
+/**
+ * What `resolveEncodeProperty(spec, datum, ctx, binding)` gives each item of one pass, as a function of the datum. An entry that is a
+ * signal alone (`{signal: 'size'}`) is that expression evaluated with the item's datum, as `resolveEncodeValueInternal` evaluates it:
+ * the entry is read, and its expression looked up, once for the pass (a signal write re-encodes such a channel on every item). Any
+ * other entry is resolved as before.
+ */
+function channelResolver(spec: EncodeValue | EncodeValue[] | undefined, ctx: EvalContext, binding: EncodeBinding | undefined): (datum: Row) => unknown {
+  if (spec !== null && typeof spec === 'object' && !Array.isArray(spec) && Object.getPrototypeOf(spec) === Object.prototype) {
+    // (every own name, enumerable or not: the resolver reads any of them)
+    const keys = Object.getOwnPropertyNames(spec)
+    const signal = (spec as { signal?: unknown }).signal
+    if (keys.length === 1 && keys[0] === 'signal' && typeof signal === 'string' && signal !== '') {
+      const fn = ctx.runtime.expr(signal)
+      return (datum) => fn(datum, ctx.signalParams, undefined, ctx.encodeItem)
+    }
+  }
+  return (datum) => resolveEncodeProperty(spec, datum, ctx, binding)
 }
 
 /** Record what each channel of a top-level leaf mark was encoded under (see `reencodeChannels`), when the pass made it whole and clean. */
