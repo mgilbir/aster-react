@@ -362,7 +362,8 @@ let hostRows: HostRows | undefined
 /**
  * `session.evaluate(spec, input)`, with the rows of `host.spec` -- the spec a stream was made from, which the stream evaluates a copy of --
  * looked at by the development row watch (row-watch.ts) under `host.owner`, as the evaluation's own rows are, just before them and
- * under the same check of the build: a stream's flush reads the environment once. Internal (stream.ts).
+ * under the same check of the build (a stream's flush reads the environment once); an evaluation refused before it looked at any
+ * rows (invalid limits) has them looked at before its error leaves. Internal (stream.ts).
  */
 export function evaluateWatchingHostRows(session: ChartSession, spec: VgSpec, input: RuntimeInput, host: HostRows): SceneRoot {
   hostRows = host
@@ -371,16 +372,19 @@ export function evaluateWatchingHostRows(session: ChartSession, spec: VgSpec, in
   } catch (e) {
     // (refused before it looked at the rows -- invalid limits: they are looked at now, so a warning comes before the error, as it
     // always has for a stream's flush)
-    if (hostRows !== undefined) {
-      try {
-        if (process.env.NODE_ENV !== 'production') checkChartRows(host.owner, host.spec, host.input)
-      } catch (err) {
-        if (typeof process !== 'undefined') throw err
-      }
-    }
+    if (hostRows !== undefined) watchHostRows(host)
     throw e
   } finally {
     hostRows = undefined
+  }
+}
+
+/** The development row watch over the rows of a stream's host spec, for a flush refused before it looked at them (see `evaluateWatchingHostRows`). */
+function watchHostRows(host: HostRows): void {
+  try {
+    if (process.env.NODE_ENV !== 'production') checkChartRows(host.owner, host.spec, host.input)
+  } catch (e) {
+    if (typeof process !== 'undefined') throw e
   }
 }
 
@@ -537,7 +541,7 @@ export function createChartSession(options: ChartSessionOptions = {}): ChartSess
   const evaluateOnce = (spec: VgSpec, input: RuntimeInput = {}): SceneRoot => {
     const clock = activeMeter()?.clock ?? createLimitClock(input.limits)
     // (development builds: rows changed in place since the last evaluation are warned about, see row-watch.ts; a stream's flush has
-    // the rows of its host's spec looked at first, under the same check: see `evaluateWatchingHostRows`)
+    // the rows of its host's spec looked at first, under the same check of the build: see `evaluateWatchingHostRows`)
     const host = hostRows
     hostRows = undefined
     try {
