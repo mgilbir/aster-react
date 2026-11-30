@@ -21,9 +21,9 @@
  * the length of a gradient). They are read, and quoted by themselves. The size and the layout of a symbol legend are written out.
  */
 import { axisValue, legendType, LEGEND_CHANNELS } from './spec-structure.js'
+import { isRecord } from './util.js'
 
 type Rec = Record<string, unknown>
-const isRecord = (v: unknown): v is Rec => v !== null && typeof v === 'object' && !Array.isArray(v)
 
 export type Reading = 'entry' | 'value' | 'object' | 'layout' | 'never'
 

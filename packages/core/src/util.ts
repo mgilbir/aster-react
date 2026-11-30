@@ -30,6 +30,11 @@ export function isNumber(value: unknown): value is number {
   return typeof value === 'number'
 }
 
+/** A non-null object that is not an array (a spec's record). */
+export const isRecord = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v)
+/** A non-null object, an array included. */
+export const isObjectLike = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object'
+
 /** True for objects, arrays and functions; false for primitives (incl. `null`). */
 export function isObject(_: unknown): boolean {
   return _ === Object(_)

@@ -21,16 +21,15 @@
  *
  * The stream owns a `ChartSession` and a spec. It never mutates the spec.
  */
-import { createChartSession, noteDeepFrozen, type ChartSession } from './session.js'
+import { createChartSession, evaluateWatchingHostRows, noteDeepFrozen, type ChartSession } from './session.js'
 import { installPart, partLoaded } from './engine-parts.js'
-import { applyPipelineWithPulse } from './incremental-engine.js'
+import { addedRangesOf, applyPipelineWithPulse, inverseMapping } from './incremental-engine.js'
 import { dict } from './util.js'
 import { assertSpecObject } from './spec-guards.js'
 import { dataInputOf } from './spec-structure.js'
-import { diffRows, pulseChangeOf, type DataPulse, type DatasetPulse, type PulseChangeInput, type PulseRange, type RowDiff } from './pulse.js'
+import { diffRows, pulseChangeOf, type DataPulse, type DatasetPulse, type PulseChangeInput, type RowDiff } from './pulse.js'
 import { AsterLimitError, type SpecLimits } from './limits.js'
 import { notATuple } from './data-format.js'
-import { checkChartRows } from './row-watch.js'
 import type { TextMetricsProvider } from './text-metrics.js'
 import type { RuntimeInput, SceneRoot, VgSpec } from './types.js'
 
@@ -237,23 +236,6 @@ function specSourceRows(spec: VgSpec): Map<string, unknown[]> {
   return out
 }
 
-function rangesFromMapping(from: number[]): PulseRange[] {
-  const out: PulseRange[] = []
-  for (let i = 0; i < from.length; i++) {
-    if (from[i]! >= 0) continue
-    const start = i
-    while (i + 1 < from.length && from[i + 1]! < 0) i++
-    out.push([start, i + 1])
-  }
-  return out
-}
-
-function toMapping(from: number[], oldLen: number): number[] {
-  const to = new Array<number>(oldLen).fill(-1)
-  for (let i = 0; i < from.length; i++) if (from[i]! >= 0) to[from[i]!] = i
-  return to
-}
-
 // ---------------------------------------------------------------------------
 // Folding queued batches
 //
@@ -346,10 +328,16 @@ function checkBatch(batch: StreamBatch): void {
   }
 }
 
+/** The dataset names of `lists`, in order, each once (into `into`). */
+function addNames(into: Set<string>, lists: Record<string, unknown> | undefined): Set<string> {
+  if (lists) for (const name of Object.keys(lists)) into.add(name)
+  return into
+}
+
 /** Rows a batch adds to the queue once folded onto `fold` (snapshots replace what was queued). */
 function rowDelta(fold: Fold | null, batch: StreamBatch): number {
   let delta = 0
-  const names = new Set<string>([...Object.keys(batch.data ?? {}), ...Object.keys(batch.append ?? {})])
+  const names = addNames(addNames(new Set<string>(), batch.data), batch.append)
   for (const name of names) {
     const cur = fold?.targets.get(name)?.rows ?? 0
     const snap = batch.data && has(batch.data, name) ? batch.data[name]!.length : cur
@@ -395,9 +383,7 @@ function compose(t: Target, p: StreamPulse, preLen: number): boolean {
 }
 
 function foldBatch(fold: Fold, batch: StreamBatch, baseLenOf: (name: string) => number): void {
-  const names = new Set<string>([
-    ...Object.keys(batch.data ?? {}), ...Object.keys(batch.append ?? {}), ...Object.keys(batch.pulse ?? {}),
-  ])
+  const names = addNames(addNames(addNames(new Set<string>(), batch.data), batch.append), batch.pulse)
   for (const name of names) {
     let t = fold.targets.get(name)
     if (!t) {
@@ -483,10 +469,9 @@ function frozenSnapshot(spec: VgSpec): VgSpec {
   }
   const pending: object[] = []
   let deep = true
-  const root = copyOf(spec)
-  while (pending.length) {
-    const from = pending.pop()!
-    const to = copies.get(from)! as Record<string, unknown>
+  // (one object's keys, in a function of their own: as the body of the loop below, a long run of rows made the optimised loop over
+  // the keys exit to the outer loop at every row, a deoptimisation each -- hundreds for a spec of 10 000 rows)
+  const fill = (from: object, to: Record<string, unknown>): void => {
     for (const k of Object.keys(from)) {
       const v = (from as Record<string, unknown>)[k]
       if (plain(v)) to[k] = copyOf(v)
@@ -497,11 +482,31 @@ function frozenSnapshot(spec: VgSpec): VgSpec {
       }
     }
   }
+  const root = copyOf(spec)
+  while (pending.length) {
+    const from = pending.pop()!
+    fill(from, copies.get(from) as Record<string, unknown>)
+  }
   for (const c of copies.values()) Object.freeze(c)
   // (every object of the copy is ours, frozen, with data properties only: the session need not walk it again to know it is deep-frozen,
-  // which for a spec with its rows in it is a walk of every row at the first flush)
-  if (deep) noteDeepFrozen(copies.values())
+  // which for a spec with its rows in it is a walk of every row at the first flush. The root says it for all of them: the session asks
+  // of the spec it is given, and a row of 10 000 noted one by one costs a weak table as large as the rows)
+  if (deep) noteDeepFrozen([root])
   return root as VgSpec
+}
+
+/**
+ * A dataset's diff as a change an input describes (`dataPulse`): its mapping, and its ranges under the input's names (assigned, not
+ * spread: every flush makes one).
+ */
+function pulseChangeOfDiff(p: RowDiff): PulseChangeInput {
+  const m: PulseChangeInput = { changed: p.changed }
+  if (p.from) m.from = p.from
+  if (p.to) m.to = p.to
+  if (p.addedRanges) m.added = p.addedRanges
+  if (p.removedRanges) m.removed = p.removedRanges
+  if (p.appendOnly) { m.appendOnly = true; m.baseLength = p.baseLength }
+  return m
 }
 
 export function createChartStream(given: VgSpec, options: StreamOptions = {}): ChartStream {
@@ -537,6 +542,15 @@ export function createChartStream(given: VgSpec, options: StreamOptions = {}): C
     }
   }
   const owned = new Set<string>()
+  /**
+   * `base` as the record a flush hands its session as `input.data`, made again only when `base` names another array for a dataset
+   * (an append grows an array the stream owns in place: the record is the same). The session only reads it during the evaluation.
+   */
+  let baseRecord: Record<string, unknown[]> | null = null
+  const setBase = (name: string, rows: unknown[]): void => {
+    if (base.get(name) !== rows) baseRecord = null
+    base.set(name, rows)
+  }
   let signals: Record<string, unknown> = dict(options.initial?.signals)
   let width = options.initial?.width
   let height = options.initial?.height
@@ -637,22 +651,15 @@ export function createChartStream(given: VgSpec, options: StreamOptions = {}): C
       if (!old) return null
       const diff = diffRows(old, finalRows(t))
       if (!diff) return null
-      return {
-        changed: diff.changed,
-        ...(diff.from ? { from: diff.from } : {}),
-        ...(diff.to ? { to: diff.to } : {}),
-        ...(diff.addedRanges ? { added: diff.addedRanges } : {}),
-        ...(diff.removedRanges ? { removed: diff.removedRanges } : {}),
-        ...(diff.appendOnly ? { appendOnly: true, baseLength: diff.baseLength } : {}),
-      }
+      return pulseChangeOfDiff(diff)
     }
     const changed = [...t.changed].sort((a, b) => a - b)
     if (!t.from) {
       if (t.len === t.baseLen) return { changed }
       return { changed, appendOnly: true, baseLength: t.baseLen, added: [[t.baseLen, t.len]] }
     }
-    const to = toMapping(t.from, t.baseLen)
-    return { changed, from: t.from, to, added: rangesFromMapping(t.from), removed: rangesFromMapping(to) }
+    const to = inverseMapping(t.from, t.baseLen)
+    return { changed, from: t.from, to, added: addedRangesOf(t.from), removed: addedRangesOf(to) }
   }
 
   const planPulse = (f: Fold): { pulse: DataPulse; lengths: Map<string, number> } => {
@@ -729,15 +736,7 @@ export function createChartStream(given: VgSpec, options: StreamOptions = {}): C
     const dataChanges = dict<number[]>()
     for (const [name, p] of pulse.datasets) {
       if (p.sameLength) dataChanges[name] = p.changed
-      else {
-        const out: NonNullable<RuntimeInput['dataPulse']>[string] = { changed: p.changed }
-        if (p.from) out.from = p.from
-        if (p.to) out.to = p.to
-        if (p.addedRanges) out.added = p.addedRanges
-        if (p.removedRanges) out.removed = p.removedRanges
-        if (p.appendOnly) { out.appendOnly = true; out.baseLength = p.baseLength }
-        dataPulse[name] = out
-      }
+      else dataPulse[name] = pulseChangeOfDiff(p)
     }
     // Stage every scalar: nothing is committed until the evaluation succeeds.
     const nextSignals = f.signals ? dict(signals, f.signals) : signals
@@ -762,7 +761,10 @@ export function createChartStream(given: VgSpec, options: StreamOptions = {}): C
     // in place so repeated appends are O(appended). (A scene never holds these
     // arrays: the evaluation copies a host's rows into the datasets it publishes.)
     const undo: Array<() => void> = []
-    const rollback = (): void => { for (let i = undo.length - 1; i >= 0; i--) undo[i]!() }
+    const rollback = (): void => {
+      for (let i = undo.length - 1; i >= 0; i--) undo[i]!()
+      baseRecord = null
+    }
     let scene: SceneRoot
     try {
       for (const [name, t] of f.targets) {
@@ -772,7 +774,7 @@ export function createChartStream(given: VgSpec, options: StreamOptions = {}): C
           const wasOwned = owned.has(name)
           undo.push(() => { if (prev) base.set(name, prev); else base.delete(name); if (wasOwned) owned.add(name); else owned.delete(name) })
           if (t.finalOwned) owned.add(name); else owned.delete(name)
-          base.set(name, arr)
+          setBase(name, arr)
         } else if (t.chunks.length) {
           const prev = base.get(name)
           const wasOwned = owned.has(name)
@@ -786,7 +788,7 @@ export function createChartStream(given: VgSpec, options: StreamOptions = {}): C
             undo.push(() => { arr.length = keep })
           }
           for (const c of t.chunks) for (let i = 0; i < c.length; i++) arr.push(c[i])
-          base.set(name, arr)
+          setBase(name, arr)
         }
       }
       // The stream states exactly what changed (including in-place edits and
@@ -794,7 +796,7 @@ export function createChartStream(given: VgSpec, options: StreamOptions = {}): C
       // it by diffing row identity: a row object edited in place compares
       // equal to itself and its change would be lost.
       // (assigned, not spread: this is built for every flush)
-      const input: RuntimeInput = { data: Object.fromEntries(base), autoChanges: false }
+      const input: RuntimeInput = { data: (baseRecord ??= Object.fromEntries(base)), autoChanges: false }
       if (nextSignals !== undefined && Object.keys(nextSignals).length) input.signals = nextSignals
       if (nextWidth != null) input.width = nextWidth
       if (nextHeight != null) input.height = nextHeight
@@ -811,12 +813,8 @@ export function createChartStream(given: VgSpec, options: StreamOptions = {}): C
       if (Object.keys(dataPulse).length) input.dataPulse = dataPulse
       if (Object.keys(dataChanges).length) input.dataChanges = dataChanges
       if (changedDatasets.length) input.changedDatasets = changedDatasets
-      try {
-        if (process.env.NODE_ENV !== 'production') checkChartRows(hostWatch, given, { ...(options.initial?.logger ? { logger: options.initial.logger } : {}) })
-      } catch (e) {
-        if (typeof process !== 'undefined') throw e
-      }
-      scene = session!.evaluate(spec, input)
+      // (the rows of the host's spec are looked at by the development row watch with the session's own: see evaluateWatchingHostRows)
+      scene = evaluateWatchingHostRows(session!, spec, input, { owner: hostWatch, spec: given, input: initial?.logger ? { logger: initial.logger } : {} })
     } catch (err) {
       rollback()
       throw err
@@ -899,6 +897,7 @@ export function createChartStream(given: VgSpec, options: StreamOptions = {}): C
       queuedRows = 0
       fold = null
       base.clear()
+      baseRecord = null
       owned.clear()
       signals = dict()
       domainRaw = undefined

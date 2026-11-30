@@ -22,7 +22,7 @@ import { emptyUrlData } from '@aster-charts/core/internal'
 import type { SpecLimits, VgSpec } from '@aster-charts/core'
 import type { LoadOptions } from '@aster-charts/core/load'
 import { useLatest } from './inputs.js'
-import { useStableContent } from './spec.js'
+import { useStableContent, toError } from './spec.js'
 
 /** The loader options the host gives `<Chart urlLoad>`: its own `signal`, `signals` and `limits` are the chart's. */
 export type UrlLoadOptions = Omit<LoadOptions, 'signal' | 'signals' | 'limits'>
@@ -100,7 +100,7 @@ export function useUrlData(
         s.controller?.abort()
         s.controller = null
         s.source = spec; s.options = options; s.key = ''
-        setFailed({ source: spec, error: e instanceof Error ? e : new Error(String(e)) })
+        setFailed({ source: spec, error: toError(e) })
         return
       }
       if (s.source === spec && s.options === options && s.key === key) return
@@ -119,11 +119,11 @@ export function useUrlData(
           // (a load a newer url superseded was aborted by that ask: it reports nothing)
           if (s.controller !== controller) return
           s.controller = null
-          setFailed({ source: spec, error: e instanceof Error ? e : new Error(String(e)) })
+          setFailed({ source: spec, error: toError(e) })
         },
       )
     }, (e: unknown) => {
-      if (s.seq === mine) setFailed({ source: spec, error: e instanceof Error ? e : new Error(String(e)) })
+      if (s.seq === mine) setFailed({ source: spec, error: toError(e) })
     })
   }, [enabled, hasUrls, spec, options, signals, limits])
 

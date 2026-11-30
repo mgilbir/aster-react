@@ -6,7 +6,7 @@
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "scripts": {
-    "build": "node ../../scripts/clean-dist.mjs && tsc -p tsconfig.build.json",
+    "build": "node ../../scripts/clean-dist.mjs && tsc -p tsconfig.build.json && node ../../scripts/strip-dist-comments.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "prepack": "node ../../scripts/copy-legal.mjs"
   },

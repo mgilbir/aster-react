@@ -68,9 +68,12 @@ export function normalizeSpecResult(spec: unknown): NormalizedSpec {
   try {
     return { spec: normalizeChartSpec(spec as VgSpec), error: null }
   } catch (e) {
-    return { spec: null, error: e instanceof Error ? e : new Error(String(e)) }
+    return { spec: null, error: toError(e) }
   }
 }
+
+/** What was thrown, as an Error: itself when it is one, else an Error of its text. */
+export const toError = (e: unknown): Error => (e instanceof Error ? e : new Error(String(e)))
 
 export function isPromiseLike<T>(value: unknown): value is PromiseLike<T> {
   return value != null && typeof (value as { then?: unknown }).then === 'function'

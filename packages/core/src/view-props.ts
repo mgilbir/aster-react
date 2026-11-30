@@ -6,6 +6,7 @@
  * its `type` and `contains` (vega-view-transforms viewSizeLayout).
  */
 import { specList } from './spec-structure.js'
+import { isObjectLike, isRecord } from './util.js'
 
 type Rec = Record<string, unknown>
 
@@ -13,9 +14,8 @@ type Rec = Record<string, unknown>
 export const VIEW_SIGNALS = ['background', 'autosize', 'padding', 'width', 'height'] as const
 export type ViewSignal = (typeof VIEW_SIGNALS)[number]
 
-const isRecord = (v: unknown): v is Rec => v !== null && typeof v === 'object' && !Array.isArray(v)
 /** vega-util `isObject`: anything typed object but null (an array included). */
-const isObject = (v: unknown): v is Rec => v !== null && typeof v === 'object'
+const isObject = isObjectLike
 /** A `{signal: text}` reference, as vega-parser tells one (`value && value.signal`). */
 export const isSignalRef = (v: unknown): v is { signal: string } => isObject(v) && !!(v as Rec).signal
 

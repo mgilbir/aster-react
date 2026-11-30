@@ -22,6 +22,7 @@ import {
   loadAddonsFor as leanLoadAddonsFor, checkUrlData, loadAddons, loadParts, notLoaded, partLoaded, partsNotLoaded, setUpShell, specNeeds,
   type AddonName, type EnginePart, type PartOptions, type SpecNeeds,
 } from '@aster-charts/core/internal'
+import { toError } from './spec.js'
 
 /**
  * One promise per set of add-ons and parts: what resolves to `null` (loaded) or the error that stopped it. A load that succeeded is
@@ -35,7 +36,7 @@ function settle(addons: readonly AddonName[], parts: readonly EnginePart[], load
   if (!p) {
     p = Promise.all([loadAddons(addons), loadParts(parts), loadCanvas?.(), loadLoop?.()]).then(
       () => { settled.delete(key); return null },
-      (e: unknown) => (e instanceof Error ? e : new Error(String(e))),
+      (e: unknown) => (toError(e)),
     )
     settled.set(key, p)
   }
@@ -83,7 +84,7 @@ export function useAddons(spec: VgSpec | null, urlData?: UrlDataMode, input?: Ad
       const options: PartOptions = { urlData, limits, random, ...(textual ? { signals: Object.fromEntries(textual.split('\u0001').map((n) => [n, ''])) } : {}) }
       return specNeeds(spec, options)
     } catch (e) {
-      return e instanceof Error ? e : new Error(String(e))
+      return toError(e)
     }
   }, [spec, urlData, limits, random, textual])
   if (needed instanceof Error) return needed

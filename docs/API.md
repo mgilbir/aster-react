@@ -896,7 +896,7 @@ For those, `import '@aster-charts/react/all'` or `await preloadParts()` before t
 synchronous where nothing needs loading and everywhere under `/all` ([ADR 0011](adr/0011-engine-parts-load-on-demand-in-browser-builds.md)).
 
 The base `@aster-charts/react` entry does not include the Vega-Lite compiler; importing `@aster-charts/react/vl` adds about 141 kB
-gzip to the bundle (`<Chart>` 226.0 kB, `<Chart>` + `@aster-charts/react/vl` 367.5 kB eager, from the budgets of
+gzip to the bundle (`<Chart>` 225.9 kB, `<Chart>` + `@aster-charts/react/vl` 367.2 kB eager, from the budgets of
 `pnpm --filter @aster-charts/benchmarks run budget`, which `scripts/perf-docs.test.mjs` ties to these figures; all rows are in [PERFORMANCE.md](PERFORMANCE.md#bundle-sizes)). Passing a VL spec without the add-on reports an error naming the missing
 import (in `<Chart>`'s error state and `onError`, `useChart`'s `error`; not thrown). Vega specs need no extra import. Worker hosts must import `@aster-charts/react/vl` in the worker entry as well,
 since compilation happens there.
@@ -1080,8 +1080,8 @@ SVG renderer.) Server markup is identical with or without
 hit index).
 
 Sizes (gzip, eager, from the budgets of `pnpm --filter @aster-charts/benchmarks run budget`, which `scripts/perf-docs.test.mjs` ties to
-these figures): `<Chart>` 226.0 kB,
-`<SvgChart>` 210.7 kB, `<SvgChart>` + `interaction` 225.6 kB ([PERFORMANCE.md](PERFORMANCE.md#bundle-sizes) holds every row). Use `<Chart>` unless that 15.3 kB
+these figures): `<Chart>` 225.9 kB,
+`<SvgChart>` 210.8 kB, `<SvgChart>` + `interaction` 225.5 kB ([PERFORMANCE.md](PERFORMANCE.md#bundle-sizes) holds every row). Use `<Chart>` unless that 15.1 kB
 matters; it is the zero-setup default and its behaviour does not depend on this component.
 
 #### Hooks

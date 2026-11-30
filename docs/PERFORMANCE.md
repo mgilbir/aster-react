@@ -69,8 +69,10 @@ the browser).
   and explicit `flush()` pulses. `<ChartStream>`/`<ChartWorkerStream>` reuse the SVG patcher and the canvas
   backend; canvas path parsing and symbol generation are cached, solid paints skip bbox computation, dense
   same-paint symbol runs batch into one fill or one stroke when that paints what one path per item paints (opaque,
-  unblended, filled or stroked but not both; a translucent, blended or filled-and-stroked run is cut where a symbol's ink
-  box meets one already in the batch, so each batch is symbols that cannot share a pixel), and append-only streamed scenes paint just the new mark items.
+  unblended, filled or stroked but not both; a translucent, blended or filled-and-stroked run is painted in layers, each
+  symbol in the layer above every earlier one whose ink box meets its own, one path a layer: symbols of a layer cannot share
+  a pixel and overlapping ones keep their order; about 10 SVG elements for 1 000 random symbols; the canvas keeps the layers to
+  stretches of the run, which it fills faster), and append-only streamed scenes paint just the new mark items.
 - **Incremental scales**: continuous and discrete domains are reused when a changeset provably cannot move
   them; append-only continuous updates patch the min/max census in O(appended) instead of rescanning. A discrete
   scale over data (ordinal colour, shape, size, strokeDash; band; point) keeps its object when its rows change and its
@@ -377,11 +379,15 @@ machine was shared (load average 2 to 40): numbers are CPU time for the Node pat
 
 - a stream append (10 000 rows): +13% in a production build, +22% in a development one (and +27% over a stream's first 30 appends, which `bench:incremental` measures: the append-versus-full ratio gate reads 10.2x to 11.4x against its 8x floor on a quiet machine, 7.9x once in
   five loaded runs). Spread over about twenty per-evaluation additions of the runtime work of this release, none above 1.5 us.
-- the accessible tree: +21% for a chart of at most 150 items (0.24 -> 0.29 ms), +83% for 15 000 items in summary mode (4.2 -> 7.7 ms): each item's box is its exact vega bounds, and its id the hash of its datum.
-- `compileChart` +25% (59 -> 74 us) and Vega-Lite `compile` +33% to +42% for facet, layer and parameter specs (0.24 to 0.34 -> 0.32 to 0.47 ms; point +1%, hconcat +7%): the schema and consumption checks and the compile-time expression vetting; once per spec.
+- the accessible tree: +21% for a chart of at most 150 items (0.24 -> 0.29 ms), +83% for 15 000 items in summary mode (4.2 -> 7.7 ms): each item's box is its exact vega bounds, and its id the hash of its datum. Since the performance lanes of 2026-11-30 (CPU per tree against the release before the audit, five alternating rounds): 15 000 items with every item a node -13% (30.4 -> 26.5 ms), the default summary -10% (3.20 -> 2.85 ms), a 60-bar chart +6% (0.062 -> 0.067 ms; it was +39%). Each datum is read once for its id and its caption, repeats are counted by the key's number (no key text), a mark item is measured into a scratch box, and an axis's or a legend's texts are no longer joined into a caption only a title uses; what remains is the hash itself (about 0.15 us a datum) and writing the id, and the exact boxes of the axes' labels.
+- Vega-Lite `compile` +33% to +42% for facet, layer and parameter specs (0.24 to 0.34 -> 0.32 to 0.47 ms; point +1%, hconcat +7%): the schema and consumption checks; once per spec. (`compileChart` itself is now faster than before the audit: 0.055 -> 0.039 ms, one walk of the spec for its tuple facts instead of two, the default config walked once per process.) After the performance lanes of 2026-11-30 (CPU per compile, five alternating rounds against the pre-audit build): selection +4%, point +6%, bar +11%, facet +14%, layer +30%, hconcat -13% (the declared-name check reads each expression text once; the spec copy finds cycles through its memo; the checks walk the spec's views once and the compiled spec once; the schema check weighs a union's alternatives once per list of keys; field lookups by channel and single reads go through a few shared functions instead of a closure per call site). What is left is mostly the consumption check: with it switched off (ablation) facet +5%, bar -3%, point -5%, selection -6%, layer +11%. That benchmark (3000 compiles of one spec, all threads' CPU) measures a process still warming up: for layer, of its +87 us per compile about 33 us is the JIT compiling more code on background threads, 24 us the garbage collector (the check's accessor properties and records make young collections keep several times the bytes), and 27 us the main thread; after 30000 compiles layer is +10%, and -8% with the check off. The first compile in a process is unchanged by these (+32% after the integration of 2026-11-30): most of it is the import (see the next item).
 - the first operations of a process: importing `core` +14% (89 -> 102 ms CPU), the first Vega-Lite compile 18 -> 27 ms, and a larger code base takes about three times as many operations to reach the speed main reaches in 100.
-- a scatter of translucent or stroked symbols draws one element per batch of symbols whose ink cannot overlap (about 45 elements for 1 000 random symbols, against 4 on main, which batched overlapping ones wrongly): Chromium first render 2.6 -> 3.2 ms and update 2.9 -> 3.5 ms (+21% to +23%, from +80% and +100% when each symbol had its own element; quiet machine, five rotating triples). The remaining 0.6 ms is the 45 elements against 4 and the box of each symbol. A symbol with a `description` (every Vega-Lite mark has one) keeps its element, so a Vega-Lite scatter is not batched this way.
-- a repeated `evaluate` with identical inputs 0.05 -> 0.10 ms, a brush with an unrelated signal write 0.31 -> 0.43 ms, `<Chart>`'s line update in Chromium 2.15 -> 2.40 ms (+12%, quiet machine, six rotating triples; a CPU profile of 120 updates puts it all in compile and evaluate, React's render and commit are level: 0.01 ms; the +29% of a loaded run did not repeat).
+  After the performance lanes of 2026-11-30 (CPU of a fresh process, the median of five per round, five alternating rounds against the pre-audit build): importing `core` +18% (82.7 -> 97.3 ms), the hit entry +10%,
+  the first Vega-Lite compile +32%, a first pass of compile, evaluate and SVG over the corpus +10% (compile alone +12%). A CPU profile of the import puts about half of it in Node's module loader (resolving and
+  reading each of 123 modules; the pre-audit build had 109) and a third in V8's compilation of their source, which is a fifth larger; comments cost little (the published JavaScript carries none since:
+  -3% on importing `core`). One file per entry (the modules of a package bundled, with shared chunks) imports `core` in 30 ms, the hit entry in 8 and compiles first in 37: a packaging decision, not taken.
+- a scatter of stroked symbols (1 000, Chromium, eight rotating triples of 21 repetitions, the Vega embed as control): first render +6% to +9% against main (3.45 -> 3.7 ms), update level, prop resize +6%. Its symbols are drawn in about 10 layers (overlap-batch.ts: each symbol above every earlier one its ink meets; main drew 4 paths, which composited overlapping symbols wrongly), and a batch's path data is written from each shape's text cut once at its coordinates, which halves what a dense mark's descriptors allocate. A translucent scatter is 25% to 30% faster than main (main gave each symbol its element). A symbol with a `description` (every Vega-Lite mark has one) keeps its element, so a Vega-Lite scatter is drawn as before: its first render is +9% to +10% against main, the same as before this work (compile and evaluate, not the drawing).
+- a repeated `evaluate` with identical inputs: level with the release before the audit since the performance lanes of 2026-11-30 (production 0.0097 ms against 0.0096, development 0.90x; five alternating rounds, with and without a fixed initial heap; it was +80%, then +14% (+24% in a production build) once the skeleton of a plain spec was written by JSON without a replacer). The walk that bounds the spec's depth and size still runs on every evaluation; when it reads what it read the evaluation before, the skeleton made then is kept instead of written again (session.ts `skeletonOf`). A brush with an unrelated signal write was recorded at 0.31 -> 0.43 ms; five alternating rounds of a 5 000-point brush read 0.275 -> 0.279 ms (+2%). `<Chart>`'s line update in Chromium was recorded at 2.15 -> 2.40 ms (+12%); that did not repeat: five alternating rounds of 21 updates each (1 000 points, the median of each) read 2.8 ms before the audit, 2.9 on main and on the merged performance branch, 2.8 after these lanes, with Chromium's timer at 0.1 ms resolution, so a round moves by one tick, and the Vega embed measured beside it (the control) moving 2.5 to 3.0 ms between rounds.
 
 **Steady state, long loops, three rounds, alternating processes**
 
@@ -399,7 +405,7 @@ machine was shared (load average 2 to 40): numbers are CPU time for the Node pat
 | dense SVG append patch, 100k symbols (jsdom) | 0.131 | 0.328 | 0.123 | -6% |
 | a11y tree, 15k items, default summary | 4.18 | 5.97 | 7.66 | +83% |
 | a11y tree, 15k items, every item a node | 38.6 | 69.5 | 54.7 | +42% |
-| compileChart (core) | 0.0593 | 0.0745 | 0.074 | +25% |
+| compileChart (core; performance lane, 5 rotating triples) | 0.0548 | 0.0728 | 0.0389 | -29% |
 | VL compile: point (fresh spec objects, median) | 0.158 | 0.164 | 0.159 | +1% |
 | VL compile: facet (fresh, median) | 0.244 | 0.373 | 0.347 | +42% |
 | VL compile: layer (fresh, median) | 0.24 | 0.336 | 0.32 | +33% |
@@ -418,10 +424,10 @@ Transforms over 50 000 rows with and without `limits` (the per-loop clock ticks)
 2026-11-23: `@aster-charts/react` `<Chart>` 312.7 kB gzip (845.6 kB minified, 261.8 kB brotli), `<SvgChart>` from `@aster-charts/react/lite`
 284.3 kB gzip (770.3 kB minified, 239.0 kB brotli), `<SvgChart>` + `interaction` 302.7 kB gzip (817.1 kB minified, 254.4 kB brotli), vs react-vega
 288.7 kB gzip (832.2 kB minified, 239.9 kB brotli) and the official vega-embed tutorial 288.0 kB (830.5 kB minified, 239.6 kB brotli). The
-Aster rows are Vega only and count every chunk, the ones a browser build fetches on demand included (`<Chart>` is 226.0 kB of that up front,
+Aster rows are Vega only and count every chunk, the ones a browser build fetches on demand included (`<Chart>` is 225.9 kB of that up front,
 the table below). The react-vega and vega-embed bundles include Vega-Lite (about 731 kB of their source inputs), so the like-for-like
-comparison for a Vega-Lite app is `<Chart>` plus the Vega-Lite compiler: 367.5 kB gzip up front plus 151.6 kB loaded on demand (the `budget`
-rows below), 519.1 kB in all, which is above react-vega's 288.7 kB. The smaller figure holds for Vega specs only.
+comparison for a Vega-Lite app is `<Chart>` plus the Vega-Lite compiler: 367.2 kB gzip up front plus 151.1 kB loaded on demand (the `budget`
+rows below), 518.3 kB in all, which is above react-vega's 288.7 kB. The smaller figure holds for Vega specs only.
 
 `pnpm --filter @aster-charts/benchmarks run budget` bundles one tiny app per documented import pattern (esbuild, minify,
 `NODE_ENV=production`, tree-shaking on, react external) and gates its gzip size (default level). Every file of the app is gzipped
@@ -435,29 +441,29 @@ a row past that, or shrinks it past the other side (a ceiling gone stale, or an 
 and re-sets the ceiling in its own change. The rows and ceilings are in `packages/benchmarks/scripts/budget-rows.mjs` (the history of why a
 row grew is the git log of that file); the run prints the measure, the ceiling and the headroom of each. A row that names no ceiling, a
 ceiling that names no row, an esbuild warning and a `dist` that is not the build of the sources (a missing or older output, an output whose
-source is gone) all fail. Measured 2026-11-26 with `pnpm --filter @aster-charts/benchmarks run budget` (all rows PASS). **`scripts/perf-docs.test.mjs` ties every figure below, and the sentences derived from them here, in `docs/API.md` and in the react README, to the ceilings in `budget-rows.mjs`: change a ceiling and the test names the doc that is stale.**
+source is gone) all fail. Measured 2026-11-30 with `pnpm --filter @aster-charts/benchmarks run budget` (all rows PASS). **`scripts/perf-docs.test.mjs` ties every figure below, and the sentences derived from them here, in `docs/API.md` and in the react README, to the ceilings in `budget-rows.mjs`: change a ceiling and the test names the doc that is stale.**
 
 | Row (`budget-rows.mjs` name) | Import pattern | gzip kB (up front) | Up front + on demand (gzip kB) |
 |---|---|---|---|
-| `@aster-charts/core` | `import { renderSpec } from '@aster-charts/core'` | 206.3 |  |
-| `@aster-charts/react useChart` | `import { useChart } from '@aster-charts/react'` | 181.7 | 339.0 |
-| `@aster-charts/react Chart` | `import { Chart } from '@aster-charts/react'` | 226.0 | 377.6 |
-| `@aster-charts/react SvgChart` | `import { SvgChart } from '@aster-charts/react/lite'` | 210.7 | 341.4 |
-| `@aster-charts/react SvgChart + interaction` | `<SvgChart>` + `import { interaction } from '@aster-charts/react/interaction'` | 225.6 | 366.0 |
-| `@aster-charts/react Chart + VL` | `import '@aster-charts/react/vl'` + `<Chart>` | 367.5 | 519.1 |
-| `@aster-charts/react Chart + all` | `import '@aster-charts/react/all'` + `<Chart>` | 305.6 | 378.6 |
-| `@aster-charts/react useChartWorker` | `import { useChartWorker } from '@aster-charts/react'` | 237.2 | 338.0 |
-| `@aster-charts/react hydrateChart` | `import { hydrateChart } from '@aster-charts/react'` | 236.9 | 337.3 |
-| `@aster-charts/react/ssr` | `import { renderChartToStaticMarkup, hydrateChart } from '@aster-charts/react/ssr'` | 237.3 | 310.0 |
-| `+ @aster-charts/core/dom` | core + `@aster-charts/core/dom` (marginal) | 13.9 |  |
-| `+ @aster-charts/core/canvas` | core + `@aster-charts/core/canvas` (marginal) | 7.3 |  |
-| `+ @aster-charts/core/hit` | core + `@aster-charts/core/hit` (marginal) | 13.1 |  |
+| `@aster-charts/core` | `import { renderSpec } from '@aster-charts/core'` | 206.0 |  |
+| `@aster-charts/react useChart` | `import { useChart } from '@aster-charts/react'` | 181.8 | 338.9 |
+| `@aster-charts/react Chart` | `import { Chart } from '@aster-charts/react'` | 225.9 | 377.0 |
+| `@aster-charts/react SvgChart` | `import { SvgChart } from '@aster-charts/react/lite'` | 210.8 | 341.1 |
+| `@aster-charts/react SvgChart + interaction` | `<SvgChart>` + `import { interaction } from '@aster-charts/react/interaction'` | 225.5 | 365.5 |
+| `@aster-charts/react Chart + VL` | `import '@aster-charts/react/vl'` + `<Chart>` | 367.2 | 518.3 |
+| `@aster-charts/react Chart + all` | `import '@aster-charts/react/all'` + `<Chart>` | 305.1 | 378.2 |
+| `@aster-charts/react useChartWorker` | `import { useChartWorker } from '@aster-charts/react'` | 236.7 | 337.7 |
+| `@aster-charts/react hydrateChart` | `import { hydrateChart } from '@aster-charts/react'` | 236.8 | 337.3 |
+| `@aster-charts/react/ssr` | `import { renderChartToStaticMarkup, hydrateChart } from '@aster-charts/react/ssr'` | 237.2 | 309.8 |
+| `+ @aster-charts/core/dom` | core + `@aster-charts/core/dom` (marginal) | 14.1 |  |
+| `+ @aster-charts/core/canvas` | core + `@aster-charts/core/canvas` (marginal) | 7.5 |  |
+| `+ @aster-charts/core/hit` | core + `@aster-charts/core/hit` (marginal) | 12.7 |  |
 | `+ @aster-charts/core/signals` | core + `@aster-charts/core/signals` (marginal) | 17.8 |  |
-| `+ @aster-charts/core/load` | core + `@aster-charts/core/load` (marginal) | 9.8 |  |
+| `+ @aster-charts/core/load` | core + `@aster-charts/core/load` (marginal) | 9.7 |  |
 | `+ @aster-charts/core/geo` | core + `@aster-charts/core/geo` (marginal) | 16.2 |  |
 | `+ @aster-charts/core/transforms` | core + `@aster-charts/core/transforms` (marginal) | 40.7 |  |
 | `+ @aster-charts/core/transition` | core + `@aster-charts/core/transition` (marginal) | 3.9 |  |
-| `+ @aster-charts/core/png` | core + `@aster-charts/core/png` (marginal) | 9.2 |  |
+| `+ @aster-charts/core/png` | core + `@aster-charts/core/png` (marginal) | 9.3 |  |
 
 (The older figures in this chapter, dated 2026-11-06 and before, were measured by the concatenated method and are kept as the history
 of what each change cost; compare them with the table above only after adding the per-file difference.)
@@ -470,9 +476,9 @@ node packages/benchmarks/scripts/budget.mjs` bundles the apps that way, and `AST
 row built on a bare `import '...'` then measures nothing and fails).
 `<Chart>` is a shell over `ChartCore` with injected capabilities; that costs a little code in both shells: the property
 reads through the capability objects (a minifier cannot rename them) and the report of a missing capability, which only
-`<SvgChart>` can trigger but both share. `<SvgChart>` is 15.3 kB smaller than `<Chart>` (226.0 minus 210.7): it leaves out the canvas
-renderer, the hit index and the signal loop. Their marginal rows (7.3, 13.1 and 17.8 kB) are each measured on their own,
-so they do not add up to the 15.3 kB gap. The rows that contain no such
+`<SvgChart>` can trigger but both share. `<SvgChart>` is 15.1 kB smaller than `<Chart>` (225.9 minus 210.8): it leaves out the canvas
+renderer, the hit index and the signal loop. Their marginal rows (7.5, 12.7 and 17.8 kB) are each measured on their own,
+so they do not add up to the 15.1 kB gap. The rows that contain no such
 code are checked on the module list, not only the byte count: `pnpm check:bundle` asserts on the esbuild metafile that the
 `<SvgChart>` bundle reads no `core/canvas`, `core/hit` or `core/signals` module, and that with `interaction` it reads hit and
 signals but still no canvas (`hit.ts` and `canvas.ts` share the path parser through `path-data.ts` for exactly this reason).
@@ -481,7 +487,7 @@ The `useChart` and `<Chart>` rows fail if the field is removed or widened; `scri
 that fault, and the opposite one (an import shaken out), and requires the budget to fail. The other direction (a list that is too narrow drops a registration) is
 caught by `pnpm check:bundle`, which bundles and executes each import pattern.
 
-The Vega-Lite compiler is 141.5 kB gzip on top of the base `<Chart>` (367.5 minus 226.0, measured 2026-11-26; 54.1 at the end of October,
+The Vega-Lite compiler is 141.3 kB gzip on top of the base `<Chart>` (367.2 minus 225.9, measured 2026-11-30; 54.1 at the end of October,
 before the selections, maps and animation work).
 
 ## Dated measurement notes

@@ -13,7 +13,7 @@ import { type ContourFeature, SHAPE_BOUNDS, geoRegistry, requireGeo, requireTran
 import { isArray, copyTuple } from './util.js'
 import { densityGrid, placeContours } from './raster-grid.js'
 import { densitySettings } from './raster-params.js'
-import { PARAM_RULES, checkParams } from './param-rules.js'
+import { checkParams } from './param-rules.js'
 import { tickStep } from './arr.js'
 import { carryOrder, orderOf, placesAt } from './tuple-order.js'
 import { activeMeter, allot, copiedRows, meterTick, sortMetered } from './limits.js'
@@ -214,8 +214,7 @@ function isSignalRef(v: unknown): boolean {
 }
 
 function applyTransform(rows: Row[], t0: CompiledTransform, ctx: TransformContext, sourceName: string | undefined, owned: boolean, leaveOrder: boolean): Row[] {
-  const rules = PARAM_RULES.get(t0.type as string)
-  if (rules) checkParams(t0 as Record<string, unknown>, rules)
+  checkParams(t0 as Record<string, unknown>)
   // (every parameter as vega reads it: `{signal}`s, fields written `{expr}` / `{field, as}`, comparators -- see param-resolve.ts)
   const t = resolveTransformParams(t0, ctx)
   switch (t.type) {

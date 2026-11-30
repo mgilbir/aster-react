@@ -25,6 +25,7 @@
  * a few of them (`WRAPPED` there) when it is the author's text that is wrong in them is not reproduced.
  */
 import { SpecParseError } from './parse-error.js'
+import { defaultMergedConfig } from './config-defaults.js'
 import { engineSlotMessage, isEngineSlot } from './item-slots.js'
 import { checkExpression } from './expr-check.js'
 import { parseEventSelectorString } from './event-selector.js'
@@ -35,15 +36,14 @@ import {
 import { transformParams, type ParamKind, type TransformParam } from './transform-params.js'
 import { TUPLE_MAKING_TRANSFORMS, transformTypeOf } from './transform-names.js'
 import { guideReading, legendLayout, legendSizeExpression, type GuideEnv, type GuideKind } from './guide-model.js'
-import { splitAccessPath, TextTable } from './util.js'
+import { isObjectLike, isRecord, splitAccessPath, TextTable } from './util.js'
 import { dataKey, expressionReads, unitIndexedIn } from './expr-reads.js'
 import { follow, node, Propagation, type SignalNode } from './signal-propagation.js'
 import { isSignalRef as isSignalObject, VIEW_SIGNALS, viewSignals } from './view-props.js'
 
 type Rec = Record<string, unknown>
 
-const isRecord = (v: unknown): v is Rec => v !== null && typeof v === 'object' && !Array.isArray(v)
-const isObject = (v: unknown): v is Rec => v !== null && typeof v === 'object'
+const isObject = isObjectLike
 
 
 /**
@@ -118,6 +118,11 @@ interface SelectorTexts { readonly texts: readonly string[] }
 const selectors: Record<'view' | 'scope', TextTable<SelectorTexts>> = {
   view: new TextTable('view selectors', 1024, 1_000_000), scope: new TextTable('scope selectors', 1024, 1_000_000),
 }
+
+/** What vega's code throws reading `key` off a null or undefined `v`. */
+const unread = (v: null | undefined, key: string | undefined): TypeError => new TypeError(`Cannot read properties of ${v} (reading '${key}')`)
+/** A refusal of the spec carrying what was thrown: its message, or its text. */
+const parseError = (e: unknown): SpecParseError => new SpecParseError(e instanceof Error ? e.message : String(e), { cause: e })
 
 /** The text of an expression given as a value of any type: a string as it is, anything else as its JSON. */
 const textOf = (v: unknown): string => (typeof v === 'string' ? v : stringValue(v) + '')
@@ -232,7 +237,7 @@ class Check {
         flow.connect(target, [hn])
       }
     } catch (e) {
-      throw new SpecParseError(e instanceof Error ? e.message : String(e), { cause: e })
+      throw parseError(e)
     }
   }
 
@@ -272,7 +277,7 @@ class Check {
       try {
         defs = parseEventSelectorString(selector, source)
       } catch (cause) {
-        throw new SpecParseError(cause instanceof Error ? cause.message : String(cause), { cause })
+        throw parseError(cause)
       }
       const texts: string[] = []
       this.collecting = texts
@@ -493,7 +498,7 @@ class Check {
   /** `parseSubParameter`: an object of the kind whose key it has, read through that kind's parameters. */
   private subParameters(item: unknown, kinds: NonNullable<TransformParam['sub']>, lambdas: string[]): void {
     const keys = Object.keys(kinds[0]?.key ?? {})
-    if (item == null) throw new TypeError(`Cannot read properties of ${item} (reading '${keys[0]}')`)
+    if (item == null) throw unread(item, keys[0])
     const o = item as Rec
     const kind = kinds.find((k) => Object.keys(k.key).every((key) => k.key[key] === o[key]))
     if (kind === undefined) throw new SpecParseError('Unsupported parameter: ' + stringValue(item))
@@ -552,7 +557,7 @@ class Check {
     if (!operators.length) return
     let source: string
     if (operators.length > 1) {
-      const text = '[' + operators.map((o) => (o.scale ? 'scale("' + (o.scale as string) + '")' : (o.signal as string))).join(',') + ']'
+      const text = operatorsText(operators)
       source = 'lambda:' + text
       this.make('lambda', source)
       for (const id of this.readsOf(text)) this.edge(id, source)
@@ -583,13 +588,13 @@ class Check {
     const operators: Rec[] = []
     const streams: unknown[] = []
     for (const e of specList(events)) {
-      if (e == null) throw new TypeError(`Cannot read properties of ${e} (reading 'signal')`)
+      if (e == null) throw unread(e, 'signal')
       if (isObject(e) && (e.signal || e.scale)) operators.push(e)
       else streams.push(e)
     }
     // several operators are one: the expression that makes an array of them
     const sources: unknown[] = operators.length > 1
-      ? [{ signal: '[' + operators.map((o) => (o.scale ? 'scale("' + (o.scale as string) + '")' : (o.signal as string))).join(',') + ']' }]
+      ? [{ signal: operatorsText(operators) }]
       : operators
     if (streams.length) sources.push(streams.length > 1 ? { merge: streams } : streams[0])
 
@@ -600,7 +605,7 @@ class Check {
       update = 'encode(item(),' + stringValue(h.encode) + ')'
     }
     if (typeof update === 'string') this.expression(update)
-    else if (update == null) throw new TypeError(`Cannot read properties of ${update} (reading 'expr')`)
+    else if (update == null) throw unread(update, 'expr')
     else {
       const u = update as Rec
       if (u.expr != null) this.expression(u.expr)
@@ -661,7 +666,7 @@ class Check {
     // a guide that holds no signal, no encode, nothing but values has no expression to read
     const keys = Object.keys(g)
     // (a parameter of the guide's data vega looks up in the config when the guide has none: see CONFIG_VALUES)
-    const fromConfig = kind === 'axis' || kind === 'legend'
+    const fromConfig = (kind === 'axis' || kind === 'legend') && (this.config !== defaultMergedConfig() || (defaultConfigGives ??= configGives(this.config)))
       ? CONFIG_VALUES[kind].filter((key) => g[key] == null).map((key) => [key, kind === 'axis' ? axisValue(g, key, (name) => this.scope.scaleType(name), this.config)
         : isRecord(this.config.legend) ? this.config.legend[key] : undefined] as const).filter(([, v]) => isObject(v))
       : []
@@ -694,6 +699,7 @@ class Check {
       }
     }
   }
+
 
   /** The `{signal}`s a guide property holds, each as the entry of a channel. */
   private guideEntries(node: unknown, depth = 0): void {
@@ -839,6 +845,9 @@ class Check {
   }
 }
 
+/** Several operators that trigger a handler, as the one expression vega makes of them: the array of them (`[a, scale("x")]`). */
+const operatorsText = (operators: readonly Rec[]): string => '[' + operators.map((o) => (o.scale ? 'scale("' + (o.scale as string) + '")' : (o.signal as string))).join(',') + ']'
+
 /** The properties and encode blocks of a legend that belong to the marks of its entries (symbols and labels), as against its title and frame. */
 const ENTRY_PARTS = /^(symbol|label|entries$)/
 /** What a signal that pushes to an outer scope may not say (its value is the outer signal's). */
@@ -905,7 +914,7 @@ const propertyText = (p: unknown): string | null => (isObject(p) ? (() => { cons
 const colorText = (type: string, parts: unknown[]): string | null => {
   const texts: string[] = []
   for (const p of parts) {
-    if (p == null) throw new TypeError(`Cannot read properties of ${p === null ? 'null' : 'undefined'} (reading 'gradient')`)
+    if (p == null) throw unread(p, 'gradient')
     const t = entryCode(p)
     if (t === null) return null
     texts.push(t === VNULL ? '' : t)
@@ -919,6 +928,21 @@ const CONFIG_VALUES: Readonly<Record<'axis' | 'legend', readonly string[]>> = {
   axis: ['labelBound', 'labelOverlap', 'labelSeparation', 'tickExtra'],
   legend: ['symbolLimit'],
 }
+
+/**
+ * Whether a config may give a guide something through `CONFIG_VALUES` (else no guide looks them up): one of a block whose name starts
+ * with `axis` (every block `axisValue` reads, whatever an axis's orient says) holds one of the axis's keys at all (an orient that is a
+ * signal makes any of them a signal object), or the legend block holds one with an object. A key a block inherits counts. Asked of
+ * the default config (deeply frozen) once; any other config's guides look them up.
+ */
+function configGives(cfg: Rec): boolean {
+  for (const name in cfg) {
+    const block = cfg[name]
+    if (isRecord(block) && (name.startsWith('axis') ? CONFIG_VALUES.axis.some((k) => k in block) : name === 'legend' && CONFIG_VALUES.legend.some((k) => isObject(block[k])))) return true
+  }
+  return false
+}
+let defaultConfigGives: boolean | undefined
 
 export function entryText(spec: unknown): string | null {
   const code = entryCode(spec)

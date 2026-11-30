@@ -7,6 +7,7 @@
  * Each token keeps its text (`raw`, so text that is not rewritten is given back as it was written) and, for a name or a string,
  * what it stands for (`value`).
  */
+import { keep } from './names.js'
 
 export type TokenKind = 'name' | 'string' | 'number' | 'regexp' | 'blank' | 'punct'
 export interface Token { kind: TokenKind; raw: string; value?: string }
@@ -76,21 +77,18 @@ function regexpAllowed(prev: Token | undefined): boolean {
 /**
  * The tokens of an expression, as vega's lexer reads it. A compile reads the same few expressions again and again (every pass that
  * renames, relabels or collects names starts from the tokens), so the tokens of a short text are kept, bounded; the list is the
- * caller's to read, never to change.
+ * caller's to read, never to change. (What is kept is bounded in entries and in the text they hold together - the tokens of a text
+ * are no more than its characters: past either bound the cache starts again.)
  */
 const TOKENS = new Map<string, Token[]>()
-const MAX_CACHED_TOKENS = 2048
 const MAX_CACHED_TEXT = 2048
 
 export function tokenize(text: string): Token[] {
   if (text.length > MAX_CACHED_TEXT) return tokenizeText(text)
-  let tokens = TOKENS.get(text)
-  if (tokens === undefined) {
-    if (TOKENS.size >= MAX_CACHED_TOKENS) TOKENS.clear()
-    TOKENS.set(text, (tokens = tokenizeText(text)))
-  }
-  return tokens
+  // (at most 65536 characters of text, or 2048 texts: names.ts keep)
+  return TOKENS.get(text) ?? keep(TOKENS, text, tokenizeText(text), 32)
 }
+
 
 function tokenizeText(text: string): Token[] {
   const out: Token[] = []

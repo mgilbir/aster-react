@@ -27,12 +27,13 @@ import { checkHintShapes, evaluateChartPending, keepsTupleHistory, type DataStab
 import { applyOneWithState } from './incremental-state.js'
 import { optionalPart } from './engine-parts.js'
 import { refId, valueKey } from './fingerprint.js'
-import { formatEnvironmentKey } from './locale.js'
+import { formatEnvironmentKey, withOneTimeZoneReading } from './locale.js'
 import { getTextMetricsProvider } from './text-metrics.js'
 import { expressionRegistryEpoch } from './expression.js'
-import { assertSpecDepth, checkSpecLimits, checkSceneLimits, createLimitClock, withLimits, activeMeter } from './limits.js'
+import { assertSpecDepthIsPlain, checkSpecLimits, checkSceneLimits, createLimitClock, withLimits, activeMeter } from './limits.js'
 import { diffRows, type DataPulse } from './pulse.js'
 import { checkChartRows } from './row-watch.js'
+import type { Logger } from './logger.js'
 import type { CompiledChart, RuntimeInput, SceneRoot, VgSpec } from './types.js'
 
 /**
@@ -61,6 +62,8 @@ function dataRefKey(v: unknown): string {
 
 /** What a top-level dataset's inline rows are reduced to in a skeleton. */
 const ROWS_MARKER = '\u0000rows'
+/** The rows marker as `keepDistinct` writes it (a string that starts with a NUL gets a second tag): what a plain skeleton holds. */
+const WRITTEN_ROWS_MARKER = `\u0000s${ROWS_MARKER}`
 /** What a skeleton starts with when the spec cannot be written as text (a cycle, a function): it is different every time. */
 const UNCACHEABLE = '\u0000uncacheable'
 /** Makes each such skeleton its own (a clock would repeat inside one millisecond: two calls would then be answered alike). */
@@ -134,11 +137,19 @@ function skeletonReplacer(this: unknown, key: string, value: unknown): unknown {
  * live state for the first and starts it afresh for the second).
  */
 export function skeletonOf(spec: VgSpec): string {
+  // (a session's spec given again: what its walk read before, and the text made of it; see `assertSpecDepthIsPlain`. When the walk
+  // reads all of it again, that text is the text: the walk still runs, with its bounds, and JSON does not)
+  const trace = skeletonTrace
+  skeletonTrace = undefined
   // (the walk the compiler makes first, before a text of the spec is: a spec that shares sub-objects, built in code, would make
   // the text exponential in the depth of the sharing; the walk refuses it past the spec-size ceiling, as compiling it would)
-  assertSpecDepth(spec)
+  // The same walk says whether the replacer below would leave every value as it is (no value JSON writes like another, no nested
+  // rows, nothing but plain objects and arrays): the text is then JSON's own, with the rows marker written as the replacer writes it,
+  // so it is the very text the replacer makes, at the cost of JSON alone.
+  const plain = assertSpecDepthIsPlain(spec, trace)
+  if (trace?.[0]) return trace[1] as string
+  const marker = plain ? WRITTEN_ROWS_MARKER : ROWS_MARKER
   const data = (spec as { data?: unknown }).data
-  let stripped: unknown = data
   // A dataset's rows are not part of the chart's shape, but whether it HAS rows is: without them it is the dataset's `url`
   // (or `source`) that supplies them, a different chart (and one `urlData: 'refuse'` refuses). So rows are reduced to a marker,
   // and a missing or empty `values` is kept as it is.
@@ -146,29 +157,31 @@ export function skeletonOf(spec: VgSpec): string {
     if (!d || typeof d !== 'object') return d
     const values = (d as { values?: unknown }).values
     // (a `{signal}` values is code, part of the chart: it stays as it is)
-    return values && valuesSignal(values) === undefined ? { ...(d as object), values: ROWS_MARKER } : d
+    return values && valuesSignal(values) === undefined ? { ...(d as object), values: marker } : d
   }
-  if (Array.isArray(data)) {
-    stripped = data.map(strip)
-  } else if (data && typeof data === 'object') {
-    stripped = strip(data)
-  }
-  const copy = { ...(spec as Record<string, unknown>), data: stripped }
+  // (`strip` leaves anything that is not an object as it is)
+  const copy = { ...(spec as Record<string, unknown>), data: Array.isArray(data) ? data.map(strip) : strip(data) }
   try {
-    return JSON.stringify(copy, skeletonReplacer) ?? ''
+    const text = (plain ? JSON.stringify(copy) : JSON.stringify(copy, skeletonReplacer)) ?? ''
+    if (trace) trace[1] = text
+    return text
   } catch {
     // Non-serializable spec (cycles/functions): no caching, always re-evaluate.
     return `${UNCACHEABLE}:${refId(spec as object)}:${++uncacheableCount}`
   }
 }
 
-function dataKeyOf(spec: VgSpec, input: RuntimeInput, out: string[]): void {
+/** The trace `skeletonOf` reads against, set by a session just before it asks (see `createChartSession`). */
+let skeletonTrace: unknown[] | undefined
+
+/** The spec's top-level datasets: its `data` list, or the one object it is. */
+function dataListOf(spec: VgSpec): Array<Record<string, unknown>> {
   const data = (spec as { data?: unknown }).data
-  const lists: Array<Record<string, unknown>> = Array.isArray(data)
-    ? (data as Array<Record<string, unknown>>)
-    : data && typeof data === 'object'
-      ? [data as Record<string, unknown>]
-      : []
+  return Array.isArray(data) ? data : data && typeof data === 'object' ? [data as Record<string, unknown>] : []
+}
+
+function dataKeyOf(spec: VgSpec, input: RuntimeInput, out: string[]): void {
+  const lists = dataListOf(spec)
   for (const d of lists) {
     if (typeof d.name !== 'string') continue
     const override = ownGet(input.data, d.name)
@@ -182,12 +195,7 @@ function dataKeyOf(spec: VgSpec, input: RuntimeInput, out: string[]): void {
 /** Source datasets (inline/spec values or input overrides), keyed by name. */
 function rawDatasets(spec: VgSpec, input: RuntimeInput): Map<string, unknown> {
   const out = new Map<string, unknown>()
-  const data = (spec as { data?: unknown }).data
-  const lists: Array<Record<string, unknown>> = Array.isArray(data)
-    ? (data as Array<Record<string, unknown>>)
-    : data && typeof data === 'object'
-      ? [data as Record<string, unknown>]
-      : []
+  const lists = dataListOf(spec)
   for (const d of lists) {
     if (typeof d.name !== 'string') continue
     // Derived datasets (source:) are rebuilt from their parent; input overrides
@@ -266,12 +274,9 @@ export interface ChartSession {
  * scene was accepted under specific budgets.
  */
 function metaKeyOf(skeleton: string, input: RuntimeInput): string {
-  const parts: string[] = []
-  parts.push(`w=${valueKey(input.width)}`, `h=${valueKey(input.height)}`)
-  // a scene made under another default locale or in another time zone formats its text and dates otherwise
-  parts.push(`fmt=${formatEnvironmentKey()}`)
-  // a function registered (or replaced) since is called in its new form: the scene made with the old one is not this one
-  parts.push(`fx=${expressionRegistryEpoch()}`)
+  // (a scene made under another default locale or in another time zone formats its text and dates otherwise; a function registered,
+  // or replaced, since is called in its new form: the scene made with the old one is not this one)
+  const parts = [`w=${valueKey(input.width)}`, `h=${valueKey(input.height)}`, `fmt=${formatEnvironmentKey()}`, `fx=${expressionRegistryEpoch()}`]
   // `containerSize()` is read by the spec's width / height signals: a resized container is a different view
   if (input.containerSize) parts.push(`cs=${valueKey(input.containerSize)}`)
   if (input.measuredSize) parts.push(`ms=${valueKey(input.measuredSize)}`)
@@ -298,10 +303,10 @@ function metaKeyOf(skeleton: string, input: RuntimeInput): string {
 }
 
 /** Fingerprint a spec + input for the no-op cache (skeleton + data refs + size/signals). */
-function fingerprint(spec: VgSpec, input: RuntimeInput, skeleton: string = skeletonOf(spec)): string {
+function fingerprint(spec: VgSpec, input: RuntimeInput, skeleton: string = skeletonOf(spec), metaKey: string = metaKeyOf(skeleton, input)): string {
   const parts: string[] = []
   dataKeyOf(spec, input, parts)
-  return `${metaKeyOf(skeleton, input)}\u0000${parts.join('\u0001')}`
+  return `${metaKey}\u0000${parts.join('\u0001')}`
 }
 
 /** The inputs that describe one call's changes, or its data: a `change` does not carry them over from the last evaluation. */
@@ -348,6 +353,42 @@ export interface ChartSessionOptions {
   runningView?: boolean
 }
 
+/** The rows a stream's host spec holds, to be watched by the evaluation about to start (see `evaluateWatchingHostRows`). */
+interface HostRows { owner: object; spec: unknown; input: { logger?: Logger } }
+let hostRows: HostRows | undefined
+
+/**
+ * `session.evaluate(spec, input)`, with the rows of `host.spec` -- the spec a stream was made from, which the stream evaluates a copy of --
+ * looked at by the development row watch (row-watch.ts) under `host.owner`, as the evaluation's own rows are, just before them and
+ * under the same check of the build (a stream's flush reads the environment once); an evaluation refused before it looked at any
+ * rows (invalid limits) has them looked at before its error leaves. Internal (stream.ts).
+ */
+export function evaluateWatchingHostRows(session: ChartSession, spec: VgSpec, input: RuntimeInput, host: HostRows): SceneRoot {
+  hostRows = host
+  try {
+    return session.evaluate(spec, input)
+  } catch (e) {
+    // (refused before it looked at the rows -- invalid limits: they are looked at now, so a warning comes before the error, as it
+    // always has for a stream's flush)
+    if (hostRows !== undefined) watchHostRows(host)
+    throw e
+  } finally {
+    hostRows = undefined
+  }
+}
+
+/** The development row watch over the rows of a stream's host spec, for a flush refused before it looked at them (see `evaluateWatchingHostRows`). */
+function watchHostRows(host: HostRows): void {
+  try {
+    if (process.env.NODE_ENV !== 'production') checkChartRows(host.owner, host.spec, host.input)
+  } catch (e) {
+    if (typeof process !== 'undefined') throw e
+  }
+}
+
+/** What a session that is no running view adds to an evaluation's input (see `continued`): nothing. */
+const NOTHING_RETAINED: Partial<RuntimeInput> = Object.freeze({})
+
 /** What each session's last evaluation compiled and drew (see `lastEvaluation`). */
 const lastOfSession = new WeakMap<ChartSession, () => { chart: CompiledChart; scene: SceneRoot } | null>()
 
@@ -370,16 +411,21 @@ export function createChartSession(options: ChartSessionOptions = {}): ChartSess
    */
   let lastSize = ''
   const continued = (scene: SceneRoot | null, input: RuntimeInput): Partial<RuntimeInput> => {
+    // (only a running view continues a scene: another session never reads the size it was given last)
+    if (!running) return NOTHING_RETAINED
     const size = `${valueKey(input.width)}|${valueKey(input.height)}|${valueKey(input.measuredSize)}|${valueKey(input.containerSize)}`
     const same = size === lastSize
     lastSize = size
-    return running && same && scene !== null && input.retainFrom === undefined ? { retainFrom: scene } : {}
+    return same && scene !== null && input.retainFrom === undefined ? { retainFrom: scene } : {}
   }
   let lastMetaKey = ''
   let lastSkeleton = ''
   let lastChart: CompiledChart | null = null
   let lastScene: SceneRoot | null = null
   let lastSpec: VgSpec | null = null
+  // (the spec this session walks against what it read before, and that trace: see `skeletonOf`)
+  let tracedSpec: VgSpec | undefined
+  let trace: unknown[] | undefined
   let lastRaw: Map<string, unknown> | null = null
   // the datasets the engine's committed state was made from (`lastRaw` also follows evaluations that found nothing to do, whose rows
   // are equal to these: so a pulse relative to `lastRaw` is relative to these too, and they are what the session hands the engine as
@@ -414,15 +460,12 @@ export function createChartSession(options: ChartSessionOptions = {}): ChartSess
     // (a hint that cannot be what it says is refused before it is read, as the evaluation refuses it)
     checkHintShapes(input)
     if (input.dataPulse) {
-      const datasets = new Map<string, never>()
       const structural = new Set<string>()
       // `dataChanges` (same-length form) and `dataPulse` may be given together,
       // for different datasets; `dataPulse` wins per dataset. Keep both, or the
       // per-datum changes of the datasets only named in `dataChanges` are lost.
       const sameLength = dict<number[]>(input.dataChanges)
-      for (const [name, idxs] of Object.entries(input.dataChanges ?? {})) {
-        datasets.set(name, { name, changed: [...idxs], sameLength: true, added: null, removed: null } as never)
-      }
+      const datasets = pulseOfExplicit(input.dataChanges).datasets
       for (const [name, p] of Object.entries(input.dataPulse)) {
         if (!p.from) sameLength[name] = p.changed ?? []
         else { structural.add(name); delete sameLength[name] }
@@ -495,9 +538,15 @@ export function createChartSession(options: ChartSessionOptions = {}): ChartSess
 
   const evaluateOnce = (spec: VgSpec, input: RuntimeInput = {}): SceneRoot => {
     const clock = activeMeter()?.clock ?? createLimitClock(input.limits)
-    // (development builds: rows changed in place since the last evaluation are warned about, see row-watch.ts)
+    // (development builds: rows changed in place since the last evaluation are warned about, see row-watch.ts; a stream's flush has
+    // the rows of its host's spec looked at first, under the same check of the build: see `evaluateWatchingHostRows`)
+    const host = hostRows
+    hostRows = undefined
     try {
-      if (process.env.NODE_ENV !== 'production') checkChartRows(session, spec, input as never)
+      if (process.env.NODE_ENV !== 'production') {
+        if (host !== undefined) checkChartRows(host.owner, host.spec, host.input)
+        checkChartRows(session, spec, input as never)
+      }
     } catch (e) {
       if (typeof process !== 'undefined') throw e
     }
@@ -506,9 +555,17 @@ export function createChartSession(options: ChartSessionOptions = {}): ChartSess
     // walk that bounds its depth and the text of all of it are made for it once). Any other spec is read each time.
     // (a spec that cannot be written as text is never cached: its skeleton is made anew each time, see `skeletonOf`)
     const again = lastSpec !== null && spec === lastSpec && !lastSkeleton.startsWith(UNCACHEABLE) && isDeepFrozen(spec)
-    const skeleton = again ? lastSkeleton : skeletonOf(spec)
+    // (a spec given again that is not frozen is walked again, against what its last walk read: see `skeletonOf`. The trace is made
+    // from the second evaluation of the same object in a row on, so a spec made anew for each evaluation pays nothing for it)
+    if (spec !== tracedSpec) {
+      tracedSpec = spec
+      trace = undefined
+    } else trace ??= []
+    // (`skeletonOf` takes the trace as it starts)
+    const skeleton = again ? lastSkeleton : ((skeletonTrace = trace), skeletonOf(spec))
     const metaKey = metaKeyOf(skeleton, input)
-    const key = fingerprint(spec, input, skeleton)
+    // (the key of everything but the data is the one just made: it is made once per evaluation)
+    const key = fingerprint(spec, input, skeleton, metaKey)
     const currentRaw = rawDatasets(spec, input)
     const { input: effectiveInput, pulse } = withAutoPulse(input, currentRaw)
     // An explicit change description (per-datum changeset, pulse, or a named
@@ -520,15 +577,9 @@ export function createChartSession(options: ChartSessionOptions = {}): ChartSess
     // again to another object is a run of vega's dataflow even when the object holds what the one before held)
     const signalSetAgain = lastChart !== null && skeleton === lastSkeleton && keepsTupleHistory(lastChart) && setAgain(lastSignals, input.signals)
     lastSignals = input.signals
-    if (!hinted && !signalSetAgain && key === lastKey && lastScene) {
-      lastRaw = currentRaw
-      lastPulse = pulse
-      lastSettings = settingsOf(input)
-      return lastScene
-    }
-    // New row arrays with identical values are a no-op for the scene: the
-    // inferred pulse is empty and everything else matches the previous run.
-    if (input.autoChanges !== false && !hinted && !signalSetAgain && !pulse.datasets.size && !pulse.structural.size && metaKey === lastMetaKey && lastScene) {
+    // (or new row arrays with identical values, a no-op for the scene: the inferred pulse is empty and everything else matches the
+    // previous run)
+    if (!hinted && !signalSetAgain && lastScene && (key === lastKey || (input.autoChanges !== false && !pulse.datasets.size && !pulse.structural.size && metaKey === lastMetaKey))) {
       lastRaw = currentRaw
       lastPulse = pulse
       lastSettings = settingsOf(input)
@@ -592,19 +643,24 @@ export function createChartSession(options: ChartSessionOptions = {}): ChartSess
     lastScene = pending.scene
     // Every key follows the state that was just committed, or the no-op cache
     // would serve a scene built for different inputs.
-    lastKey = fingerprint(lastSpec, { ...effectiveInput, data: dataInput(currentRaw) }, lastSkeleton)
+    const keyInput = { ...effectiveInput, data: dataInput(currentRaw) }
     lastMetaKey = metaKeyOf(lastSkeleton, effectiveInput)
+    // (`keyInput` differs from `effectiveInput` in its data only, which the meta key does not read)
+    lastKey = fingerprint(lastSpec, keyInput, lastSkeleton, lastMetaKey)
     lastRaw = currentRaw
     lastPulse = pulse
     return lastScene
   }
 
   const session: ChartSession = {
-    evaluate: (spec, input = {}) => { assertSpecObject(spec, 'ChartSession.evaluate'); return withLimits(input.limits, () => evaluateOnce(spec, input)) },
+    evaluate: (spec, input = {}) => {
+      assertSpecObject(spec, 'ChartSession.evaluate')
+      return withOneTimeZoneReading(() => withLimits(input.limits, () => evaluateOnce(spec, input)))
+    },
     change: (given = {}) => {
       // (the limits too: a change after an evaluation under limits runs under them, unless it gives its own)
       const input = withSettings(lastSettings, given)
-      return withLimits(input.limits, () => changeOnce(input))
+      return withOneTimeZoneReading(() => withLimits(input.limits, () => changeOnce(input)))
     },
     pulse: () => lastPulse,
   }

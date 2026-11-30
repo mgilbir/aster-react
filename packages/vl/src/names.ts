@@ -14,6 +14,9 @@
  *    different inputs from colliding after sanitizing.
  */
 
+/** A plain object: not null, not an array (the one test of the modules of the compiler). */
+export const isObj = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v)
+
 /**
  * The prototype of a `dict`: no string keys at all, and none behind it (its own prototype is null). It only answers a coercion as
  * an ordinary object does (`String(t)` is "[object Object]", `+t` is NaN), so a value of the wrong type in a spec is coerced, as
@@ -32,9 +35,29 @@ export function dict<T = unknown>(): Record<string, T> {
   return Object.create(DICT_PROTO) as Record<string, T>
 }
 
+/**
+ * `cache.set(key, value)` (and `value`), in a cache kept from one compile to the next: once the keys it keeps weigh more than 65536 -
+ * each its length and `entry` for what an entry holds besides - it starts again, and a key that weighs more than that alone is not kept.
+ * So a cache never keeps more than 65536 characters of keys, nor more than 65536 / `entry` entries, whatever specs it is given.
+ */
+export function keep<V>(cache: Map<string, V> & { weight?: number }, key: string, value: V, entry: number): V {
+  const w = key.length + entry
+  if ((cache.weight = (cache.weight ?? 0) + w) > 65536) {
+    cache.clear()
+    cache.weight = w
+  }
+  if (w <= 65536) cache.set(key, value)
+  return value
+}
+
+/** Make `obj[key]` an own, enumerable, writable data property holding `value`, whatever was there (an accessor, `__proto__`). */
+export function defineData(obj: object, key: string, value: unknown): void {
+  Object.defineProperty(obj, key, { value, writable: true, enumerable: true, configurable: true })
+}
+
 /** `out[key] = value` that keeps `__proto__` an own key, as JSON.parse does (an assignment to an ordinary object would replace its prototype). */
 export function setOwn(out: Record<string, unknown>, key: string, value: unknown): void {
-  if (key === '__proto__') Object.defineProperty(out, key, { value, writable: true, enumerable: true, configurable: true })
+  if (key === '__proto__') defineData(out, key, value)
   else out[key] = value
 }
 

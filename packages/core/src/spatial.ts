@@ -44,15 +44,18 @@ export const SPATIAL_CHANNELS = { x: ['x', 'x2', 'xc', 'width'], y: ['y', 'y2', 
  * vega's two -- the enter set defines an edge (`x2` / `xc`) and the update set defines any channel of the dimension, or the update
  * set defines `x2` without `x` while the enter set defines `x` (the merged set would make a width of them).
  */
-export function spatialProgramOf(marktype: string, enter: ReadonlySet<string>, update: ReadonlySet<string>): SpatialProgram | undefined {
+/** The channels a set defines, asked one at a time (a `Set` of them is one). */
+export interface ChannelSet { has(channel: string): boolean }
+
+export function spatialProgramOf(marktype: string, enter: ChannelSet, update: ChannelSet): SpatialProgram | undefined {
   if (marktype === 'rule') return undefined
   let program: { x?: DimensionSets; y?: DimensionSets } | undefined
   for (const dim of ['x', 'y'] as const) {
     const d = DIMENSIONS[dim]
-    const e = SPATIAL_CHANNELS[dim].filter((k) => enter.has(k))
-    const u = SPATIAL_CHANNELS[dim].filter((k) => update.has(k))
-    const split = ((e.includes(d.end) || e.includes(d.center)) && u.length > 0) || (u.includes(d.end) && !u.includes(d.pos) && e.includes(d.pos))
-    if (split) (program ??= {})[dim] = { enter: e, update: u }
+    // (asked channel by channel: the lists are made for a dimension that needs them)
+    const split = ((enter.has(d.end) || enter.has(d.center)) && SPATIAL_CHANNELS[dim].some((k) => update.has(k)))
+      || (update.has(d.end) && !update.has(d.pos) && enter.has(d.pos))
+    if (split) (program ??= {})[dim] = { enter: SPATIAL_CHANNELS[dim].filter((k) => enter.has(k)), update: SPATIAL_CHANNELS[dim].filter((k) => update.has(k)) }
   }
   return program
 }

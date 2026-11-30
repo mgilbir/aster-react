@@ -7,7 +7,7 @@
  * later in-place edit of the emitted transforms (e.g. facet group-by
  * injection) cannot reach back into the caller's spec or into a sibling.
  */
-import { pushAll, genSignal, safeKey, flatField, splitAccessPath, VLCompileError, datumPathRef, guardedPathRef, replacePathInField } from './names.js'
+import { pushAll, genSignal, safeKey, flatField, splitAccessPath, VLCompileError, datumPathRef, guardedPathRef, isObj, replacePathInField } from './names.js'
 import { predicateExpr, paramLeaves } from './predicate.js'
 import { normalizeTimeUnit, timeUnitTransform } from './timeunit.js'
 
@@ -24,7 +24,6 @@ const accessorName = (f: string): string => {
 export const PARAM_EXTENTS = new WeakSet<object>()
 
 type Obj = Record<string, unknown>
-const isObj = (v: unknown): v is Obj => v !== null && typeof v === 'object' && !Array.isArray(v)
 
 export interface ParamTest {
   param: string

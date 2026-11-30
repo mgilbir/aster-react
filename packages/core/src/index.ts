@@ -53,8 +53,9 @@ export { SpecParseError } from './parse-error.js'
 // that only need SVG never bundle it.
 // The incremental DOM patcher ships as an opt-in addon (`@aster-charts/core/dom`);
 // string-mode hosts never need it. To keep the DOM path working without
-// touching the addon entry, the re-exports live there.
-export { type DomDesc } from './dom.js'
+// touching the addon entry, the re-exports live there. (`export type`, which leaves nothing in the JavaScript: under
+// verbatimModuleSyntax `export { type X }` leaves `export {} from './dom.js'`, which loads the patcher with this entry.)
+export type { DomDesc } from './dom.js'
 export {
   locale,
   defaultLocale,

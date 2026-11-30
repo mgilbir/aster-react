@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import { describe, it, expect } from 'vitest'
 import { compileChart, evaluateChart, renderSceneToSvg } from './index.js'
-import { patchSceneDom, renderSceneToDomElement } from './addon-dom.js'
-import type { SceneRoot } from './types.js'
+import { patchSceneDom, renderSceneToDomElement, sceneToDomDesc, type DomDesc } from './addon-dom.js'
+import { symbolGeometry } from './geometry.js'
+import type { SceneItem, SceneRoot } from './types.js'
 
 const barSpec = (seedOffset: number) => ({
   $schema: 'https://vega.github.io/schema/vega/v6.json',
@@ -314,6 +315,140 @@ describe('denseMarks batching', () => {
     if (before.length > 1) expect(group.children[1]).toBe(before[1])
     const lastD = group.lastElementChild!.getAttribute('d')!
     expect(lastD.split('M').length - 1).toBe(601 - (before.length - 1) * 256)
+  })
+})
+
+describe('dense symbols in layers (overlap-batch.ts)', () => {
+  // translucent symbols scattered at random in 400 x 300: they overlap here and there, so a run is a dozen layers or so
+  const rand = (seed: number) => () => { seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296 }
+  const points = (n: number, seed: number) => { const r = rand(seed); return Array.from({ length: n }, () => ({ x: r() * 400, y: r() * 300 })) }
+  const spec = (values: unknown[], update: Record<string, unknown> = {}) => ({
+    width: 400, height: 300, padding: 0, autosize: 'none',
+    data: [{ name: 't', values }],
+    scales: [{ name: 'x', type: 'linear', domain: [0, 400], range: [0, 400] }, { name: 'y', type: 'linear', domain: [0, 300], range: [300, 0] }],
+    marks: [{ type: 'symbol', from: { data: 't' }, encode: { update: { x: { scale: 'x', field: 'x' }, y: { scale: 'y', field: 'y' }, size: { value: 60 }, fill: { value: '#4c78a8' }, stroke: { value: 'white' }, opacity: { value: 0.7 }, ...update } } }],
+  })
+  /** The descriptors of the symbol mark's children. */
+  const markChildren = (desc: DomDesc): DomDesc[] => {
+    const walk = (d: DomDesc): DomDesc[] | null => {
+      if (d.attrs.some(([k, v]) => k === 'class' && v.split(' ').includes('mark-symbol'))) return d.children ?? []
+      for (const c of d.children ?? []) { const f = walk(c); if (f) return f }
+      return null
+    }
+    return walk(desc) ?? []
+  }
+  const dOf = (d: DomDesc): string => d.attrs.find(([k]) => k === 'd')?.[1] ?? ''
+  /** The items of the scene's symbol mark. */
+  const symbolItems = (scene: SceneRoot): SceneItem[] => {
+    const walk = (g: { marktype?: string; items?: unknown[] }): SceneItem[] | null => {
+      if (g.marktype === 'symbol') return g.items as SceneItem[]
+      for (const c of g.items ?? []) if (c && typeof c === 'object' && 'items' in c) { const f = walk(c as typeof g); if (f) return f }
+      return null
+    }
+    return walk(scene as unknown as { items: unknown[] }) ?? []
+  }
+
+  it('an append goes into the layers the rule gives: only the layers it joins are written again, and they are the layers of the whole run', async () => {
+    const { createChartStream } = await import('./stream.js')
+    const all = points(1260, 3)
+    const stream = createChartStream(spec([]) as never, { capacity: 4 })
+    stream.push({ data: { t: all.slice(0, 1200) } })
+    const firstDescs = markChildren(sceneToDomDesc(stream.flush()!.scene, { denseMarks: true }))
+    expect(firstDescs.length).toBeGreaterThan(4)
+    expect(firstDescs.length).toBeLessThan(40)
+    let written = 0
+    let layers = 0
+    for (let k = 1200; k < all.length; k += 6) {
+      stream.push({ append: { t: all.slice(k, k + 6) } })
+      const children = markChildren(sceneToDomDesc(stream.flush()!.scene, { denseMarks: true }))
+      layers = children.length
+      // (a layer no appended symbol joined is the descriptor it was, marked clean: the patcher skips it)
+      const fresh = children.filter((c) => c.clean !== true).length
+      expect(fresh).toBeLessThanOrEqual(6)
+      written += fresh
+    }
+    expect(written).toBeGreaterThan(0)
+    expect(written).toBeLessThan(layers * 10 / 2)
+    // the run built in one go from the same items is the same layers, the same path data
+    const once = createChartStream(spec([]) as never, { capacity: 4 })
+    once.push({ data: { t: all } })
+    const whole = markChildren(sceneToDomDesc(once.flush()!.scene, { denseMarks: true }))
+    const appended = createChartStream(spec([]) as never, { capacity: 4 })
+    appended.push({ data: { t: all.slice(0, 1200) } })
+    sceneToDomDesc(appended.flush()!.scene, { denseMarks: true })
+    appended.push({ append: { t: all.slice(1200) } })
+    const grown = markChildren(sceneToDomDesc(appended.flush()!.scene, { denseMarks: true }))
+    expect(grown.map(dOf)).toEqual(whole.map(dOf))
+  })
+
+  it('a run spans only consecutive symbols it may carry: an opaque one, a described one, a rotated one or another paint stays where it stood', () => {
+    const values = points(1000, 9).map((p, i) => ({ ...p, i }))
+    const odd = (i: number): string | null => (i % 97 === 5 ? 'opaque' : i % 89 === 7 ? 'named' : i % 83 === 11 ? 'turned' : i % 79 === 13 ? 'paint' : null)
+    const scene = evaluateChart(compileChart(spec(values, {
+      opacity: { signal: `datum.i % 97 === 5 ? 1 : 0.7` },
+      description: { signal: `datum.i % 89 === 7 ? 'named' : null` },
+      shape: { value: 'square' },
+      angle: { signal: `datum.i % 83 === 11 ? 30 : 0` },
+      fill: { signal: `datum.i % 79 === 13 ? 'red' : '#4c78a8'` },
+    }) as never))
+    const children = markChildren(sceneToDomDesc(scene, { denseMarks: true }))
+    // every symbol drawn once: one subpath each
+    expect(children.reduce((n, c) => n + (dOf(c).match(/M/g)?.length ?? 0), 0)).toBe(1000)
+    // walking the children in order, the symbols each one draws come in runs separated by the odd ones, in item order:
+    // a child drawing the odd item i sits after every child of the items before i and before every child of the items after
+    const items = symbolItems(scene) as unknown as Array<{ x: number; y: number; datum: { i: number } }>
+    // (an item is found by its position: an element's translate, or a subpath's first point, half a square's side up and left of it)
+    const h = Math.sqrt(60) / 2
+    const near = (x: number, y: number): number | undefined => items.find((it) => Math.abs(it.x - x) < 0.01 && Math.abs(it.y - y) < 0.01)?.datum.i
+    const childItems = children.map((c) => {
+      const t = c.attrs.find(([k]) => k === 'transform')?.[1]
+      if (t) { const m = /translate\(([^,]+),([^)]+)\)/.exec(t)!; return [near(+m[1]!, +m[2]!)] }
+      return [...dOf(c).matchAll(/M(-?[\d.]+),(-?[\d.]+)/g)].map((m) => near(+m[1]! + h, +m[2]! + h))
+    })
+    expect(childItems.flat().every((i) => i !== undefined)).toBe(true)
+    const found = childItems as number[][]
+    let seenOdd = 0
+    for (let c = 0; c < found.length; c++) {
+      const own = found[c]!
+      if (own.length !== 1 || odd(own[0]!) === null) continue
+      seenOdd++
+      const i = own[0]!
+      for (let e = 0; e < c; e++) for (const j of found[e]!) expect(j, `item ${j} drawn before odd item ${i}`).toBeLessThan(i)
+      for (let e = c + 1; e < found.length; e++) for (const j of found[e]!) expect(j, `item ${j} drawn after odd item ${i}`).toBeGreaterThan(i)
+    }
+    expect(seenOdd).toBeGreaterThan(40)
+  })
+
+  it('a batch writes each symbol as its shape\'s path data moved to it, argument by argument, for every shape, size and position', () => {
+    const shapes = ['circle', 'square', 'diamond', 'cross', 'triangle-up', 'triangle-down', 'triangle-left', 'triangle-right', 'wye', 'stroke', 'arrow', 'wedge', 'triangle']
+    const r = rand(17)
+    const values = Array.from({ length: 1200 }, (_, i) => ({ x: r() * 400 - 20, y: r() * 300 - 20, size: [1, 7, 30, 64.5, 200][i % 5], shape: shapes[i % shapes.length] }))
+    // (the reference: every command letter, then each argument in turn, an absolute coordinate moved and rounded to three decimals
+    // half away from zero after a 1e-9 nudge, every other argument as the path data holds it)
+    const round3 = (v: number): string => { const q = Math.round((v + Math.sign(v) * 1e-9) * 1000) / 1000; return Object.is(q, -0) ? '0' : String(q) }
+    const moved = (d: ReturnType<ReturnType<typeof symbolGeometry>['rounded']>, dx: number, dy: number): string => {
+      let out = ''
+      let k = 0
+      for (let c = 0; c < d.letters.length; c++) {
+        const letter = d.letters[c]!
+        out += letter
+        for (let j = 0; j < d.counts[c]!; j++, k++) {
+          const v = d.values[k]!
+          const axis = letter === 'h' || letter === 'v' ? 0 : letter === 'A' ? (j === 5 ? 1 : j === 6 ? 2 : 0) : j % 2 === 0 ? 1 : 2
+          out += (j ? ',' : '') + (axis === 0 ? (d.odd?.get(k) ?? String(v)) : round3(axis === 1 ? v + dx : v + dy))
+        }
+      }
+      return out
+    }
+    // (opaque, filled only: one chunk of the 256 a path, in item order)
+    const scene = evaluateChart(compileChart(spec(values, { size: { field: 'size' }, shape: { field: 'shape' }, opacity: { value: 1 }, stroke: { value: null } }) as never))
+    const children = markChildren(sceneToDomDesc(scene, { denseMarks: true }))
+    const items = symbolItems(scene)
+    const expected: string[] = []
+    for (let c = 0; c * 256 < items.length; c++) {
+      expected.push(items.slice(c * 256, (c + 1) * 256).map((it) => moved(symbolGeometry(it.shape as string, Math.sqrt(it.size as number) / 2).rounded(), it.x!, it.y!)).join(''))
+    }
+    expect(children.map(dOf)).toEqual(expected)
   })
 })
 

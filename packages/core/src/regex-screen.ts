@@ -257,11 +257,12 @@ class Parser {
 
   parse(): RNode {
     const n = this.disjunction()
-    if (this.i !== this.s.length) this.fail('unbalanced')
+    if (this.i !== this.s.length) this.fail() // unbalanced
     return n
   }
 
-  private fail(why: string): never { throw new Unreadable(why) }
+  /** (what could not be read is in a comment where each fail is: the screen's verdict names no reason, see `regexModel`) */
+  private fail(): never { throw new Unreadable() }
   private peek(k = 0): string | undefined { return this.s[this.i + k] }
   private eat(str: string): boolean {
     if (!this.s.startsWith(str, this.i)) return false
@@ -270,7 +271,7 @@ class Parser {
   }
   /** One source character: a code point in `u`/`v` mode, a code unit otherwise. */
   private char(): number {
-    if (this.i >= this.s.length) this.fail('end of pattern')
+    if (this.i >= this.s.length) this.fail() // end of pattern
     const c = this.u ? this.s.codePointAt(this.i)! : this.s.charCodeAt(this.i)
     this.i += c > 0xffff ? 2 : 1
     return c
@@ -290,7 +291,7 @@ class Parser {
     while (this.i < this.s.length && this.peek() !== '|' && this.peek() !== ')') {
       const at = this.i
       items.push(this.term())
-      if (this.i <= at) this.fail('no progress')
+      if (this.i <= at) this.fail() // no progress
     }
     return { t: 'seq', items }
   }
@@ -307,7 +308,7 @@ class Parser {
       const negate = this.s[this.i + 2] === '!'
       this.i += 3
       const look: RNode = { t: 'look', n: this.disjunction(), behind: false, negate }
-      if (!this.eat(')')) this.fail('unbalanced lookahead')
+      if (!this.eat(')')) this.fail() // unbalanced lookahead
       // (Annex B: without `u`/`v` a lookahead may be quantified)
       return this.u ? look : this.quantified(look)
     }
@@ -315,7 +316,7 @@ class Parser {
       const negate = this.s[this.i + 3] === '!'
       this.i += 4
       const look: RNode = { t: 'look', n: this.disjunction(), behind: true, negate }
-      if (!this.eat(')')) this.fail('unbalanced lookbehind')
+      if (!this.eat(')')) this.fail() // unbalanced lookbehind
       return look
     }
     return this.quantified(this.atom())
@@ -359,7 +360,7 @@ class Parser {
     if (c === '[') return this.classAtom()
     if (c === '.') { this.i++; return this.setNode(exactSet(FULL)) }
     if (c === '\\') return this.atomEscape()
-    if (c === ')' || c === '*' || c === '+' || c === '?') this.fail('nothing to repeat')
+    if (c === ')' || c === '*' || c === '+' || c === '?') this.fail() // nothing to repeat
     return this.setNode(this.one(this.char()))
   }
 
@@ -369,13 +370,13 @@ class Parser {
     if (this.eat('?:')) return this.groupBody(false)
     if (this.peek(1) === '<') {
       const end = this.s.indexOf('>', this.i)
-      if (end < 0) this.fail('group name')
+      if (end < 0) this.fail() // group name
       this.i = end + 1
       return this.groupBody(true)
     }
     // modifiers: (?ims-ims:...)
     const m = /^\?([ims]*)(?:-([ims]*))?:/.exec(this.s.slice(this.i, this.i + 10))
-    if (!m) this.fail('unknown group')
+    if (!m) this.fail() // unknown group
     this.i += m[0].length
     const saved = this.icase
     if (m[1]!.includes('i')) this.icase = true
@@ -384,14 +385,14 @@ class Parser {
   }
   private groupBody(capture: boolean): RNode {
     const n = this.disjunction()
-    if (!this.eat(')')) this.fail('unbalanced group')
+    if (!this.eat(')')) this.fail() // unbalanced group
     return { t: 'group', n, capture }
   }
 
   private atomEscape(): RNode {
     this.i++ // backslash
     const c = this.peek()
-    if (c === undefined) this.fail('trailing backslash')
+    if (c === undefined) this.fail() // trailing backslash
     // a backreference by number (in u/v mode, or when there are that many groups) or by name (`\k<name>` with named groups)
     if (c >= '1' && c <= '9') {
       const st = this.i
@@ -400,9 +401,9 @@ class Parser {
       this.i = st // a legacy octal or an identity escape
     }
     if (c === 'k' && this.named) {
-      if (this.peek(1) !== '<') this.fail('\\k without a name')
+      if (this.peek(1) !== '<') this.fail() // \k without a name
       const end = this.s.indexOf('>', this.i)
-      if (end < 0) this.fail('\\k without a name')
+      if (end < 0) this.fail() // \k without a name
       this.i = end + 1
       return { t: 'backref' }
     }
@@ -411,7 +412,7 @@ class Parser {
     if (cls) { this.i++; return this.setNode(cls) }
     // Annex B: `\c` not followed by a letter is a backslash, and the `c` is then read as itself
     if (c === 'c' && !isAsciiLetter(this.peek(1))) {
-      if (this.u) this.fail('\\c')
+      if (this.u) this.fail() // \c
       return this.setNode(this.one(92))
     }
     return this.setNode(this.one(this.characterEscape(false)))
@@ -433,9 +434,9 @@ class Parser {
   private property(): RNode {
     const negate = this.peek() === 'P'
     this.i++
-    if (this.peek() !== '{') this.fail('property')
+    if (this.peek() !== '{') this.fail() // property
     const end = this.s.indexOf('}', this.i)
-    if (end < 0) this.fail('property')
+    if (end < 0) this.fail() // property
     const name = this.s.slice(this.i + 1, end)
     this.i = end + 1
     if (!negate && this.v && STRING_PROPERTIES.has(name)) return { t: 'strings' }
@@ -454,11 +455,11 @@ class Parser {
     if (c === 'c') {
       const l = this.peek(1)
       if (isAsciiLetter(l) || (inClass && !this.u && (isDigit(l) || l === '_'))) { this.i += 2; return l!.charCodeAt(0) % 32 }
-      this.fail('\\c')
+      this.fail() // \c
     }
     if (c === '0' && !isDigit(this.peek(1))) { this.i++; return 0 }
     if (isDigit(c)) {
-      if (this.u) this.fail('decimal escape')
+      if (this.u) this.fail() // decimal escape
       // Annex B LegacyOctalEscapeSequence; `\8` and `\9` are identity escapes
       if (!isOctal(c)) { this.i++; return c.charCodeAt(0) }
       let digits = c
@@ -472,21 +473,21 @@ class Parser {
     }
     if (c === 'x') {
       if (isHex(this.peek(1)) && isHex(this.peek(2))) { this.i += 3; return parseInt(this.s.slice(this.i - 2, this.i), 16) }
-      if (this.u) this.fail('\\x')
+      if (this.u) this.fail() // \x
       this.i++
       return 120 // Annex B: `\x` is `x`
     }
     if (c === 'u') {
       const v = this.unicodeEscape()
       if (v !== null) return v
-      if (this.u) this.fail('\\u')
+      if (this.u) this.fail() // \u
       this.i++
       return 117 // Annex B: `\u` is `u`
     }
     // identity escapes: in u/v mode only the syntax characters (and `-` in a class); else anything but `c` (and `k` with names)
     if (this.u) {
-      if (!SYNTAX.includes(c) && !(inClass && c === '-')) this.fail('identity escape')
-    } else if (c === 'k' && this.named && !inClass) this.fail('\\k')
+      if (!SYNTAX.includes(c) && !(inClass && c === '-')) this.fail() // identity escape
+    } else if (c === 'k' && this.named && !inClass) this.fail() // \k
     return this.char()
   }
 
@@ -536,7 +537,7 @@ class Parser {
     const negate = this.eat('^')
     let acc: CharSet = exactSet(EMPTY)
     for (;;) {
-      if (this.i >= this.s.length) this.fail('unterminated class')
+      if (this.i >= this.s.length) this.fail() // unterminated class
       if (this.peek() === ']') { this.i++; break }
       const a = this.classMember()
       if (this.peek() === '-' && this.peek(1) !== ']' && this.i + 1 < this.s.length) {
@@ -544,11 +545,11 @@ class Parser {
         this.i++
         const b = this.classMember()
         if (a.single !== null && b.single !== null) {
-          if (a.single > b.single) this.fail('range out of order')
+          if (a.single > b.single) this.fail() // range out of order
           acc = csUnion(acc, exactSet([[a.single, b.single]]))
           continue
         }
-        if (this.u) this.fail('class escape in a range')
+        if (this.u) this.fail() // class escape in a range
         this.i = save // Annex B: `\d-z` is `\d`, `-`, `z`
       }
       acc = csUnion(acc, a.set)
@@ -559,7 +560,7 @@ class Parser {
     if (this.peek() !== '\\') { const c = this.char(); return { set: this.one(c), single: c } }
     this.i++
     const c = this.peek()
-    if (c === undefined) this.fail('trailing backslash')
+    if (c === undefined) this.fail() // trailing backslash
     if (this.u && (c === 'p' || c === 'P')) {
       const n = this.property()
       return { set: n.t === 'set' ? n.set : UNKNOWN_SET, single: null }
@@ -582,11 +583,11 @@ class Parser {
     let op: 'union' | 'and' | 'minus' | null = null
     let pending: 'and' | 'minus' | null = null
     for (;;) {
-      if (this.i >= this.s.length) this.fail('unterminated class')
+      if (this.i >= this.s.length) this.fail() // unterminated class
       if (this.peek() === ']') { this.i++; break }
       if (this.s.startsWith('&&', this.i) || this.s.startsWith('--', this.i)) {
         const next = this.s[this.i] === '&' ? 'and' : 'minus'
-        if (acc === null || op === 'union' || (op !== null && op !== next) || pending) this.fail('set operator')
+        if (acc === null || op === 'union' || (op !== null && op !== next) || pending) this.fail() // set operator
         this.i += 2
         op = pending = next
         continue
@@ -596,7 +597,7 @@ class Parser {
       if (operand.single !== null && this.peek() === '-' && this.peek(1) !== '-') {
         this.i++
         const b = this.setOperand()
-        if (b.single === null || operand.single > b.single) this.fail('bad range')
+        if (b.single === null || operand.single > b.single) this.fail() // bad range
         operand = { cs: { set: exactSet([[operand.single, b.single]]), ...NO_STRINGS() }, single: null }
       }
       const cs = operand.cs
@@ -604,16 +605,16 @@ class Parser {
       if (pending === 'and') acc = { set: csIntersect(acc.set, cs.set), ...stringsAnd(acc, cs) }
       else if (pending === 'minus') acc = { set: csSubtract(acc.set, cs.set), ...stringsMinus(acc, cs) }
       else {
-        if (op !== null && op !== 'union') this.fail('set operator')
+        if (op !== null && op !== 'union') this.fail() // set operator
         op = 'union'
         acc = { set: csUnion(acc.set, cs.set), strings: [...acc.strings, ...cs.strings], anyStrings: acc.anyStrings || cs.anyStrings, stringsLo: [...acc.stringsLo, ...cs.stringsLo] }
       }
       pending = null
     }
-    if (pending) this.fail('set operator')
+    if (pending) this.fail() // set operator
     const out = acc ?? { set: exactSet(EMPTY), ...NO_STRINGS() }
     if (!negate) return out
-    if (out.anyStrings || out.strings.length) this.fail('negated class of strings')
+    if (out.anyStrings || out.strings.length) this.fail() // negated class of strings
     return { set: csComplement(out.set), ...NO_STRINGS() }
   }
   private setOperand(): { cs: ClassSet; single: number | null } {
@@ -622,7 +623,7 @@ class Parser {
     if (c === '\\') {
       this.i++
       const e = this.peek()
-      if (e === undefined) this.fail('trailing backslash')
+      if (e === undefined) this.fail() // trailing backslash
       if (e === 'q' && this.peek(1) === '{') return { cs: this.classStrings(), single: null }
       if (e === 'p' || e === 'P') {
         const n = this.property()
@@ -634,8 +635,8 @@ class Parser {
       const v = this.setEscape()
       return { cs: { set: this.one(v), ...NO_STRINGS() }, single: v }
     }
-    if ('()[]{}/-|'.includes(c)) this.fail('class set syntax character')
-    if (CLASS_SET_PUNCTUATOR.has(c) && this.peek(1) === c) this.fail('reserved double punctuator')
+    if ('()[]{}/-|'.includes(c)) this.fail() // class set syntax character
+    if (CLASS_SET_PUNCTUATOR.has(c) && this.peek(1) === c) this.fail() // reserved double punctuator
     const v = this.char()
     return { cs: { set: this.one(v), ...NO_STRINGS() }, single: v }
   }
@@ -652,7 +653,7 @@ class Parser {
     let cur: number[] = []
     for (;;) {
       const c = this.peek()
-      if (c === undefined) this.fail('unterminated \\q')
+      if (c === undefined) this.fail() // unterminated \q
       if (c === '}') { this.i++; strings.push(cur); break }
       if (c === '|') { this.i++; strings.push(cur); cur = []; continue }
       if (c === '\\') { this.i++; cur.push(this.setEscape()); continue }

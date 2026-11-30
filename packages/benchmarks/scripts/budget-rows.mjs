@@ -202,10 +202,10 @@ export default { renderChartToStaticMarkup, hydrateChart }
 
 /** Ceilings of the up-front size (kB gzip, each file on its own): the measure + 0.5. Marginal rows: what the addon adds to the core app. */
 export const BUDGETS = {
-  '@aster-charts/core': 206.8 * KB,
+  '@aster-charts/core': 206.5 * KB,
   '+ @aster-charts/core/dom': 14.4 * KB,
   '+ @aster-charts/core/canvas': 7.8 * KB,
-  '+ @aster-charts/core/hit': 13.6 * KB,
+  '+ @aster-charts/core/hit': 13.2 * KB,
   '+ @aster-charts/core/signals': 18.3 * KB,
   '+ @aster-charts/core/load': 10.3 * KB,
   '+ @aster-charts/core/geo': 16.7 * KB,
@@ -216,9 +216,9 @@ export const BUDGETS = {
   '@aster-charts/react Chart': 226.5 * KB,
   '@aster-charts/react SvgChart': 211.2 * KB,
   '@aster-charts/react SvgChart + interaction': 226.1 * KB,
-  '@aster-charts/react Chart + VL': 368 * KB,
-  '@aster-charts/react Chart + all': 306.1 * KB,
-  '@aster-charts/react useChartWorker': 237.7 * KB,
+  '@aster-charts/react Chart + VL': 367.7 * KB,
+  '@aster-charts/react Chart + all': 305.6 * KB,
+  '@aster-charts/react useChartWorker': 237.2 * KB,
   '@aster-charts/react hydrateChart': 237.4 * KB,
   '@aster-charts/react/ssr': 237.8 * KB,
 }
@@ -226,12 +226,12 @@ export const BUDGETS = {
 /** Ceilings of the up-front size plus every chunk the app can fetch later (kB gzip): the React rows. */
 export const TOTALS = {
   '@aster-charts/react useChart': 339.5 * KB,
-  '@aster-charts/react Chart': 378.1 * KB,
-  '@aster-charts/react SvgChart': 341.9 * KB,
-  '@aster-charts/react SvgChart + interaction': 366.5 * KB,
-  '@aster-charts/react Chart + VL': 519.6 * KB,
-  '@aster-charts/react Chart + all': 379.1 * KB,
-  '@aster-charts/react useChartWorker': 338.5 * KB,
+  '@aster-charts/react Chart': 377.5 * KB,
+  '@aster-charts/react SvgChart': 341.6 * KB,
+  '@aster-charts/react SvgChart + interaction': 366.0 * KB,
+  '@aster-charts/react Chart + VL': 518.8 * KB,
+  '@aster-charts/react Chart + all': 378.7 * KB,
+  '@aster-charts/react useChartWorker': 338.2 * KB,
   '@aster-charts/react hydrateChart': 337.8 * KB,
   '@aster-charts/react/ssr': 310.5 * KB,
 }

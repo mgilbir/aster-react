@@ -9,6 +9,7 @@
 import { AsterLimitError, HARD_MAX_SPEC_DEPTH } from './limits.js'
 import { AsterUrlError } from './url-policy.js'
 import { specList } from './spec-structure.js'
+import { isObjectLike } from './util.js'
 
 /** Whether a spec may name `url` datasets: `'allow'` (the default) or `'refuse'`. */
 export type UrlDataMode = 'allow' | 'refuse'
@@ -20,7 +21,7 @@ export interface UrlDataset {
 }
 
 type Json = Record<string, unknown>
-const isObj = (v: unknown): v is Json => v !== null && typeof v === 'object'
+const isObj = isObjectLike
 
 /**
  * A dataset definition that loads its rows from a url, as vega decides it (vega-parser `analyze`: its `values`, else its `url`,

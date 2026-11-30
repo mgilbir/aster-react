@@ -19,6 +19,7 @@
  * Reading a property is consuming it, whatever the read is: `spec.width`, a destructuring, `Object.entries`, a spread, a
  * `JSON.stringify`. The primitives below keep that honest where a read is not a use, or where a value moves:
  *  - `peek(f)`: what `f` reads is not consumed (a comparison, a cache key, a decision on the spec's shape that compiles nothing).
+ *    `peekKey(obj, key)` is one such read, without the closure.
  *  - `derive(src, over)`, `deriveWithout(src, keys)`, `pick(src, keys)`, `transfer(src, key, dst)`: copies of `src`'s properties
  *    that stand for `src`'s until the COPY's are read. Use them, not a spread or a destructuring, where a spec object is rewritten to
  *    be compiled further.
@@ -30,12 +31,13 @@
  *
  * What it costs. The check runs in every compile, so it is built to cost little: the spec is armed while it is copied (no second
  * copy), each object keeps its state in one hidden record of arrays (no object per property), every tracked object shares one accessor
- * per key name (objects of one shape keep sharing one hidden class), and the paths of a refusal are only worked out when there is
- * something to refuse.
+ * per key name (objects of one shape keep sharing one hidden class), a copy that has consumed what it stands for is plain data from
+ * then on, `ignore` of a property an object does not have does nothing at all, and the paths of a refusal are only worked out when
+ * there is something to refuse.
  *
  * See packages/vl/CONTRIBUTING.md ("The consumption check") for how to adopt it in a compile function.
  */
-import { VLCompileError } from './names.js'
+import { VLCompileError, defineData, keep, setOwn } from './names.js'
 
 type Obj = Record<string, unknown>
 
@@ -116,7 +118,10 @@ function consumeAt(r: Rec, i: number): void {
   if (trace !== undefined) trace(pathOf(o.t, o, j), new Error().stack)
 }
 
-/** One accessor per key name, shared by every tracked object (objects of one shape share one hidden class): it reads the object's record. */
+/**
+ * One accessor per key name, shared by every tracked object (objects of one shape share one hidden class): it reads the object's record.
+ * (At most 65536 characters of key names, or 1024 of them, are kept: names.ts keep. Names a spec makes up never pile up here.)
+ */
 const ACCESSORS = new Map<string, PropertyDescriptor>()
 function accessorFor(key: string): PropertyDescriptor {
   let d = ACCESSORS.get(key)
@@ -127,25 +132,27 @@ function accessorFor(key: string): PropertyDescriptor {
       get(this: Tracked): unknown {
         const r = this[REC]!
         const i = r.keys.lastIndexOf(key)
-        if ((r.flags[i]! & DONE) === 0 && (active !== r.t || r.t.peeking === 0)) consumeAt(r, i)
-        return r.values[i]
+        const v = r.values[i]
+        if ((r.flags[i]! & DONE) === 0) {
+          if (active === r.t && r.t.peeking !== 0) return v
+          consumeAt(r, i)
+        }
+        // (a copy - derive, transfer ... - read outside a peek has consumed what it stands for: from here on it is plain data, and the
+        // compile's many later reads of it are plain reads. A write to it then marks no STALE: liveEntry tells a written-over value by
+        // comparing it, and a copy of a consumed property consumes nothing more)
+        if (i >= r.armed) defineData(this, key, v)
+        return v
       },
       // (a write: the property becomes ordinary data, and what it held is not consumed by it)
       set(this: Tracked, v: unknown): void {
         const r = this[REC]!
         r.flags[r.keys.lastIndexOf(key)]! |= STALE
-        Object.defineProperty(this, key, { value: v, writable: true, enumerable: true, configurable: true })
+        defineData(this, key, v)
       },
     }
-    ACCESSORS.set(key, d)
+    keep(ACCESSORS, key, d, 64)
   }
   return d
-}
-
-/** `out[key] = value` as data, a `__proto__` key too (an own key, never the prototype). */
-function setData(out: Obj, key: string, value: unknown): void {
-  if (key === '__proto__') Object.defineProperty(out, key, { value, writable: true, enumerable: true, configurable: true })
-  else out[key] = value
 }
 
 /** Does `v` hold properties the check follows: an armed object with keys, or an armed array that holds one? */
@@ -172,7 +179,7 @@ export const ARMING: SpecArming = {
     const t = active
     const n = keys.length
     if (t === undefined) {
-      for (let i = 0; i < n; i++) setData(out, keys[i]!, values[i])
+      for (let i = 0; i < n; i++) setOwn(out, keys[i]!, values[i])
       return
     }
     const flags = new Array<number>(n)
@@ -185,7 +192,7 @@ export const ARMING: SpecArming = {
       // (a property that holds properties is consumed through them: it is data, and a read of it stays a plain read)
       if (holds(t, value)) {
         flags[i] = 0
-        setData(out, key, value)
+        setOwn(out, key, value)
       } else {
         flags[i] = TRACKED
         t.unread++
@@ -243,6 +250,11 @@ function peekAt(t: Tracking | undefined, obj: Obj, key: string): unknown {
   } finally {
     t.peeking--
   }
+}
+
+/** `obj[key]`, not consumed: a `peek` of one read, without the closure. */
+export function peekKey<T extends object, K extends keyof T>(obj: T, key: K): T[K] {
+  return peekAt(active, obj as Obj, key as string) as T[K]
 }
 
 /** Run `f` without consuming what it reads. */
@@ -309,7 +321,7 @@ function copyProp(t: Tracking | undefined, src: Obj, key: string, dst: Obj, as =
       return
     }
   }
-  setData(dst, as, peekAt(t, src, key))
+  setOwn(dst, as, peekAt(t, src, key))
 }
 
 const blank = (like: object): Obj => Object.create(Object.getPrototypeOf(like) as object | null) as Obj
@@ -344,7 +356,7 @@ export function deriveDeep<T>(v: T): T {
     const r = t !== undefined ? recOf(src) : undefined
     const i = t !== undefined ? liveEntry(t, r, src, key) : -1
     if (i >= 0) track(t!, out, key, copy, r!, i)
-    else setData(out, key, copy)
+    else setOwn(out, key, copy)
   }
   return out as T
 }
@@ -390,6 +402,8 @@ export function ignore(obj: Obj, key: string, _why: string): void {
   const t = active
   if (t === undefined) return
   const r = recOf(obj)
+  // (the common case: `obj` has no such property, and never had a tracked one - nothing to consume, and nothing below it)
+  if (typeof obj === 'object' && !(key in obj) && (r === undefined || r.t !== t || !r.keys.includes(key))) return
   const i = liveEntry(t, r, obj, key)
   if (i >= 0) consumeAt(r!, i)
   consumeAll(i >= 0 ? r!.values[i] : peekAt(t, obj, key))
@@ -415,10 +429,18 @@ export function ignoreUnread(obj: Obj, why: string, only?: readonly string[]): v
   }
 }
 
+/** How many walks `consumeAll` has made (a test counts them: a value with nothing below it takes none). */
+export function consumeWalks(): number {
+  return walks
+}
+let walks = 0
+
 /** Consume everything below `node`: it is forwarded to Vega as it is. */
 export function consumeAll(node: unknown): void {
   const t = active
-  if (t === undefined) return
+  // (a value that holds nothing - most of what `ignore` is given is absent or a scalar - has nothing below it to consume)
+  if (t === undefined || node === null || typeof node !== 'object') return
+  walks++
   const seen = new Set<object>()
   const visit = (n: unknown): void => {
     if (n === null || typeof n !== 'object' || seen.has(n)) return

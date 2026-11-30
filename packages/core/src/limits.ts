@@ -357,35 +357,106 @@ export const HARD_MAX_SPEC_NODES = 5_000_000
  * `values` arrays (inline data rows are data, not spec structure) and costs one pass over the spec's objects.
  */
 export function assertSpecDepth(spec: unknown): void {
+  // (one walk for both: what it says of the values is for the session's skeleton)
+  assertSpecDepthIsPlain(spec)
+}
+
+/**
+ * {@link assertSpecDepth}'s walk (the objects it visits, in its order, with its errors), answering as well whether every value
+ * it met is plain JSON data that `JSON.stringify` writes as itself -- for the session's skeleton (session.ts `skeletonOf`), which can
+ * then be written without a replacer. Plain: a finite number other than `-0`; a string that does not start with a NUL; a boolean,
+ * `null`, or a property holding `undefined` (JSON leaves it out); no `undefined` (or hole) in an array; no function, symbol or bigint;
+ * no object or array with a `toJSON` (its own or inherited: JSON writes what that returns). The walk reads what JSON reads and more
+ * (an object's inherited enumerable keys), so an object of any prototype is judged by what it holds. A `values` list, which the walk
+ * does not descend into, is plain only when it is empty or is the rows of a top-level dataset (an entry of `spec.data` met there, not
+ * elsewhere), which the skeleton leaves out. Answering `false` is always safe (the skeleton is then written with its replacer).
+ *
+ * `trace` is what a walk of the same spec object read before (session.ts `skeletonOf`): entry 0 says whether this walk reads all of
+ * it again, entry 1 is the skeleton text made of it, and from entry 2, in the walk's order, each object it visits (or `NaN`, which
+ * equals nothing, for an object whose prototype is not a plain object's, an array's or none: one that may inherit what JSON does not
+ * write), then each value of a list, or each key of an object and its value (an object by identity). The walk reads against it: from
+ * the first entry that differs it writes the rest anew and drops the text. Entry 0 is true when it read every entry again, the spec
+ * is plain and the plain object's prototype has no enumerable key: the same objects hold the same keys and values, inherited from
+ * nowhere JSON does not read, so JSON writes the same text of them. (A spec that is not plain ends its trace in NaN.)
+ */
+export function assertSpecDepthIsPlain(spec: unknown, trace?: unknown[]): boolean {
   const nodes: unknown[] = [spec]
-  const depths: number[] = [0]
+  // (the depth of each object to visit, times 4, plus what it is: OTHER, the top-level `data` list, an entry of it)
+  const codes: number[] = [OTHER]
+  let plain = true
   let visited = 0
+  let t = 2
+  let same = true
+  const note = (x: unknown): void => {
+    if (same && t < trace!.length && trace![t] === x) t++
+    else {
+      if (same) { same = false; trace!.length = t; trace![1] = undefined }
+      trace![t++] = x
+    }
+  }
+  if (trace) trace[0] = false
   while (nodes.length) {
     const v = nodes.pop()
-    const d = depths.pop()!
+    const code = codes.pop()!
     if (v === null || typeof v !== 'object') continue
+    const d = code >> 2
     if (d > HARD_MAX_SPEC_DEPTH) {
       throw limitViolation(`maxDepth ${d} > ${HARD_MAX_SPEC_DEPTH} (spec nesting; a built-in ceiling that applies even without limits, or the spec contains a cycle)`)
     }
     if (++visited > HARD_MAX_SPEC_NODES) {
       throw limitViolation(`spec size > ${HARD_MAX_SPEC_NODES} objects (a built-in ceiling that applies even without limits; the spec may share sub-objects)`)
     }
+    if (plain && typeof (v as { toJSON?: unknown }).toJSON === 'function') plain = false
+    if (trace) {
+      const p: unknown = Object.getPrototypeOf(v)
+      note(p === Object.prototype || p === Array.prototype || p === null ? v : NaN)
+    }
+    const next = (d + 1) << 2
     if (Array.isArray(v)) {
+      const inner = (code & 3) === DATA_LIST ? next | DATA_ENTRY : next
       for (let i = 0; i < v.length; i++) {
         const x = v[i]
-        if (x !== null && typeof x === 'object') { nodes.push(x); depths.push(d + 1) }
+        if (trace) note(x)
+        if (x !== null && typeof x === 'object') { nodes.push(x); codes.push(inner) } else if (plain && !plainValue(x)) plain = false
       }
     } else {
       for (const key in v as Record<string, unknown>) {
         const x = (v as Record<string, unknown>)[key]
-        if (x === null || typeof x !== 'object') continue
-        if (key === 'values' && Array.isArray(x)) continue
+        if (trace) { note(key); note(x) }
+        if (x === null || typeof x !== 'object') {
+          if (plain && x !== undefined && !plainValue(x)) plain = false
+          continue
+        }
+        if (key === 'values' && Array.isArray(x)) {
+          if (plain && (code & 3) !== DATA_ENTRY && x.length > 0) plain = false
+          continue
+        }
         nodes.push(x)
-        depths.push(d + 1)
+        codes.push(d === 0 && key === 'data' ? next | (Array.isArray(x) ? DATA_LIST : DATA_ENTRY) : next)
       }
     }
   }
+  if (trace) {
+    // (a walk that read fewer entries than the one before did not read it all again)
+    if (t < trace.length) note(NaN)
+    if (!plain) trace.push(NaN)
+    trace[0] = same && plain && trace[1] !== undefined && !Object.keys(Object.prototype).length
+  }
+  return plain
 }
+
+/** What `assertSpecDepthIsPlain` knows of an object it is to visit: nothing, that it is the top-level `data` list, an entry of it. */
+const OTHER = 0
+const DATA_LIST = 1
+const DATA_ENTRY = 2
+
+/**
+ * `null`, or a value that is no object and that JSON writes as itself (an `undefined` is not: in a list JSON writes it `null`): a
+ * string that does not start with a NUL, a finite number other than `-0` (`x - x` is 0 for a finite number only), a boolean.
+ * (one expression, tested in the order a spec's values come: the walk asks it of every value, and it is small enough to inline)
+ */
+const plainValue = (x: unknown): boolean =>
+  typeof x === 'string' ? x.charCodeAt(0) !== 0 : typeof x === 'number' ? x - x === 0 && (x !== 0 || 1 / x > 0) : x === null || typeof x === 'boolean'
 
 /** Deviation from the oracle (safety): regexes built under limits may not exceed this many pattern characters. */
 export const REGEX_MAX_PATTERN = 1024

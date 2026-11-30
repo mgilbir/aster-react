@@ -708,15 +708,6 @@ export function itemBounds(bounds: Bounds, type: string, it: SceneItem): Bounds 
   }
 }
 
-/**
- * `itemBounds` into `b` for the item of a mark of type `kind` (`leaf`: a guide's part, measured as its own kind). What the accessible
- * tree measures an item by, as the hit index does.
- */
-export function boundItemOfKind(b: Bounds, it: SceneItem, kind: string): void {
-  if (kind === 'leaf') { boundLeaf(b, it); return }
-  b.union(itemBounds(new Bounds(), kind, it))
-}
-
 /** Bound one leaf item (or nested group/mark item) into `bounds`. */
 export function boundLeaf(bounds: Bounds, it: SceneItem, miterPaths = false, kind?: string): Bounds {
   const mt = (it as SceneGroup).marktype

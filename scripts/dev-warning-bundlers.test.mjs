@@ -202,8 +202,13 @@ describe('the development warning in real bundles, run where there is no `proces
   it('unbundled, where `process` is not defined, the guards as built are off and do not throw', async () => {
     // every guard of the built session, its check replaced by a flag, run as a classic script in a window with no `process`
     const built = readFileSync(join(root, 'packages', 'core', 'dist', 'session.js'), 'utf8')
-    const guards = [...built.matchAll(/try \{\s*if \(process\.env\.NODE_ENV !== 'production'\)\s*checkChartRows\([^;]*\);\s*\}\s*catch \(e\) \{\s*if \(typeof process !== 'undefined'\)\s*throw e;\s*\}/g)].map((m) => m[0])
-    expect(guards).toHaveLength(2)
+    // (the check is one call, or a block of calls each perhaps under a condition: a stream's flush looks at its host's rows first)
+    const guards = [...built.matchAll(/try \{\s*if \(process\.env\.NODE_ENV !== 'production'\)\s*(?:checkChartRows\([^;]*\);|\{(?:\s*(?:if \([^)]*\)\s*)?checkChartRows\([^;]*\);)+\s*\})\s*\}\s*catch \(e\) \{\s*if \(typeof process !== 'undefined'\)\s*throw e;\s*\}/g)].map((m) => m[0])
+    // (an evaluation, a change, and a stream's flush refused before it looked at its host's rows)
+    expect(guards).toHaveLength(3)
+    // and every call of the check in the module is inside one of them
+    const calls = (text) => text.match(/\bcheckChartRows\(/g)?.length ?? 0
+    expect(guards.reduce((n, g) => n + calls(g), 0)).toBe(calls(built))
     const { result, errors } = await runInWindow(`
       const out = []
       for (const run of [${guards.map((g) => `() => { let ran = false; const checkChartRows = () => { ran = true }; ${g}; return ran }`).join(', ')}]) {
@@ -211,6 +216,6 @@ describe('the development warning in real bundles, run where there is no `proces
       }
       window.__result = out`)
     expect(errors).toEqual([])
-    expect(result).toEqual([false, false])
+    expect(result).toEqual([false, false, false])
   })
 })
