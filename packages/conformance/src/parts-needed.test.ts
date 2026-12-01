@@ -9,6 +9,9 @@
  * pointer). `specNeeds` must name every part read (it may name more: it reads the structure, and a field-driven symbol shape may or
  * may not be a path), and a drawing with exactly the parts it names must equal the one with all of them. The same again under
  * `limits`, where the regular-expression screen runs. The galleries get the same check in gallery/parts-needed.gallery.test.ts.
+ *
+ * The Vega-Lite check (@aster-charts/vl's check-slot.ts), which a browser build of `@aster-charts/react/vl` loads on demand too, is named
+ * by the shells for a spec `isVegaLiteSpec` calls Vega-Lite: that must be every spec the compiler reads it for, and no Vega spec.
  */
 import { describe, expect, it } from 'vitest'
 import { readdirSync, readFileSync } from 'node:fs'
@@ -20,6 +23,8 @@ import '@aster-charts/core/transforms'
 import { loadSpecData, TRUSTED_LOAD_OPTIONS } from '@aster-charts/core/load'
 import { partLoaded, specNeeds, withdrawParts } from '@aster-charts/core/internal'
 import { compileChart, type SpecLimits, type VgSpec } from '@aster-charts/core'
+import { isVegaLiteSpec } from '@aster-charts/react'
+import { compile as compileVl, vlCheckLoaded, withdrawVlCheck } from '@aster-charts/vl/internal'
 import { checkLoad, checkParts } from './parts-needed.testlib.js'
 
 const CORPUS = join(dirname(fileURLToPath(import.meta.url)), '..', 'corpus')
@@ -49,6 +54,45 @@ describe('the loader loads the calendar its date patterns read', () => {
       await loadSpecData(specOf({ n: 'number' }) as never, { fetch: fetchOf('n\n1\n'), ...TRUSTED_LOAD_OPTIONS })
       expect(partLoaded('time')).toBe(false)
     } finally { restore() }
+  })
+})
+
+describe('the shells name the Vega-Lite check for every Vega-Lite spec of the corpus, and for no Vega spec', () => {
+  const cases: Array<{ name: string; kind: 'vl' | 'vg'; spec: unknown }> = []
+  for (const dir of [CORPUS, CORPUS_VEGA_ONLY]) {
+    for (const f of readdirSync(dir).sort()) {
+      const kind = f.endsWith('.vl.json') ? 'vl' : f.endsWith('.vg.json') ? 'vg' : null
+      if (!kind) continue
+      const doc = JSON.parse(readFileSync(join(dir, f), 'utf8')) as VgSpec
+      cases.push({ name: f, kind, spec: doc.$schema ? doc : ((doc as { spec?: VgSpec }).spec ?? doc) })
+    }
+  }
+
+  it('a spec the compiler reads the check for is one the shells wait for it for, and a Vega spec waits for nothing', () => {
+    expect(vlCheckLoaded()).toBe(true)
+    const restore = withdrawVlCheck()
+    const missed: string[] = []
+    const extra: string[] = []
+    let vlCount = 0
+    try {
+      for (const { name, kind, spec } of cases) {
+        const named = isVegaLiteSpec(spec)
+        if (kind === 'vg') {
+          if (named) extra.push(name)
+          continue
+        }
+        vlCount++
+        // (the ground truth: with the check out of its slot, compiling the spec reads the slot and refuses)
+        let readsCheck = false
+        try { compileVl(spec as never) } catch (e) { readsCheck = /the Vega-Lite check is not loaded/.test(String((e as Error).message)) }
+        if (!readsCheck) missed.push(`${name}: compiled without reading the check`)
+        else if (!named) missed.push(`${name}: the compiler reads the check, the shells do not wait for it`)
+      }
+    } finally { restore() }
+    expect(missed.slice(0, 12)).toEqual([])
+    expect(extra.slice(0, 12), 'Vega specs the shells would load the Vega-Lite check for').toEqual([])
+    expect(vlCount).toBeGreaterThan(300)
+    expect(cases.length - vlCount).toBeGreaterThan(300)
   })
 })
 
