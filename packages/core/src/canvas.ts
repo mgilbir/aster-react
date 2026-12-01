@@ -870,11 +870,9 @@ function paintPath(
   if (opacity === 0) return
   const fill = op === 'stroke' ? undefined : it.fill
   const stroke = op === 'fill' ? undefined : it.stroke
-  const isGradient = (p: unknown): boolean =>
-    (typeof p === 'string' && p.startsWith('url(#')) || (p != null && typeof p === 'object' && 'gradient' in (p as object))
   // Gradient resolution is the only consumer of the bbox; skip the segment walk
   // for the common solid-paint case (thousands of symbols per frame).
-  const bb = bbox ?? (isGradient(fill) || isGradient(stroke) ? segsBbox(typeof segs === 'function' ? segs() : segs) : null)
+  const bb = bbox ?? (isGradientPaint(fill) || isGradientPaint(stroke) ? segsBbox(typeof segs === 'function' ? segs() : segs) : null)
   const rec = it as unknown as Record<string, unknown>
   if (rec.blend != null) ctx.globalCompositeOperation = String(rec.blend)
   // (vega's canvas draws a paint only when it is truthy: an empty string is none, while its SVG writes the attribute)
@@ -896,12 +894,7 @@ function paintPath(
       ctx.globalAlpha = a
       const paint = resolvePaint(stroke, ctx, defs, bb)
       if (paint !== undefined) ctx.strokeStyle = paint
-      ctx.lineWidth = lw
-      ctx.lineCap = it.strokeCap || 'butt'
-      ctx.lineJoin = it.strokeJoin || 'miter'
-      ctx.miterLimit = it.strokeMiterLimit != null ? it.strokeMiterLimit : 4
-      ctx.setLineDash((it.strokeDash as number[] | undefined) ?? [])
-      if (ctx.lineDashOffset !== undefined || it.strokeDashOffset != null) ctx.lineDashOffset = it.strokeDashOffset || 0
+      lineStyle(ctx, it, lw)
       if (path === undefined) ctx.stroke()
       else ctx.stroke(path)
       ctx.setLineDash([])
@@ -911,6 +904,16 @@ function paintPath(
   ctx.globalAlpha = 1
 }
 
+
+/** An item's line style, as both the path and the text painters set it before a stroke. */
+function lineStyle(ctx: CanvasLike, it: SceneItem, lw: number): void {
+  ctx.lineWidth = lw
+  ctx.lineCap = it.strokeCap || 'butt'
+  ctx.lineJoin = it.strokeJoin || 'miter'
+  ctx.miterLimit = it.strokeMiterLimit != null ? it.strokeMiterLimit : 4
+  ctx.setLineDash((it.strokeDash as number[] | undefined) ?? [])
+  if (ctx.lineDashOffset !== undefined || it.strokeDashOffset != null) ctx.lineDashOffset = it.strokeDashOffset || 0
+}
 
 const itemAngle = (it: SceneItem): number | undefined => (it as Record<string, unknown>).angle as number | undefined
 
@@ -937,15 +940,34 @@ function paintsPattern(p: unknown, defs: SceneDefs[] | undefined): boolean {
 /**
  * Build the path of a symbol of `shape` and radius `r` at (x, y), turned by `angle` degrees, at full precision, as vega's canvas draws a
  * symbol: a circle as one full-turn arc about the item's origin (the same curve as two half turns, rasterized a pixel or two
- * differently by WebKit), any other shape from its own segments. Returns the segments the paint reads.
+ * differently by WebKit and Firefox), any other shape from its own segments. Returns the segments the paint reads. `inFrame`: any
+ * shape is built in the item's frame, and a circle of no radius is its segments' lone point.
  */
-function traceSymbol(ctx: CanvasLike, shape: string | undefined, r: number, x: number, y: number, angle: number): PathSeg[] {
+function traceSymbol(ctx: CanvasLike, shape: string | undefined, r: number, x: number, y: number, angle: number, inFrame?: boolean): PathSeg[] {
   const segs = symbolSegs(shape, r)
-  if (shape == null || shape === 'circle') buildInItemFrame(ctx, x, y, angle, 1, 1, () => { ctx.moveTo(r, 0); ctx.arc(0, 0, r, 0, 2 * Math.PI, false) })
-  else if (angle) buildInItemFrame(ctx, x, y, angle, 1, 1, () => tracePath(ctx, segs))
-  else { ctx.beginPath(); tracePath(ctx, segs, x, y) }
+  if ((shape == null || shape === 'circle') && (r > 0 || !inFrame)) buildInItemFrame(ctx, x, y, angle, 1, 1, () => { ctx.moveTo(r, 0); ctx.arc(0, 0, r, 0, 2 * Math.PI, false) })
+  else traceSegs(ctx, segs, x, y, angle, inFrame)
   return segs
 }
+
+/** Trace `segs` at (x, y): built in the frame turned by `angle` when it turns, or when `inFrame`; else moved there. */
+function traceSegs(ctx: CanvasLike, segs: PathSeg[], x: number, y: number, angle: number, inFrame?: boolean): void {
+  if (angle || inFrame) buildInItemFrame(ctx, x, y, angle, 1, 1, () => tracePath(ctx, segs))
+  else { ctx.beginPath(); tracePath(ctx, segs, x, y) }
+}
+
+/**
+ * Draw and paint one symbol item (`traceSymbol`; vega's canvas draws it at `item.x || 0`, `item.y || 0`: a NaN or missing position is
+ * 0). `inFrame`: see `traceSymbol`; `plain`: neither paint is a gradient (the caller knows), so no gradient box is looked for.
+ */
+function paintSymbol(ctx: CanvasLike, it: SceneItem, defs: SceneDefs[] | undefined, inFrame?: boolean, plain?: boolean): void {
+  const rec = it as Record<string, unknown>
+  paintPath(ctx, traceSymbol(ctx, rec.shape as string | undefined, radiusOfSize(it), it.x || 0, it.y || 0, (rec.angle as number) || 0, inFrame), it, defs, 'auto',
+    plain ? undefined : gradientBox(it))
+}
+
+/** A symbol item's radius, from its size (an area). */
+const radiusOfSize = (it: SceneItem): number => Math.sqrt((it.size as number) ?? SYMBOL_DEFAULT_SIZE) / 2
 
 function renderLeafItem(it: SceneItem, ctx: CanvasLike, scene: SceneRoot, box?: Bbox, bake = 0, frame?: Frame): void {
   const defs = scene.defs
@@ -991,12 +1013,9 @@ function renderLeafItem(it: SceneItem, ctx: CanvasLike, scene: SceneRoot, box?: 
     try {
       if (symbolRadius !== undefined) {
         traceSymbol(ctx, rec._symbolShape as string | undefined, symbolRadius, tx, ty, itemAngle(it) ?? 0)
-      } else if (itemAngle(it)) {
-        // the SVG element carries translate(x,y) rotate(angle): build in that frame
-        buildInItemFrame(ctx, tx, ty, itemAngle(it)!, 1, 1, () => tracePath(ctx, segs))
       } else {
-        ctx.beginPath()
-        tracePath(ctx, segs, tx, ty)
+        // (turned, the SVG element carries translate(x,y) rotate(angle): built in that frame)
+        traceSegs(ctx, segs, tx, ty, itemAngle(it) || 0)
       }
       paintPath(ctx, segs, it, defs, 'auto', box ?? leafGradientBox(it))
     } finally {
@@ -1010,7 +1029,7 @@ function renderLeafItem(it: SceneItem, ctx: CanvasLike, scene: SceneRoot, box?: 
   if (it.shape != null && it.radius != null) {
     const segs = leafCircleSegs(it.radius)
     if (itemAngle(it)) {
-      buildInItemFrame(ctx, it.x ?? 0, it.y ?? 0, itemAngle(it)!, 1, 1, () => tracePath(ctx, segs))
+      traceSegs(ctx, segs, it.x ?? 0, it.y ?? 0, itemAngle(it)!)
       paintPath(ctx, segs, it, defs, 'auto')
       return
     }
@@ -1122,12 +1141,7 @@ function renderTextItem(it: SceneItem, ctx: CanvasLike, defs: SceneDefs[] | unde
           ctx.globalAlpha = a
           const paint = resolvePaint(it.stroke, ctx, defs, box)
           if (paint !== undefined) ctx.strokeStyle = paint
-          ctx.lineWidth = lw
-          ctx.lineCap = it.strokeCap || 'butt'
-          ctx.lineJoin = it.strokeJoin || 'miter'
-          ctx.miterLimit = it.strokeMiterLimit != null ? it.strokeMiterLimit : 4
-          ctx.setLineDash((it.strokeDash as number[] | undefined) ?? [])
-          if (ctx.lineDashOffset !== undefined || it.strokeDashOffset != null) ctx.lineDashOffset = it.strokeDashOffset || 0
+          lineStyle(ctx, it, lw)
           ctx.strokeText(str, x, ly)
         }
       }
@@ -1161,13 +1175,27 @@ function buildInItemFrame(ctx: CanvasLike, x: number, y: number, angle: number, 
   }
 }
 
-function symbolPaintKey(it: SceneItem): string {
-  const rec = it as Record<string, unknown>
-  return [
-    rec.shape ?? 'circle', it.size, it.fill, it.stroke, it.strokeWidth,
-    rec.angle, rec.opacity, rec.fillOpacity, rec.strokeOpacity, rec.strokeDash, it.strokeCap, it.strokeJoin, it.strokeDashOffset, it.strokeMiterLimit, rec.blend,
-  ].map((v) => (v == null ? '' : Array.isArray(v) ? v.join(',') : String(v))).join('|')
+/** What a batched run's items share: a shape, a size and a paint (`sameRun`). */
+const RUN_FIELDS = 'shape size fill stroke strokeWidth angle opacity fillOpacity strokeOpacity strokeDash strokeCap strokeJoin strokeDashOffset strokeMiterLimit blend'.split(' ')
+
+/**
+ * Whether `b` may join a batched run whose items are like `a`. A field is compared as its text in a run key would be (none as
+ * nothing, or as a circle for a shape; an array as its items joined by commas; anything else as its string), the text written only
+ * when the two values are not the same value.
+ */
+function sameRun(a: SceneItem, b: SceneItem): boolean {
+  for (const k of RUN_FIELDS) {
+    const u = (a as Record<string, unknown>)[k]
+    const v = (b as Record<string, unknown>)[k]
+    // (two numbers are alike only when equal, or both NaN)
+    if (u !== v && (typeof u == 'number' && typeof v == 'number' ? u === u || v === v : runText(u, k) !== runText(v, k))) return false
+  }
+  return true
 }
+
+// (an array's string is its items joined by commas)
+const runText = (v: unknown, k: string): string => (v == null ? (k === 'shape' ? 'circle' : '') : String(v))
+
 
 /** A path object a run of symbols can be assembled in (`Path2D`). */
 interface RunPath extends PathSink {
@@ -1196,29 +1224,21 @@ function runPath(ctx: CanvasLike): RunPath | null {
  * repaint is one fill/stroke per run instead of one per item.
  */
 function renderSymbolRuns(items: SceneItem[], ctx: CanvasLike, defs: SceneDefs[] | undefined): void {
-  let run: SceneItem[] = []
-  let key = ''
-  const paintEach = (its: SceneItem[]): void => {
-    for (const it of its) {
-      const x = it.x || 0
-      const y = it.y || 0
-      const r = Math.sqrt((it.size as number) ?? SYMBOL_DEFAULT_SIZE) / 2
-      const segs = symbolSegs((it as Record<string, unknown>).shape as string | undefined, r)
-      buildInItemFrame(ctx, x, y, ((it as Record<string, unknown>).angle as number) || 0, 1, 1, () => tracePath(ctx, segs))
-      paintPath(ctx, segs, it, defs, 'auto', gradientBox(it))
-    }
+  const run: SceneItem[] = []
+  // (each in its own frame; `plain`: no paint of theirs is a gradient)
+  const paintEach = (its: SceneItem[], plain?: boolean): void => {
+    for (const it of its) paintSymbol(ctx, it, defs, true, plain)
   }
   /** `its`, items of one paint, as one path and one fill / stroke. */
   const paintAsOne = (its: SceneItem[]): void => {
     const first = its[0]!
     const shape0 = (first as Record<string, unknown>).shape as string | undefined
-    const radiusOf = (it: SceneItem): number => Math.sqrt((it.size as number) ?? SYMBOL_DEFAULT_SIZE) / 2
-    const closed = shape0 != null && shape0 !== 'circle' && symbolSegs(shape0, radiusOf(first)).some((sg) => sg.cmd === 'Z' || sg.cmd === 'z')
+    const closed = shape0 != null && shape0 !== 'circle' && symbolSegs(shape0, radiusOfSize(first)).some((sg) => sg.cmd === 'Z' || sg.cmd === 'z')
     const whole = closed ? runPath(ctx) : null
     if (whole !== null) {
       for (const it of its) {
         const one = runPath(ctx)!
-        tracePath(one, symbolSegs(shape0, radiusOf(it)), it.x || 0, it.y || 0)
+        tracePath(one, symbolSegs(shape0, radiusOfSize(it)), it.x || 0, it.y || 0)
         whole.addPath(one)
       }
       paintPath(ctx, [], first, defs, 'auto', undefined, whole)
@@ -1228,7 +1248,7 @@ function renderSymbolRuns(items: SceneItem[], ctx: CanvasLike, defs: SceneDefs[]
     for (const it of its) {
       const x = it.x || 0
       const y = it.y || 0
-      const r = radiusOf(it)
+      const r = radiusOfSize(it)
       const shape = (it as Record<string, unknown>).shape as string | undefined
       if (shape == null || shape === 'circle') {
         ctx.moveTo(x + r, y)
@@ -1242,13 +1262,14 @@ function renderSymbolRuns(items: SceneItem[], ctx: CanvasLike, defs: SceneDefs[]
   const flush = (): void => {
     if (!run.length) return
     const its = run
-    run = []
     const first = its[0]!
     // (one path per run only where it paints what one path per item paints: an opaque, unblended run that fills or strokes, not
-    // both -- render.ts `batchablePaint`, as the SVG batches; a run shares its paint key, so its first item speaks for it. A run
+    // both -- render.ts `batchablePaint`, as the SVG batches; a run shares its paint, so its first item speaks for it. A run
     // that is not, goes in stretches of items whose ink is apart, one path a stretch, in order: overlap-batch.ts `ordered`)
     if (first.angle || its.some((it) => isGradientPaint(it.fill) || isGradientPaint(it.stroke))) paintEach(its)
     else if (batchablePaint(first)) paintAsOne(its)
+    // (a run of one is its item, as a stretch of one is: no layers are set up for it)
+    else if (its.length < 2) paintEach(its, true)
     else {
       let layers = new SymbolLayers(undefined, true)
       let from = 0
@@ -1260,18 +1281,18 @@ function renderSymbolRuns(items: SceneItem[], ctx: CanvasLike, defs: SceneDefs[]
         layers.layerOf.forEach((l, k) => (byLayer[l] ??= []).push(its[from + k]!))
         for (const layer of byLayer) {
           if (layer.length > 1) paintAsOne(layer)
-          else paintEach(layer)
+          else paintEach(layer, true)
         }
-        if (i < its.length) paintEach([its[i]!])
+        if (i < its.length) paintEach([its[i]!], true)
         layers = new SymbolLayers(undefined, true)
         from = i + 1
       }
     }
+    // (one array for every run of the mark)
+    run.length = 0
   }
   for (const it of items) {
-    const k = symbolPaintKey(it)
-    if (run.length && k !== key) flush()
-    key = k
+    if (run.length && !sameRun(run[0]!, it)) flush()
     run.push(it)
   }
   flush()
@@ -1304,23 +1325,14 @@ function renderMark(type: string, group: SceneGroup, ctx: CanvasLike, scene: Sce
       if (opts.batchSymbols !== false && items.length >= 256) {
         renderSymbolRuns(items, ctx, defs)
       } else {
-        for (const it of items) {
-          // vega's canvas draws a symbol at `item.x || 0`, `item.y || 0`: a NaN or missing position is 0
-          const x = it.x || 0
-          const y = it.y || 0
-          const size = (it.size as number) ?? SYMBOL_DEFAULT_SIZE
-          const r = Math.sqrt(size) / 2
-          const shape = (it as Record<string, unknown>).shape as string | undefined
-          const segs = traceSymbol(ctx, shape, r, x, y, ((it as Record<string, unknown>).angle as number) || 0)
-          paintPath(ctx, segs, it, defs, 'auto', gradientBox(it))
-        }
+        for (const it of items) paintSymbol(ctx, it, defs)
       }
       return
     }
     case 'circle': {
       for (const it of paintOrder(group.items ?? [])) {
         if (it.x == null || it.y == null) continue
-        const r = it.radius != null ? it.radius : Math.sqrt((it.size as number) ?? SYMBOL_DEFAULT_SIZE) / 2
+        const r = it.radius != null ? it.radius : radiusOfSize(it)
         ctx.beginPath()
         ctx.arc(it.x, it.y, r, 0, 2 * Math.PI, false)
         paintPathArc(ctx, { ...it, radius: r }, defs)
