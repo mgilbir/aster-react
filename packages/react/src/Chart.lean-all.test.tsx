@@ -15,8 +15,7 @@ import { fileURLToPath } from 'node:url'
 import type { VgSpec } from '@aster-charts/core'
 
 vi.mock('@aster-charts/core/internal', async () => await import('../../core/dist/lean.js'))
-vi.mock('@aster-charts/core/internal/hit', async () => await import('../../core/dist/hit.js'))
-// (the canvas renderer and the signal loop are not mocked into their deferred forms: the opt-in module imports their modules itself,
+// (the canvas renderer, the hit index and the signal loop are not mocked into their deferred forms: the opt-in module imports their modules itself,
 // and a mock of either module would stand in for it there too)
 
 const { forEachVariant } = await import('./testing/variants')

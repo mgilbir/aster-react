@@ -105,7 +105,7 @@ const PARTS_VG = {
 const PART_MODULES = [
   'transform-agg', 'transform-window', 'transform-basic', 'transform-timeunit', 'time', 'time-format', 'locale-time', 'scale-calendar',
   'curves', 'color', 'interp-color', 'color-schemes', 'scale-warped', 'scale-classes',
-  'guide-legend', 'trellis', 'incremental-engine', 'selections', 'regex-screen', 'limits-meter', 'part-svgpath', 'scene-intersect', 'modify', 'timer', 'canvas', 'signals',
+  'guide-legend', 'trellis', 'incremental-engine', 'selections', 'regex-screen', 'limits-meter', 'hit', 'part-svgpath', 'scene-intersect', 'modify', 'timer', 'canvas', 'signals',
 ]
 /**
  * A chart that needs the families most charts never run: a time scale, an aggregate, a window and a stack, a step curve, a colour
@@ -748,6 +748,15 @@ const PATTERNS = [
       const plain = mount({ spec: ${lit(BAR_VG)} })
       out.plainSync = !!plain.querySelector('svg') && !plain.querySelector('#fb')
       out.afterPlain = loaded()
+      // (what reads the pointer: a tooltip loads the hit index, nothing else; limits load the limits part, nothing else)
+      const tip = mount({ spec: ${lit(BAR_VG)}, tooltip: true })
+      out.tipFallback = !!tip.querySelector('#fb')
+      await until(() => tip.querySelector('svg'))
+      out.afterTip = loaded()
+      const limited = mount({ spec: ${lit(BAR_VG)}, limits: { maxRows: 1000 } })
+      out.limitsFallback = !!limited.querySelector('#fb')
+      await until(() => limited.querySelector('svg'))
+      out.afterLimits = loaded()
       const legend = mount({ spec: ${lit(LEGEND_VG)} })
       out.legendFallback = !!legend.querySelector('#fb')
       await until(() => legend.querySelector('svg'))
@@ -782,19 +791,23 @@ const PATTERNS = [
       return out`,
     check: (r) => [
       [r.plainSync === true && r.afterPlain === '', 'a plain chart renders in the first commit and loads no part'],
-      [r.legendFallback === true && r.afterLegend === 'color,scales,legend,svgpath', 'a legend of a colour ramp: the fallback shows, then the colour part, the sequential scale, the legend builder and the path reader load, nothing else'],
+      [r.tipFallback === true && r.afterTip === 'hit', 'a tooltip: the fallback shows, then the hit index loads, nothing else'],
+      [r.limitsFallback === true && r.afterLimits === 'limits,hit', 'limits: the fallback shows, then the limits part loads, nothing else'],
+      [r.legendFallback === true && r.afterLegend === 'color,scales,legend,limits,svgpath,hit,signals', 'a legend of a colour ramp: the fallback shows, then the colour part, the sequential scale, the legend builder and the path reader load, nothing else'],
       [r.legendSame === true, 'and the legend chart is what the full engine draws'],
-      [r.partsFallback === true && r.afterParts === 'color,scales,legend,selections,svgpath,signals', 'a custom path, a selection test and a signal: their parts and the signal loop load (the regex screen does not: no limits)'],
+      [r.partsFallback === true && r.afterParts === 'color,scales,legend,selections,limits,svgpath,hit,signals', 'a custom path, a selection test and a signal: their parts, the signal loop and the hit index it picks with load (the regex screen does not: the limits loaded before are another chart\'s)'],
       [r.partsSame === true, 'and that chart is what the full engine draws'],
-      [r.canvasFallback === true && r.afterCanvas === 'color,scales,legend,selections,svgpath,canvas,signals', 'renderer="canvas": the fallback shows, then the canvas renderer loads'],
-      [r.rareFallback === true && r.afterRare === 'aggregate,window,reshape,time,curves,color,scales,legend,selections,svgpath,canvas,signals', 'a time scale, an aggregate, a window, a stack, a step curve, a colour ramp and a log scale: the fallback shows, then exactly their parts load'],
+      [r.canvasFallback === true && r.afterCanvas === 'color,scales,legend,selections,limits,svgpath,canvas,hit,signals', 'renderer="canvas": the fallback shows, then the canvas renderer loads'],
+      [r.rareFallback === true && r.afterRare === 'aggregate,window,reshape,time,curves,color,scales,legend,selections,limits,svgpath,canvas,hit,signals', 'a time scale, an aggregate, a window, a stack, a step curve, a colour ramp and a log scale: the fallback shows, then exactly their parts load'],
       [r.rareSame === true, 'and that chart is what the full engine draws'],
       [r.dataSync === true && r.afterData.includes('pulse') && r.dataRects === 3, 'new data is drawn at once, and the pulse path loads for the next change'],
     ],
-    modules: (m) => PART_MODULES.map((name) => {
-      const outs = outputsWith(m, 'core', name)
-      return [outs.length > 0 && outs.every((o) => !o.initial), `${name}: only in chunks loaded on demand`]
-    }),
+    modules: (m) => [
+      ...PART_MODULES.map((name) => {
+        const outs = outputsWith(m, 'core', name)
+        return [outs.length > 0 && outs.every((o) => !o.initial), `${name}: only in chunks loaded on demand`]
+      }),
+    ],
   },
   {
     name: 'react-chartstream',
@@ -823,8 +836,8 @@ const PATTERNS = [
       out.afterLegend = loaded()
       return out`,
     check: (r) => [
-      [r.plainDrawn === true && r.afterPlain === 'pulse,signals', 'a plain stream chart draws and loads only the stream\'s pulse path and the signal loop (a streamed chart is interactive), no legend, aggregate, time or colour part'],
-      [r.legendFallback === true && r.legendDrawn === true && r.afterLegend === 'color,scales,legend,pulse,svgpath,signals', 'a legend: the fallback shows, then the legend part loads on demand and the chart draws'],
+      [r.plainDrawn === true && r.afterPlain === 'pulse,hit,signals', 'a plain stream chart draws and loads only the stream\'s pulse path, the signal loop and the hit index (a streamed chart is interactive), no legend, aggregate, time or colour part'],
+      [r.legendFallback === true && r.legendDrawn === true && r.afterLegend === 'color,scales,legend,pulse,svgpath,hit,signals', 'a legend: the fallback shows, then the legend part loads on demand and the chart draws'],
     ],
     modules: (m) => [
       [!hasModule(m.contributing, 'react', 'worker') && !hasModule(m.contributing, 'react', 'useChartWorkerStream'), '<ChartStream> does not pull the worker hook (react/worker.js, react/useChartWorkerStream.js) and, through it, the synchronous engine'],

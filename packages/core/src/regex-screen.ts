@@ -40,6 +40,7 @@
  */
 
 import { TextTable } from './util.js'
+import { installPart, type EngineParts } from './engine-parts.js'
 import { activeMeter, limitViolation, REGEX_MAX_INPUT, REGEX_NS_PER_UNIT, REGEX_RUN_BUDGET_MS, type LimitMeter } from './limits.js'
 
 // --- character sets ---------------------------------------------------------------------------------
@@ -1207,3 +1208,10 @@ export function regexHazard(source: string, flags = '', subject = REGEX_MAX_INPU
   const shape = m.degree >= 2 ? `polynomial backtracking of degree ${m.degree}` : 'a run'
   return `${shape}: about ${ms < 10 ? ms.toFixed(1) : Math.round(ms)} ms on ${subject} characters, over the ${budgetMs} ms a run may take`
 }
+
+/**
+ * The screen as a part of the engine, put in its slot when this module runs (see engine-parts.ts and limits.ts, which refuses every
+ * pattern under limits without it): this module is the part's own.
+ */
+export const regexPart: EngineParts['regex'] = { regexModel }
+installPart('regex', regexPart)

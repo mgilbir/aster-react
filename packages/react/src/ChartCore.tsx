@@ -375,6 +375,10 @@ function ChartView({
   const addonError = useAddons(sceneOverride !== undefined || specError !== null ? null : specProp, urlData, {
     limits: limits != null, random: random != null, signals, canvas: requestedRenderer === 'canvas' ? canvasCap : undefined,
     eventLoop: loadLoop !== undefined ? { load: loadLoop, listeners: signalListeners != null || onSignal != null, always: sceneOverride !== undefined } : undefined,
+    // (the hit index, for whatever picks the item under the pointer: see `hitIndexFor` and its callers)
+    hit: interaction?.loadHit !== undefined
+      ? { load: interaction.loadHit, wanted: tooltip || renderTooltip != null || onPointSelect != null || onSelectionChange != null || sceneOverride !== undefined }
+      : undefined,
   })
   const stableLimits = useStableContent(limits)
   // The identity rule (see inputs.ts): JSON-shaped props by content, `data` by its datasets' row arrays, the functions of

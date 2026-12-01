@@ -3,14 +3,14 @@
  * given `limits`, every public entry that can open a limits scope carries it): the check of a `limits` object, the meter a scope
  * charges, the pre-flight walk of the spec and the check of the scene, and the regular-expression guard of a scope. Without `limits`
  * none of it runs: limits.ts opens no meter, and each of its checks is a test of the active scope. A scope opened while this part is
- * not loaded throws (`part('limits')`), so a budget is never skipped.
+ * not loaded throws (`part('limits')`), so a budget is never skipped. This module is the part's own: importing it fills the slot.
  */
 import {
   AsterLimitError, activeMeter, defaultNow, HARD_MAX_SPEC_DEPTH, HARD_MAX_SPEC_NODES, lastCopy, lastLiteral, limitViolation, over, overCeiling,
   REGEX_MAX_INPUT, REGEX_MAX_PATTERN, REGEX_NS_PER_UNIT, REGEX_RUN_BUDGET_MS,
   type Allotment, type Charges, type LimitClock, type LimitMeter, type SpecLimits,
 } from './limits.js'
-import { part } from './engine-parts.js'
+import { installPart, part, type EngineParts } from './engine-parts.js'
 import { dataInputOf, specList } from './spec-structure.js'
 import { ownGet } from './util.js'
 
@@ -543,3 +543,7 @@ export function openMeter(limits: SpecLimits): LimitMeter {
   validateLimits(limits)
   return new Meter(limits, createLimitClock(limits, defaultNow))
 }
+
+/** The part itself, put in its slot when this module runs (see engine-parts.ts and limits.ts, which opens no scope without it). */
+export const limitsPart: EngineParts['limits'] = { validateLimits, createLimitClock, openMeter, checkChartRegex, checkSpecLimits, checkSceneLimits, checkSvgLength }
+installPart('limits', limitsPart)

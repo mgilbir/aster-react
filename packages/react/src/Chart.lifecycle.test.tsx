@@ -5,9 +5,10 @@ import { renderToString } from 'react-dom/server'
 import { act } from 'react'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
-// Count hit-index builds without changing behaviour.
+// Count hit-index builds without changing behaviour. (The module of the index itself: the shells build it through its slot, which
+// part-hit.js fills from this module, as `@aster-charts/core/hit` exports it.)
 const hit = vi.hoisted(() => ({ builds: 0 }))
-vi.mock('@aster-charts/core/hit', async (importOriginal) => {
+vi.mock('../../core/dist/hit.js', async (importOriginal) => {
   const mod = await importOriginal<typeof import('@aster-charts/core/hit')>()
   return { ...mod, buildHitIndex: (...args: Parameters<typeof mod.buildHitIndex>) => { hit.builds++; return mod.buildHitIndex(...args) } }
 })
