@@ -2,9 +2,9 @@ import * as React from 'react'
 import type { RuntimeInput, SceneRoot, VgSpec } from '@aster-charts/core'
 import type { ChartSession } from '@aster-charts/core/dom'
 import { checkChartRows, checkSvgLength, createChartSession, renderSceneToSvg } from '@aster-charts/core/internal'
-import { normalizeSpecResult, useStableContent, useStableSpec, toError } from './spec.js'
+import { useStableContent, useStableSpec, toError } from './spec.js'
 import { useDataInput, useStableLogger, useStablePolicy } from './inputs.js'
-import { useAddons } from './addons.js'
+import { compileSpec, useAddons, useVegaLiteCheck } from './addons.js'
 import { acquireSpecData, isSpecDataWait, retainSpecData, type SpecDataOptions } from './specData.js'
 export { AsterUnstableLoadOptionError, resetSpecDataErrors } from './specData.js'
 
@@ -67,7 +67,9 @@ export function useChart(spec: VgSpec, options: UseChartOptions = {}): UseChartR
   const limits = input.limits
   // (normalized inside the guard: a value that is not a spec, a Vega-Lite spec without the compiler and a compile error are
   // the result's `error`, as an evaluation error is; see `normalizeSpecResult`)
-  const { spec: normalized, error: specError } = React.useMemo(() => normalizeSpecResult(stableSpec), [stableSpec])
+  // (a Vega-Lite spec waits for the compiler's check first, in a browser build, with the parts its compiled spec needs: useVegaLiteCheck)
+  const checkError = useVegaLiteCheck(stableSpec, input.urlData, { limits: limits != null, random: input.random != null, signals: input.signals })
+  const { spec: normalized, error: specError } = React.useMemo(() => (checkError !== null ? { spec: null, error: checkError } : compileSpec(stableSpec)), [stableSpec, checkError])
   // The opt-in add-ons the spec needs load before the first evaluation: the hook suspends meanwhile (a <Suspense> boundary
   // above shows its fallback), and an import that fails is the result's `error`.
   const addonError = useAddons(normalized, input.urlData, { limits: limits != null, random: input.random != null, signals: input.signals })

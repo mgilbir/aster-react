@@ -33,7 +33,8 @@ export const ChartWorkerStream = React.forwardRef<ChartWorkerStreamHandle, Chart
     const size = useSizeBatch(width, height)
     const stableLimits = useStableContent(limits)
     const initialInput = useInitialInput(spec, signals, view)
-    const vgSpec = useNormalizedSpec(spec)
+    // (the engine of a worker stream carries every part: the wait for a Vega-Lite spec's check loads nothing else)
+    const vgSpec = useNormalizedSpec(spec, undefined, null)
     const stream = useChartWorkerStream(vgSpec, {
       ...streamOptions,
       serialize: false,

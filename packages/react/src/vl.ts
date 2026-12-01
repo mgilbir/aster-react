@@ -13,11 +13,14 @@
  * Worker hosts must import it in the *worker* entry as well, because the
  * compilation happens there.
  */
-import { compile } from '@aster-charts/vl'
+import { compile, loadVlCheck, vlCheckLoaded } from '@aster-charts/vl/internal'
 import type { VgSpec } from '@aster-charts/core'
 import { registerVegaLiteCompiler } from './vl-registry.js'
+import { withShellWait } from './vl-wait.js'
 
-registerVegaLiteCompiler((spec) => compile(spec as never) as VgSpec)
+// (in a browser build the compiler's check, most of its size, is not in this module's graph: the shells load it before they compile,
+// as they load the parts of the engine, and `@aster-charts/react/vl/all` puts it in the bundle; elsewhere it is always loaded)
+registerVegaLiteCompiler((spec) => compile(spec as never) as VgSpec, withShellWait({ loaded: vlCheckLoaded, load: loadVlCheck }))
 
 export { compile }
 export { isVegaLiteSpec, normalizeChartSpec } from './spec.js'

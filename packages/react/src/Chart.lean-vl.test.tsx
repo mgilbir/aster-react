@@ -1,0 +1,260 @@
+// @vitest-environment jsdom
+/**
+ * Vega-Lite as a browser build runs it: `@aster-charts/vl/internal` under the `browser` export condition, without the compiler's check
+ * (validate.ts, schema.ts and its table: most of the compiler's size), and `@aster-charts/core/internal` without the parts of the
+ * engine most charts never run. The mocks point the subpaths at the browser variants; the slots are emptied before each test, as a
+ * page starts.
+ *
+ * What must hold: the check runs on every spec before anything is drawn, as it does with the check bundled: a chart waits for it
+ * (Suspense) and then draws exactly what it draws with everything loaded, or refuses with exactly the same error; a chart whose
+ * compiled spec needs parts of the engine waits ONCE, for the check and the parts together, and the spec is compiled once; an empty
+ * slot refuses, it never lets a spec through unchecked; `preloadParts(['vlcheck'])` and `@aster-charts/react/vl/all` leave nothing to
+ * wait for; the worker paths load the check themselves.
+ */
+import * as React from 'react'
+import { act } from 'react'
+import { createRoot } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { VgSpec } from '@aster-charts/core'
+
+/** How many times the shells handed `React.use` a promise that had not settled: each is one suspension of the chart. */
+const waits = vi.hoisted(() => ({ count: 0 }))
+vi.mock('react', async (importOriginal) => {
+  const R = await importOriginal<typeof import('react')>()
+  const use = ((p: unknown) => {
+    const t = p as { then?: unknown; status?: string }
+    if (t !== null && typeof t === 'object' && typeof t.then === 'function' && t.status !== 'fulfilled' && t.status !== 'rejected') waits.count++
+    return R.use(p as never)
+  }) as typeof R.use
+  return { ...R, default: { ...R, use }, use }
+})
+vi.mock('@aster-charts/core/internal', async () => await import('../../core/dist/lean.js'))
+vi.mock('@aster-charts/core/internal/hit', async () => await import('../../core/dist/hit.js'))
+vi.mock('@aster-charts/core/internal/signals', async () => ({
+  loadSignalsPart: async () => (await import('../../core/dist/part-signals.js')).loadSignalsPart(),
+}))
+vi.mock('@aster-charts/core/internal/canvas', async (importOriginal) => ({
+  loadCanvasPart: async () => (await importOriginal<{ loadCanvasPart: () => Promise<void> }>()).loadCanvasPart(),
+}))
+// (the compiler without its check, and the loader that fetches it: what `@aster-charts/react/vl` resolves to in a browser build)
+vi.mock('@aster-charts/vl/internal', async () => await import('../../vl/dist/lean.js'))
+
+const { Chart } = await import('./Chart')
+const { useChartWorker, createWorkerDispatcher } = await import('./worker-impl')
+const { preloadParts } = await import('./preload')
+await import('./vl')
+const { registerVegaLiteCompiler } = await import('./vl-registry')
+const { withShellWait } = await import('./vl-wait')
+const { ENGINE_PARTS, loadParts, partLoaded, withdrawParts } = await import('@aster-charts/core/internal')
+const { compile, loadVlCheck, vlCheckLoaded, withdrawVlCheck } = await import('@aster-charts/vl/internal')
+const { loadCanvasPart } = await vi.importActual<{ loadCanvasPart: () => Promise<void> }>('@aster-charts/core/internal/canvas')
+const { loadSignalsPart } = await import('@aster-charts/core/internal/signals')
+
+const SPEC_PARTS = ENGINE_PARTS.filter((p) => p !== 'canvas' && p !== 'signals')
+/** The compiler as `@aster-charts/react/vl` registers it. */
+const registerLean = (): void => registerVegaLiteCompiler((spec) => compile(spec as never) as VgSpec, withShellWait({ loaded: vlCheckLoaded, load: loadVlCheck }))
+
+/** A Vega-Lite chart whose compiled spec needs parts of the engine (a time unit, an aggregate, a monotone curve, a legend). */
+const LINES = (title = 'Lines'): VgSpec => ({
+  $schema: 'https://vega.github.io/schema/vega-lite/v6.json',
+  title, width: 240, height: 120,
+  data: { values: Array.from({ length: 24 }, (_, i) => ({ d: Date.UTC(2021, i % 12, 1 + (i % 3)), g: ['a', 'b'][i % 2], v: (i * 7) % 13 })) },
+  mark: { type: 'line', interpolate: 'monotone' },
+  encoding: {
+    x: { field: 'd', type: 'temporal', timeUnit: 'yearmonth' },
+    y: { aggregate: 'sum', field: 'v', type: 'quantitative' },
+    color: { field: 'g', type: 'nominal' },
+  },
+} as unknown as VgSpec)
+/** A Vega-Lite chart that needs no part of the engine (unstacked bars): only the check is loaded for it. */
+const BARS: VgSpec = {
+  $schema: 'https://vega.github.io/schema/vega-lite/v6.json',
+  width: 200, height: 100,
+  data: { values: [{ c: 'a', v: 3 }, { c: 'b', v: 5 }] },
+  mark: 'bar',
+  encoding: { x: { field: 'c', type: 'nominal' }, y: { field: 'v', type: 'quantitative', stack: null } },
+} as unknown as VgSpec
+/** What the schema refuses (`mark.colour` is no property of a mark), and what the hand-kept check refuses (a time unit's maxbins). */
+const SCHEMA_REFUSED: VgSpec = { ...BARS, mark: { type: 'bar', colour: 'red' } } as unknown as VgSpec
+const HAND_REFUSED: VgSpec = { ...BARS, encoding: { x: { field: 'c', type: 'temporal', timeUnit: { unit: 'year', maxbins: 3 } } } } as unknown as VgSpec
+
+const settle = async (): Promise<void> => {
+  for (const p of pending.splice(0)) await p
+  for (let i = 0; i < 25; i++) await act(async () => { await new Promise((r) => setTimeout(r, 20)) })
+}
+const fallback = <i id="fb" />
+let roots: Array<{ unmount(): void }> = []
+const pending: Array<PromiseLike<void>> = []
+function mount(el: React.ReactElement): HTMLDivElement {
+  const c = document.createElement('div')
+  document.body.appendChild(c)
+  const root = createRoot(c)
+  roots.push(root)
+  pending.push(act(() => { root.render(<React.Suspense fallback={fallback}>{el}</React.Suspense>) }) as unknown as PromiseLike<void>)
+  return c
+}
+async function unmountAll(): Promise<void> {
+  for (const p of pending.splice(0)) await p
+  act(() => { for (const r of roots) r.unmount() })
+  roots = []
+  document.body.innerHTML = ''
+}
+/** Everything loaded: the check and every part. */
+async function full(): Promise<void> { await loadVlCheck(); await loadParts(SPEC_PARTS); await loadCanvasPart(); await loadSignalsPart() }
+/** What `el` shows with everything loaded, as markup. */
+async function drawnWithEverything(el: React.ReactElement): Promise<string> {
+  await full()
+  const c = mount(el)
+  await settle()
+  const html = c.innerHTML
+  await unmountAll()
+  return html
+}
+/** The error a chart reports, with everything loaded. */
+async function reportedWithEverything(spec: VgSpec): Promise<string> {
+  await full()
+  const errors: string[] = []
+  mount(<Chart spec={spec} width={200} height={100} onError={(e) => errors.push(e.message)} />)
+  await settle()
+  await unmountAll()
+  expect(errors).toHaveLength(1)
+  return errors[0]!
+}
+/** The page as it starts: no check, no part. */
+function fresh(): void { withdrawVlCheck(); withdrawParts(ENGINE_PARTS); waits.count = 0 }
+
+beforeEach(fresh)
+afterEach(async () => { await unmountAll(); await full() })
+
+describe('Vega-Lite on the lean compiler', () => {
+  it('the lean compiler refuses every spec until the check is loaded, with the error that says so, and compiles once it is', async () => {
+    expect(vlCheckLoaded()).toBe(false)
+    expect(() => compile(BARS as never)).toThrow(/the Vega-Lite check is not loaded, so no Vega-Lite spec is compiled/)
+    // (a spec the check would refuse is refused for the missing check, never compiled unchecked)
+    expect(() => compile(SCHEMA_REFUSED as never)).toThrow(/the Vega-Lite check is not loaded/)
+    await loadVlCheck()
+    expect(vlCheckLoaded()).toBe(true)
+    expect(compile(BARS as never)).toHaveProperty('marks')
+  })
+
+  it('a chart waits for the check and the parts its compiled spec needs in ONE wait, compiles the spec once, then draws what it draws with everything', async () => {
+    const expected = await drawnWithEverything(<Chart spec={LINES()} width={240} height={120} />)
+    expect(expected).toContain('<svg')
+    fresh()
+    let compiles = 0
+    registerVegaLiteCompiler((spec) => { compiles++; return compile(spec as never) as VgSpec }, withShellWait({ loaded: vlCheckLoaded, load: loadVlCheck }))
+    try {
+      const c = mount(<Chart spec={LINES()} width={240} height={120} />)
+      expect(c.innerHTML).toBe('<i id="fb"></i>')
+      await settle()
+      expect(vlCheckLoaded()).toBe(true)
+      expect(ENGINE_PARTS.filter(partLoaded)).toEqual(expect.arrayContaining(['time', 'aggregate', 'curves', 'legend']))
+      expect(c.innerHTML).toBe(expected)
+      expect(waits.count).toBe(1)
+      expect(compiles).toBe(1)
+    } finally {
+      registerLean()
+    }
+  })
+
+  it('a chart that needs no part waits for the check alone, and a second chart on the page waits for nothing', async () => {
+    const expected = await drawnWithEverything(<Chart spec={BARS} width={200} height={100} />)
+    fresh()
+    const c = mount(<Chart spec={BARS} width={200} height={100} />)
+    expect(c.innerHTML).toBe('<i id="fb"></i>')
+    await settle()
+    expect(c.innerHTML).toBe(expected)
+    expect(ENGINE_PARTS.filter(partLoaded)).toEqual([])
+    expect(waits.count).toBe(1)
+    const again = mount(<Chart spec={{ ...BARS }} width={200} height={100} />)
+    expect(again.innerHTML).toBe(expected)
+    expect(waits.count).toBe(1)
+  })
+
+  it('a spec the check refuses is refused after the wait with exactly the error it gets with the check bundled, and nothing is drawn', async () => {
+    for (const spec of [SCHEMA_REFUSED, HAND_REFUSED]) {
+      const expected = await reportedWithEverything(spec)
+      expect(expected).toMatch(/^\[aster\/vl\] /)
+      fresh()
+      const errors: string[] = []
+      const c = mount(<Chart spec={spec} width={200} height={100} onError={(e) => errors.push(e.message)} />)
+      await settle()
+      expect(errors).toEqual([expected])
+      expect(c.querySelector('.mark-rect path, .mark-rect rect')).toBeNull()
+      await unmountAll()
+    }
+  })
+
+  it('a failed import of the check is the chart\'s error: the spec is not compiled unchecked', async () => {
+    let compiles = 0
+    registerVegaLiteCompiler((spec) => { compiles++; return compile(spec as never) as VgSpec }, withShellWait({ loaded: vlCheckLoaded, load: () => Promise.reject(new Error('network down')) }))
+    try {
+      const errors: string[] = []
+      const c = mount(<Chart spec={BARS} width={200} height={100} onError={(e) => errors.push(e.message)} />)
+      await settle()
+      expect(errors).toEqual(['network down'])
+      expect(compiles).toBe(0)
+      expect(c.querySelector('.mark-rect')).toBeNull()
+    } finally {
+      registerLean()
+    }
+  })
+
+  it('preloadParts([\'vlcheck\']) loads the check ahead of time, after which a chart that needs no part renders in its first commit', async () => {
+    const expected = await drawnWithEverything(<Chart spec={BARS} width={200} height={100} />)
+    fresh()
+    await preloadParts(['vlcheck'])
+    expect(vlCheckLoaded()).toBe(true)
+    expect(ENGINE_PARTS.filter(partLoaded)).toEqual([])
+    const c = mount(<Chart spec={BARS} width={200} height={100} />)
+    expect(c.innerHTML).toBe(expected)
+    expect(waits.count).toBe(0)
+    // every part when no names are given, the check included
+    fresh()
+    await preloadParts()
+    expect(vlCheckLoaded()).toBe(true)
+  })
+
+  it('@aster-charts/react/vl/all puts the check in its slot', async () => {
+    expect(vlCheckLoaded()).toBe(false)
+    await import('../../vl/dist/lean-all.js')
+    expect(vlCheckLoaded()).toBe(true)
+  })
+
+  it('useChartWorker without a Worker loads the check itself, and draws what it draws with the check loaded', async () => {
+    const results: Array<{ svg: string | null; error: Error | null }> = []
+    function Probe(): null {
+      const r = useChartWorker(BARS, { worker: null, width: 200, height: 100 })
+      React.useEffect(() => { if (!r.pending) results.push({ svg: r.svg, error: r.error }) })
+      return null
+    }
+    await full()
+    mount(<Probe />)
+    await settle()
+    const expected = results.at(-1)!
+    expect(expected.error).toBeNull()
+    await unmountAll()
+    // (only the check is out: the worker paths run the whole engine, whose entry fills every part's slot)
+    withdrawVlCheck()
+    results.length = 0
+    mount(<Probe />)
+    await settle()
+    expect(vlCheckLoaded()).toBe(true)
+    expect(results.at(-1)).toEqual(expected)
+  })
+
+  it('the worker dispatcher loads the check for a Vega-Lite message before it answers it', async () => {
+    await full()
+    const answers: unknown[] = []
+    const streams = new Map()
+    createWorkerDispatcher(streams, (r) => answers.push(r))({ id: 1, spec: BARS, input: { width: 200, height: 100 } })
+    const expected = answers[0] as { svg?: string }
+    expect(expected.svg).toContain('<svg')
+    withdrawVlCheck()
+    answers.length = 0
+    createWorkerDispatcher(streams, (r) => answers.push(r))({ id: 2, spec: BARS, input: { width: 200, height: 100 } })
+    expect(answers).toEqual([])
+    await settle()
+    expect(answers).toEqual([{ ...expected, id: 2 }])
+  })
+})

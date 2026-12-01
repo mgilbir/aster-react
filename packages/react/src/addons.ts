@@ -22,7 +22,8 @@ import {
   loadAddonsFor as leanLoadAddonsFor, checkUrlData, loadAddons, loadParts, notLoaded, partLoaded, partsNotLoaded, setUpShell, specNeeds,
   type AddonName, type EnginePart, type PartOptions, type SpecNeeds,
 } from '@aster-charts/core/internal'
-import { toError } from './spec.js'
+import { isVegaLiteSpec, normalizeSpecResult, toError, type NormalizedSpec } from './spec.js'
+import { pendingVegaLiteCheck, takeCompiled } from './vl-registry.js'
 
 /**
  * One promise per set of add-ons and parts: what resolves to `null` (loaded) or the error that stopped it. A load that succeeded is
@@ -72,33 +73,66 @@ export function useAddons(spec: VgSpec | null, urlData?: UrlDataMode, input?: Ad
   setUpShell()
   const limits = input?.limits === true
   const random = input?.random === true
-  const canvas = input?.canvas
-  const eventLoop = input?.eventLoop
   // (of the host's signal values only those that are not numbers matter to the walk, by name: a cheap key, read each render)
   const textual = nonNumericSignals(input?.signals)
   // what the spec needs is a walk of the spec: once per spec, not once per render (a signal event re-renders the chart often)
-  const needed = React.useMemo((): SpecNeeds | Error => {
-    if (spec === null) return NOTHING
-    try {
-      checkUrlData(spec, urlData)
-      const options: PartOptions = { urlData, limits, random, ...(textual ? { signals: Object.fromEntries(textual.split('\u0001').map((n) => [n, ''])) } : {}) }
-      return specNeeds(spec, options)
-    } catch (e) {
-      return toError(e)
-    }
-  }, [spec, urlData, limits, random, textual])
+  const needed = React.useMemo((): SpecNeeds | Error => (spec === null ? NOTHING : needsOf(spec, urlData, limits, random, textual)), [spec, urlData, limits, random, textual])
+  const load = toLoad(needed, input)
+  if (load instanceof Error) return load
+  // `React.use` is called on EVERY render, with a promise React already knows is fulfilled when nothing is left to load. A render that
+  // suspended here is replayed by React once its promise settles; by then the part may be loaded, and a replay that skipped `use` would
+  // call the hooks after this one in other slots than the attempt it replays ("Update hook called on initial render").
+  return React.use(load === null ? NOTHING_TO_LOAD : settle(...load))
+}
+
+/** What a spec needs (`specNeeds`), or the error that refuses it first (`checkUrlData`). */
+function needsOf(spec: VgSpec, urlData: UrlDataMode | undefined, limits: boolean, random: boolean, textual: string): SpecNeeds | Error {
+  try {
+    checkUrlData(spec, urlData)
+    const options: PartOptions = { urlData, limits, random, ...(textual ? { signals: Object.fromEntries(textual.split('\u0001').map((n) => [n, ''])) } : {}) }
+    return specNeeds(spec, options)
+  } catch (e) {
+    return toError(e)
+  }
+}
+
+/** What of `needed` is still to load (the arguments of `settle`), `null` when nothing is, or the error that refused the spec. */
+function toLoad(needed: SpecNeeds | Error, input: AddonInput | undefined): Parameters<typeof settle> | Error | null {
   if (needed instanceof Error) return needed
+  const canvas = input?.canvas
+  const eventLoop = input?.eventLoop
   const addons = notLoaded(needed.addons)
   const parts = partsNotLoaded(needed.parts)
   const loadCanvas = canvas !== undefined && !partLoaded('canvas') ? canvas.load : undefined
   const loadLoop = eventLoop !== undefined && (needed.eventLoop || eventLoop.listeners || eventLoop.always === true) && !partLoaded('signals') ? eventLoop.load : undefined
-  // `React.use` is called on EVERY render, with a promise React already knows is fulfilled when nothing is left to load. A render that
-  // suspended here is replayed by React once its promise settles; by then the part may be loaded, and a replay that skipped `use` would
-  // call the hooks after this one in other slots than the attempt it replays ("Update hook called on initial render").
-  return React.use(addons.length === 0 && parts.length === 0 && loadCanvas === undefined && loadLoop === undefined
-    ? NOTHING_TO_LOAD
-    : settle(addons, parts, loadCanvas, loadLoop))
+  return addons.length === 0 && parts.length === 0 && loadCanvas === undefined && loadLoop === undefined ? null : [addons, parts, loadCanvas, loadLoop]
 }
+
+/**
+ * Make sure the Vega-Lite check is loaded before a Vega-Lite spec is compiled (`@aster-charts/react/vl` registers a compiler whose
+ * check a browser build loads on demand: see `VegaLiteCheck` in vl-registry.ts). Returns `null` at once when there is nothing to load
+ * (a Vega spec, a check already loaded, no compiler registered: compiling then reports the missing import), the error when its import
+ * failed (the chart's error, as for an add-on); suspends while it loads. The wait itself is `@aster-charts/react/vl`'s (vl-wait.ts), so
+ * that an app without Vega-Lite carries none of it: it also compiles the spec and loads the parts of the engine the compiled spec needs,
+ * what `useAddons` will ask for given `urlData` and `input`, so a chart waits once; `compileSpec` then takes that compile.
+ */
+export function useVegaLiteCheck(spec: unknown, urlData?: UrlDataMode, input?: AddonInput | null): Error | null {
+  const check = pendingVegaLiteCheck()
+  return React.use(check?.wait !== undefined && isVegaLiteSpec(spec) ? check.wait(spec as VgSpec, urlData, input) : NOTHING_TO_LOAD)
+}
+
+/** `normalizeSpecResult(spec)`, or the compile `useVegaLiteCheck`'s wait did for it. */
+export const compileSpec = (spec: unknown): NormalizedSpec => takeCompiled(spec) ?? normalizeSpecResult(spec)
+
+/**
+ * The add-ons and parts `useAddons` would load for `spec` with these inputs, loading (the settled promise `useAddons` will meet), or
+ * `null` when there is nothing to load or the spec is refused (`useAddons` reports the refusal).
+ */
+export function loadNeeded(spec: VgSpec, urlData: UrlDataMode | undefined, input: AddonInput | undefined): Promise<Error | null> | null {
+  const load = toLoad(needsOf(spec, urlData, input?.limits === true, input?.random === true, nonNumericSignals(input?.signals)), input)
+  return load instanceof Error || load === null ? null : settle(...load)
+}
+
 /** The names of the host's signal values that are not numbers (nor booleans, null or undefined), joined: '' when there are none. */
 function nonNumericSignals(signals: Readonly<Record<string, unknown>> | undefined): string {
   if (!signals) return ''

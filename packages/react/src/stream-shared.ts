@@ -5,11 +5,12 @@
  * engine); `scripts/check-bundle-shaking.mjs` (pattern `react-chartstream`) pins that.
  */
 import * as React from 'react'
-import type { DataPulse, SceneRoot, StreamBatch, StreamFlush, StreamStats, VgSpec } from '@aster-charts/core'
+import type { DataPulse, SceneRoot, StreamBatch, StreamFlush, StreamStats, UrlDataMode, VgSpec } from '@aster-charts/core'
 import type { ChartProps } from './Chart.js'
 import type { ChartStreamInput } from './chart-types.js'
 import { positionalScales, viewToDomainRaw } from './interaction.js'
-import { normalizeSpecResult, useStableSpec } from './spec.js'
+import { useStableSpec } from './spec.js'
+import { compileSpec, useVegaLiteCheck, type AddonInput } from './addons.js'
 import type { StreamFlushFailureInfo } from './useChartStream.js'
 
 /**
@@ -188,10 +189,13 @@ export function useReportOnce(
  * The Vega spec a stream component's spec is, compiled once per change of its content: the stream hook and the chart the stream
  * draws into both take it, so a Vega-Lite spec is compiled once and not by each of them.
  */
-export function useNormalizedSpec(spec: VgSpec): VgSpec {
+export function useNormalizedSpec(spec: VgSpec, urlData?: UrlDataMode, input?: AddonInput | null): VgSpec {
   const stable = useStableSpec(spec)
+  // (a Vega-Lite spec waits for the compiler's check first, in a browser build, with the parts the stream will need: useVegaLiteCheck.
+  // A failed import is the stream hook's to report: it meets the same settled wait)
+  const checkError = useVegaLiteCheck(stable, urlData, input)
   // (a spec that does not normalize is handed on as it is: the stream hook normalizes it inside its guard and reports the error
   // through `error` / `onStreamError`)
-  return React.useMemo(() => normalizeSpecResult(stable).spec ?? stable, [stable])
+  return React.useMemo(() => (checkError !== null ? stable : compileSpec(stable).spec ?? stable), [stable, checkError])
 }
 

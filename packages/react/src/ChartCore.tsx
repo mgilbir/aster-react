@@ -14,8 +14,8 @@ import {
   consoleLogger,
   checkChartRows, shareRowWatch, sceneScaleMap,
 } from '@aster-charts/core/internal'
-import { isPromiseLike, normalizeSpecResult, useChartEpoch, useStableContent, useStableSpecRows, toError } from './spec.js'
-import { useAddons } from './addons.js'
+import { isPromiseLike, useChartEpoch, useStableContent, useStableSpecRows, toError } from './spec.js'
+import { compileSpec, useAddons, useVegaLiteCheck, type AddonInput } from './addons.js'
 import { useUrlData } from './urlData.js'
 import { validateDataChanges } from './dataChanges.js'
 import { SCALE_INFO_KEY, scalesFromSerialized, type SerializedScale } from './serialScales.js'
@@ -269,6 +269,20 @@ function AsyncChart({ spec, chartRef, ...props }: Omit<ChartCoreProps, 'spec'> &
     : <SpecChart {...props} spec={settled.value} chartRef={chartRef} />
 }
 
+/**
+ * What `useAddons` is asked to load for a chart of these props, besides its spec's needs: ChartView asks with it, and SpecChart's wait
+ * for the Vega-Lite check loads the same in the same wait (useVegaLiteCheck). The props as the chart was given them: `renderer` and
+ * `interactive` default as ChartView's destructuring defaults them.
+ */
+function chartAddonInput(p: Pick<ChartCoreProps, 'limits' | 'random' | 'signals' | 'renderer' | 'canvas' | 'interactive' | 'interaction' | 'signalListeners' | 'onSignal' | 'sceneOverride'>): AddonInput {
+  const interactive = p.interactive === undefined ? true : p.interactive
+  const loadLoop = interactive && p.interaction?.loadSignals !== undefined ? p.interaction.loadSignals : undefined
+  return {
+    limits: p.limits != null, random: p.random != null, signals: p.signals, canvas: (p.renderer === undefined ? 'svg' : p.renderer) === 'canvas' ? p.canvas : undefined,
+    eventLoop: loadLoop !== undefined ? { load: loadLoop, listeners: p.signalListeners != null || p.onSignal != null, always: p.sceneOverride !== undefined } : undefined,
+  }
+}
+
 /** What a chart shows while its spec cannot be evaluated (see `SpecChart`): no data, no marks, no signals. */
 const NO_SPEC: VgSpec = Object.freeze({}) as VgSpec
 
@@ -287,9 +301,12 @@ function SpecChart({ spec: rawSpec, loadError, chartRef, ...props }: Omit<ChartC
   // Content-stable: a parent that rebuilds an inline spec literal every render
   // neither recompiles (Vega-Lite) nor re-evaluates.
   const stableSpec = useStableSpecRows(rawSpec as VgSpec)
+  // (a Vega-Lite spec waits for the compiler's check, in a browser build, and for the parts of the engine its compiled spec needs in the
+  // same wait: see useVegaLiteCheck. A rejected spec promise compiles nothing)
+  const checkError = useVegaLiteCheck(loadError !== undefined ? null : stableSpec, props.urlData, props.sceneOverride !== undefined ? null : chartAddonInput(props))
   const normalized = React.useMemo(
-    () => (loadError !== undefined ? { spec: null, error: loadError } : normalizeSpecResult(stableSpec)),
-    [stableSpec, loadError],
+    () => (loadError !== undefined ? { spec: null, error: loadError } : checkError !== null ? { spec: null, error: checkError } : compileSpec(stableSpec)),
+    [stableSpec, loadError, checkError],
   )
   const spec = normalized.spec ?? NO_SPEC
   // Focus inside the chart when its spec changes to another chart: the old chart's DOM goes, the new one takes the focus.
@@ -371,11 +388,9 @@ function ChartView({
   // With `urlData="refuse"` a spec with a url dataset is refused here, before any add-on is imported.
   // (and the parts of the engine it needs: the legend builder, the canvas renderer for renderer="canvas"... see `useAddons`)
   // (and the signal event loop of an interactive chart that binds it: see the binding below, and `useAddons`)
-  const loadLoop = interactive && interaction?.loadSignals !== undefined ? interaction.loadSignals : undefined
-  const addonError = useAddons(sceneOverride !== undefined || specError !== null ? null : specProp, urlData, {
-    limits: limits != null, random: random != null, signals, canvas: requestedRenderer === 'canvas' ? canvasCap : undefined,
-    eventLoop: loadLoop !== undefined ? { load: loadLoop, listeners: signalListeners != null || onSignal != null, always: sceneOverride !== undefined } : undefined,
-  })
+  const addonError = useAddons(sceneOverride !== undefined || specError !== null ? null : specProp, urlData, chartAddonInput({
+    limits, random, signals, renderer: requestedRenderer, canvas: canvasCap, interactive, interaction, signalListeners, onSignal, sceneOverride,
+  }))
   const stableLimits = useStableContent(limits)
   // The identity rule (see inputs.ts): JSON-shaped props by content, `data` by its datasets' row arrays, the functions of
   // `urlPolicy` through a latest-ref. A parent that rebuilds them as literals on every render changes nothing.
