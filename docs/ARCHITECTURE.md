@@ -392,7 +392,7 @@ Because heavy feature areas are only used by a small fraction of specs, they are
 - **In React.** The React wait is a Suspense wait (`React.use`), like an async `spec` and `useSpecData`: `<Chart>`, `<SvgChart>`, `useChart`, `useChartStream`, `<ChartStream>` and the worker hooks suspend until the add-ons are there (a `<Suspense fallback>` above the chart shows something meanwhile; with none the new root commits when the chart is ready; to keep an existing chart on screen while a changed spec's add-on loads, update inside `startTransition`), render the same document the static path renders, and report a failed import through `onError` / the hook's `error`, once. A spec that needs no add-on never suspends and imports nothing, and an app that imported the add-on itself never loads it twice.
 - **Synchronous entry points.** The synchronous entry points (`renderSpec`, `renderChartToStaticMarkup`, `hydrateChart`) cannot wait and keep the actionable error; `loadAddonsFor(spec)` is the awaitable step for them. Server rendering: `renderToPipeableStream` and `renderToReadableStream` wait for the import and send the chart; `renderToString` renders the `<Suspense>` fallback (the client renders the chart), so `await loadAddonsFor(spec)` (or a static `import '@aster-charts/core/geo'` in the server entry) before it, and before `renderChartToStaticMarkup` and `hydrateChart`.
 - **In a worker** the entry (`@aster-charts/react/worker-entry`) imports what a message's spec needs before it handles it, in arrival order; the main-thread fallbacks of the worker hooks wait the same way.
-- **Vega-Lite.** The Vega-Lite compiler stays an explicit import (`@aster-charts/react/vl`).
+- **Vega-Lite.** The Vega-Lite compiler stays an explicit import (`@aster-charts/react/vl`); its check loads on demand in a browser build ([below](#the-vega-lite-check-loads-like-a-part)).
 - **Data.** Data is never fetched on its own: a `url` dataset is still resolved by `loadSpecData` / `useSpecData` (a fetch is the host's decision, under its URL policy), only the readers for its format load by themselves. The one exception is the host's explicit ask: `<Chart urlLoad={{ ... }}>` (`urlData.ts`) runs `loadSpecData` itself under the options it is given, outside evaluation (the engine stays synchronous), and again whenever `datasetUrls` over the chart's signals differs from the urls it loaded; the spec it evaluates is the one whose url datasets hold the loaded rows (`emptyUrlData` before the first).
 - **Bundles.** Bundlers split the add-ons into chunks fetched on demand; the bundle budget counts what loads up front.
 
@@ -459,6 +459,36 @@ Their callers read them from slots (`engine-parts.ts`) instead of importing them
   exactly the named parts, a spec swap waiting once, the canvas, new data, hydration, a planted detection miss refused, `preloadParts`);
   `Chart.lean-all.test.tsx` (the opt-in import: no chart waits); the `core-parts`, `react-lean` and `react-lean-all` patterns of the
   bundle-shaking gate.
+
+### The Vega-Lite check loads like a part
+
+`@aster-charts/vl` checks every spec before it compiles it: `validateSpec` (`validate.ts`: the hand-kept list of what Aster does not
+implement), which ends with the Vega-Lite JSON schema's verdict (`schema.ts` over the generated `schema-table.ts`). That check is most of
+the compiler's size, and since 2026-12-01 a browser build loads it on demand, the way the shells load the parts of the engine
+([ADR 0011](adr/0011-engine-parts-load-on-demand-in-browser-builds.md), amendment of 2026-12-01).
+
+- **A slot.** The compiler reads the check from a slot (`check-slot.ts`: `validateSpec`, `validateGeoUnit`, `isLiteralValue`); an empty
+  slot throws (`[aster/vl] the Vega-Lite check is not loaded, so no Vega-Lite spec is compiled`), so a missed load refuses the spec and
+  never compiles one unchecked. What the compile itself needs of the check's helpers (a `timeUnit`'s reading, the refusal helpers) is
+  `validate-base.ts`, in every build.
+- **Two entries.** `@aster-charts/vl` imports `part-check.ts`, which fills the slot: `compile` works synchronously wherever it is imported.
+  `@aster-charts/vl/internal` (internal), which `@aster-charts/react/vl` imports, resolves under the `browser` condition to `lean.ts`,
+  the compiler with the slot empty and `loadVlCheck()` to fill it, and anywhere else to `lean-full.ts`, which fills it.
+- **The wait.** `@aster-charts/react/vl` registers the compiler with its check's loader (`vl-registry.ts`). Before a shell compiles a
+  spec `isVegaLiteSpec` calls Vega-Lite, `useVegaLiteCheck` (`addons.ts`) suspends while the check loads; the same wait then compiles
+  the spec and loads the parts of the engine its compiled spec needs (what `useAddons` will ask for), so a chart waits once, and the
+  compile is handed to the render that resumes, not done again. `<Chart>`, `<SvgChart>`, `useChart`, `useChartStream`, `<ChartStream>`
+  and the worker stream hook wait this way; `useChartWorker`'s fallback without a Worker, and the worker entry, load it before they
+  handle the request (`handleWorkerMessageWithAddons`). A failed import is the chart's error.
+- **No wait.** `import '@aster-charts/react/vl/all'` instead of `/vl` bundles the check up front (`@aster-charts/vl/internal/all`), and
+  `preloadParts(['vlcheck'])` (or `preloadParts()`) fetches it ahead of time. `@aster-charts/react/all` stays the engine's parts: it
+  does not bring the Vega-Lite check into a Vega-only app. The synchronous calls (`renderChartToStaticMarkup`, `hydrateChart`, `compile`
+  of `@aster-charts/react/vl`) need the check loaded in a browser build, as they need the add-ons, and throw the error above otherwise.
+- Tests: `packages/react/src/Chart.lean-vl.test.tsx` (the browser variants: one wait for the check and the parts, one compile, the
+  same chart and the same refusals as the full compiler, a failed import, `preloadParts`, `/vl/all`, the worker paths);
+  `parts-needed.test.ts` and its gallery twin (the check is named for every Vega-Lite spec, which the compiler reads it for, and for
+  no Vega spec); the `react-lean-vl` and `react-lean-vl-all` patterns of `scripts/check-bundle-shaking.mjs` (the check's modules only in
+  chunks loaded on demand, or up front with `/vl/all`).
 
 ## Internal plumbing (not public API)
 

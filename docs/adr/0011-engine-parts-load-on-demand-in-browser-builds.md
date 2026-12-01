@@ -60,3 +60,26 @@ one synchronous module graph. ADR 0008 had already accepted that a chart may wai
 - `scripts/check-bundle-shaking.mjs`: `react-lean` (a plain chart loads no part; a legend, a custom path, a canvas load theirs from
   chunks the entry does not contain), `react-lean-all`, `react-chartstream`.
 - The mechanism in detail: [ARCHITECTURE.md](../ARCHITECTURE.md#the-parts-of-the-engine-most-charts-never-run).
+
+## Amendments
+
+*2026-12-01: the Vega-Lite check is a part too (maintainer's decision of 2026-12-01, superseding "always on, eager" of 2026-11-24).*
+
+- `@aster-charts/vl` checks every spec before it compiles it: the hand-kept list of what Aster does not implement (`validate.ts`), then
+  the Vega-Lite JSON schema's verdict (`schema.ts` and its generated table). That check is most of the compiler's size, and it loads on
+  demand in a browser build, by this record's mechanism at the grammar level: a slot (`packages/vl/src/check-slot.ts`) whose empty read
+  throws, so a missed load refuses the spec and never compiles one unchecked; two engines from one source (`@aster-charts/vl` and the
+  `default` resolution of `@aster-charts/vl/internal` fill the slot, its `browser` resolution, which `@aster-charts/react/vl` imports,
+  does not); and the Suspense wait of decision 3: before a shell compiles a spec `isVegaLiteSpec` calls Vega-Lite, it waits for the
+  check, and the same wait compiles the spec and loads the parts its compiled spec needs, so a Vega-Lite chart waits once.
+- The check runs on every spec before anything is drawn and refuses exactly what it refused when it was bundled, with the same messages
+  in the same order (the equivalence harnesses of the 2026-12-01 change compare the two builds over the corpus, the galleries and their
+  mutants).
+- Ways to have no wait (decision 4): `import '@aster-charts/react/vl/all'` instead of `/vl` bundles the check; `preloadParts(['vlcheck'])`,
+  and `preloadParts()`, fetch it ahead of time. `@aster-charts/react/all` stays the engine's parts: a Vega-only app that imports it does
+  not carry the Vega-Lite check. Like a part's, the check is not there for the synchronous calls in a browser build
+  (`renderChartToStaticMarkup`, `hydrateChart`, `compile` of `@aster-charts/react/vl`): they throw the error that says so; a server, a
+  test runner under Node's default conditions and the worker entry have it, or load it before they answer.
+- Where it is held: `packages/react/src/Chart.lean-vl.test.tsx`, the Vega-Lite blocks of `parts-needed.test.ts` and its gallery twin,
+  and the `react-lean-vl` and `react-lean-vl-all` patterns of `scripts/check-bundle-shaking.mjs`
+  ([ARCHITECTURE.md](../ARCHITECTURE.md#the-vega-lite-check-loads-like-a-part)).

@@ -885,8 +885,8 @@ import '@aster-charts/react/all'   // side effect: every part of the engine in t
 This costs the bytes of the whole engine (the `<Chart>` + `/all` row of [PERFORMANCE.md](PERFORMANCE.md#bundle-sizes)) whether or not
 the app's charts use them; the add-ons stay opt-in (`import '@aster-charts/core/geo'` and the like for no wait on those). In between,
 `preloadParts(names?)` fetches the families an app knows it uses ahead of time, without adding them to the bundle:
-`preloadParts(['time', 'color'])` at start-up, or `preloadParts()` for every part (the canvas renderer and the signal loop included; a
-name that is not a part rejects with a `TypeError`). Where the `browser` export condition is not applied (a server render, a test runner
+`preloadParts(['time', 'color'])` at start-up, or `preloadParts()` for every part (the canvas renderer, the signal loop and, with
+`@aster-charts/react/vl` imported, the Vega-Lite check `'vlcheck'` included; a name that is not a part rejects with a `TypeError`). Where the `browser` export condition is not applied (a server render, a test runner
 under Node's default conditions) every part is always there and none of this changes anything.
 
 **"A browser build" is a resolver that applies the `browser` export condition** (the one `@aster-charts/react` selects its lean engine by), whether or not it bundles. Node run
@@ -900,6 +900,17 @@ gzip to the bundle (`<Chart>` 225.9 kB, `<Chart>` + `@aster-charts/react/vl` 367
 `pnpm --filter @aster-charts/benchmarks run budget`, which `scripts/perf-docs.test.mjs` ties to these figures; all rows are in [PERFORMANCE.md](PERFORMANCE.md#bundle-sizes)). Passing a VL spec without the add-on reports an error naming the missing
 import (in `<Chart>`'s error state and `onError`, `useChart`'s `error`; not thrown). Vega specs need no extra import. Worker hosts must import `@aster-charts/react/vl` in the worker entry as well,
 since compilation happens there.
+
+**The Vega-Lite check loads like a part.** The compiler checks every spec before it compiles it (what Aster does not implement, then the
+Vega-Lite JSON schema's verdict), and in a browser build that check, most of the compiler's size, is not in the bundle up front: the first
+Vega-Lite chart on the page suspends while it loads, in the same wait as the parts of the engine its compiled spec needs, and then draws,
+or is refused, exactly as with the check bundled. A Vega chart never loads it. `import '@aster-charts/react/vl/all'` instead of
+`@aster-charts/react/vl` bundles the check (no Vega-Lite chart waits for it; with `@aster-charts/react/all` too, no chart waits at all),
+and `preloadParts(['vlcheck'])` fetches it ahead of time. In a browser build the synchronous calls (`renderChartToStaticMarkup`,
+`hydrateChart`, and `compile` re-exported by `@aster-charts/react/vl`) need it loaded first, and otherwise throw the error that says so
+(`[aster/vl] the Vega-Lite check is not loaded`); a server, a test runner under Node's default conditions, `@aster-charts/vl` itself and
+the worker entry always have it or load it themselves ([ADR 0011](adr/0011-engine-parts-load-on-demand-in-browser-builds.md),
+amendment of 2026-12-01).
 
 **Props.** `spec` (compared by content: an equal inline literal does no work; the one exception is a dataset's inline `values` array, which is compared by identity, so a re-created but equal rows array is a new input, which the session's row diff finds unchanged and applies as a no-op; the streaming components keep the full content comparison, so a spec rebuilt every render does not restart a stream), `data` and `dataChanges` (the rows are treated as immutable: pass a new array, or the same one with `dataChanges` naming what changed; see [Rows are treated as immutable](#rows-are-treated-as-immutable)), `width`,
 `height` (each independent. Without them the chart is the size its spec makes it, as in Vega and vega-embed: a literal `width: 400, height: 300` draws at 400 x 300 plus padding in any element, a dimension the spec gives no value stays Vega's 0 grown to the content by autosize, and Vega-Lite's `width: "container"` fills the element through `containerSize()`, which the chart measures. A number fixes the view's size, even for a container-sized spec, whose `width` / `height` signals and `window:resize` handlers do not move it. `'container'` fills the chart's element in that dimension, measured and followed as it resizes: it sizes a spec that has no `width` / `height` signal of its own and whose autosize is not `none` (Vega's `none` means the chart's whole size is its `width`, `height` and `padding`), and it sizes the chart's whole box, padding, guides and the bound inputs under the chart included, as Vega-Lite's `"container"` does (autosize `fit` containing the padding): the content shrinks to fit, so a chart never overflows the element it fills, and an element whose height is the chart's own (a block `<div>` with no height) keeps the chart's size instead of growing with it. A spec that drives its size itself (a bound input, a handler, Vega-Lite's `"container"`) keeps doing so, as in Vega where the size is a signal and the later write wins. A `'container'` dimension is the spec's own on the server and until the first measurement. Anything else (`NaN`, a negative number, a string) is a `TypeError` in the error state. Before 0.5 the chart filled its element whenever a size prop was missing; see the CHANGELOG's migration note), `ariaLabel`, `className`, `style`,
@@ -1306,7 +1317,8 @@ console.log(html.includes('<svg'), svg.startsWith('<svg'))
 ```
 
 `renderChartToStaticMarkup(spec, input?)` and `hydrateChart(container, spec, input?)` (also exported from `@aster-charts/react/ssr`) accept either grammar
-(a Vega-Lite spec needs `import '@aster-charts/react/vl'`, or the call throws the error that names the missing import) and apply `limits` like the client.
+(a Vega-Lite spec needs `import '@aster-charts/react/vl'`, or the call throws the error that names the missing import, and in a browser build
+its check loaded: `@aster-charts/react/vl/all` or `await preloadParts(['vlcheck'])` first) and apply `limits` like the client.
 The `input` is a `RuntimeInput` (`HydrateChartOptions`): `width`, `height`, `data`, `limits`, ... There is no `tooltips` option: `hydrateChart` binds no
 tooltip, event loop or hit index, so it has nothing to switch on (an interactive chart is `<Chart>`).
 
