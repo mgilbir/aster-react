@@ -40,3 +40,27 @@ export function pairedRatio(num: number[], den: number[]): Summary {
   for (let i = 0; i < n; i++) ratios.push((num[i] as number) / Math.max(den[i] as number, 1e-9))
   return summarize(ratios)
 }
+
+/** A span of time on the `performance.now()` clock: [start, end]. */
+export type Span = readonly [number, number]
+
+/**
+ * Which of `windows` a collection ran in: `gcs` are the spans of the garbage collections of the run (perf_hooks `gc` entries), and a
+ * window is collected when one of them overlaps it.
+ */
+export function collectedIn(windows: readonly Span[], gcs: readonly Span[]): boolean[] {
+  return windows.map(([a, b]) => gcs.some(([s, e]) => s < b && e > a))
+}
+
+/**
+ * `pairedRatio` over the pairs whose two members ran without a collection in either (`collected[i]` false): what the two paths cost
+ * when the collector is not timed with either of them. A young collection lands in whichever timed section fills the young generation
+ * (here a full evaluation of 10 000 rows, about 2.3 ms without one and 4 to 5 with one), so the ratio of a pair in which one ran says
+ * where the collector ran more than what either path costs.
+ */
+export function pairedRatioWithout(num: number[], den: number[], collected: readonly boolean[]): Summary & { pairs: number } {
+  const keep = (_: number, i: number): boolean => collected[i] !== true
+  const n = Math.min(num.length, den.length)
+  const s = pairedRatio(num.slice(0, n).filter(keep), den.slice(0, n).filter(keep))
+  return { ...s, pairs: s.n }
+}

@@ -8,7 +8,8 @@
  * - a session that is no running view does not key the size only a running view reads;
  * - a dataset pass that writes no signal keeps the fingerprint of the signals made before it;
  * - a stream hands its session one record of its rows while no dataset names another array, and a flush reads the build once;
- * - the development row watch reads a row that was frozen when it sampled it once;
+ * - the development row watch reads a row that was frozen when it sampled it once, and allocates nothing per sampled row besides what
+ *   reading it does (a stream's every flush prints again the dataset it appended to);
  * - a channel re-encoded on every item by a signal write looks its expression up once for the pass;
  * - a stream made over a spec with its rows in it notes its copy deep-frozen at the root, not row by row.
  */
@@ -18,6 +19,8 @@ import { createChartSession } from './addon-dom.js'
 import { skeletonOf } from './session.js'
 import { compileChart } from './compiler.js'
 import { evaluateChart } from './evaluate.js'
+import { checkChartRows } from './row-watch.js'
+import { getHeapStatistics } from 'node:v8'
 import type { VgSpec } from './types.js'
 
 // (counters on two modules every evaluation reads, wrapping the real functions: the values are the real ones)
@@ -224,6 +227,45 @@ describe('the development row watch', () => {
       stream.flush()
     })
     expect(reads).toBe(0)
+  })
+
+  // (the bytes the isolate has allocated: Node 24 and later report them; on an older Node this guard cannot count and is skipped)
+  const allocated = (): number | undefined => (getHeapStatistics() as { total_allocated_bytes?: number }).total_allocated_bytes
+  it.skipIf(allocated() === undefined)('allocates nothing per sampled row besides what reading it does', () => {
+    // A stream's every flush prints again the dataset it appended to (named as changed). Here every evaluation hands a new array of
+    // `n` rows named as changed, so every check prints it: n rows sampled (n <= 16), each read. What a check allocates on top of its
+    // reads, with 16 rows sampled against 2, is what it allocates per sampled row: the old print made an object and two lists for each.
+    const pool = Array.from({ length: 1400 }, (_, i) => ({ x: i / 7, y: i / 3 }))
+    const spec = { data: [{ name: 't', values: [] }] }
+    const beyondReads = (n: number): number => {
+      const arrays = Array.from({ length: 1300 }, (_, i) => pool.slice(i, i + n))
+      const inputs = arrays.map((rows) => ({ data: { t: rows }, changedDatasets: ['t'] }))
+      const owner = {}
+      let i = 0
+      let j = 0
+      const check = (): void => checkChartRows(owner, spec, inputs[i++]!)
+      // (what the check cannot do without: the keys of each row it samples -- all of them, n <= 16 -- and the descriptor of each field)
+      const reads = (): void => {
+        const rows = arrays[j++]!
+        for (let r = 0; r < rows.length; r++) {
+          const row = rows[r]!
+          const keys = Object.keys(row)
+          for (let f = 0; f < keys.length; f++) Object.getOwnPropertyDescriptor(row, keys[f]!)
+        }
+      }
+      const perCall = (run: () => void, times: number): number => {
+        const before = allocated()!
+        for (let t = 0; t < times; t++) run()
+        return (allocated()! - before) / times
+      }
+      perCall(check, 300)
+      perCall(reads, 300)
+      return perCall(check, 1000) - perCall(reads, 1000)
+    }
+    // (the least of five tries: what the engine allocates for itself meanwhile -- feedback, code -- only adds to a try)
+    const perRow = Math.min(...Array.from({ length: 5 }, () => (beyondReads(16) - beyondReads(2)) / 14))
+    // (the old print: 400 to 660 bytes per sampled row, least of five 400; the flat one written again in place: none, -30 to 0 measured)
+    expect(perRow).toBeLessThan(200)
   })
 
   it('still sees a row changed in place and frozen afterwards', () => {

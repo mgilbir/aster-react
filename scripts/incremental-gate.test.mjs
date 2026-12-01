@@ -10,11 +10,14 @@ import { describe, expect, it } from 'vitest'
 import { spawnAsync } from './lib/spawn-async.mjs'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
-const bench = (...args) => spawnAsync(
-  process.execPath,
-  [join(root, 'packages', 'benchmarks', 'node_modules', 'tsx', 'dist', 'cli.mjs'), 'src/incremental.bench.tsx', '--points=2000', '--reps=10', '--vega=0', '--dense-points=5000', ...args],
-  { cwd: join(root, 'packages', 'benchmarks'), timeout: 110_000 },
-)
+const bench = (...args) => {
+  const options = typeof args.at(-1) === 'object' ? args.pop() : {}
+  return spawnAsync(
+    process.execPath,
+    [join(root, 'packages', 'benchmarks', 'node_modules', 'tsx', 'dist', 'cli.mjs'), 'src/incremental.bench.tsx', '--points=2000', '--reps=10', '--vega=0', '--dense-points=5000', ...args],
+    { cwd: join(root, 'packages', 'benchmarks'), timeout: 110_000, ...options },
+  )
+}
 const out = (r) => r.stdout + r.stderr
 
 describe('bench:incremental floors', () => {
@@ -40,6 +43,17 @@ describe('bench:incremental floors', () => {
       expect(out(r)).not.toMatch(/\[incremental\] pass/)
     }, 120_000)
   }
+
+  it('the append floor reads the updates without a collection, and sees the collections the run makes', async () => {
+    // (a young generation of 1 MB: a full evaluation of 2000 rows fills it, so collections run in the timed sections. The reading over
+    // the updates without one is the gated one; if the run's collections went unseen, every update would count as without one)
+    const r = await bench('--min-append=1000000000', { env: { ...process.env, NODE_OPTIONS: '--max-semi-space-size=1' } })
+    expect(r.status, out(r)).toBe(1)
+    const counted = /updates without a collection \((\d+) of 10\)/.exec(out(r))
+    expect(counted, out(r)).not.toBeNull()
+    expect(Number(counted[1]), out(r)).toBeLessThan(10)
+    expect(out(r)).toMatch(/FAIL: incremental append is [\d.]+x cheaper than full re-evaluation; floor 1000000000x \(median of the per-update ratios over (the \d+ of 10 updates without a collection|all 10 updates: only \d+ ran without a collection)\)/)
+  }, 120_000)
 
   it('every floor override is validated, not only --min-append', async () => {
     for (const flag of ['--min-replace', '--min-dom', '--min-dense', '--max-append-growth']) {

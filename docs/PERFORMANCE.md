@@ -141,12 +141,48 @@ averages of 2 to 40, so absolute figures are 2 to 3 times those of the quiet-mac
 | DOM patch (`patchSceneDom`, 4000 points, jsdom) vs `renderSceneToSvg` | 4.1x | 3.9x | 4.3x |
 | dense 100,000-symbol mark: append patch vs mount (ms) | 0.60 vs 617.0 (971x) | 0.58 vs 557.0 (986x) | 0.58 vs 568.2 (976x) |
 
-The append-versus-full ratio gate (floor 8x) read 10.2x to 11.4x on a quiet machine on the final tip (13.4x to 15.9x on origin/main): the full evaluation got
+The append-versus-full ratio gate (floor 8x then; 4.2x on the reading without collections since 2026-12-01, see below) read 10.2x to 11.4x on a quiet machine on the final tip (13.4x to 15.9x on origin/main): the full evaluation got
 faster (3.5 to 2.8 ms) and a development-build append slower (0.23 to 0.29 ms over its first 30 updates), see "Final audit".
 
 `pnpm bench:incremental -- --points=100000 --reps=40`: full evaluate 42.1 ms, stream append 0.3 ms
 (163x), vega `view.change` 19.0 ms (13.6 to 34.7 ms across the runs: Aster 54x to 107x cheaper), whole-array
 replacement 37x; dense append patch 1.00 ms vs a 263.3 ms mount (273x).
+
+### The append gate and the collector
+
+Measured 2026-11-30 with a copy of the gate's loop that records every update (vega in the loop, as the gate runs it), Node 22.23 and
+26.13, ten to twelve runs per arm alternating; "main" is the merge of the performance lanes, "before" the main before it:
+
+- A full evaluation of the 10 000 rows takes about 2.3 ms without a young collection inside it and 4 to 5 ms with one, and an append
+  right after one costs about 0.1 ms more than one before it. The median of the per-update ratios therefore says partly where the
+  collector ran. With a minor collection forced before each timed section (every append then follows one) the reading is 8.0x to 9.6x
+  on main (12 runs), 8.4x to 9.3x before it, 10.5x to 12.2x on 0.4.2: under the 8x floor's margin.
+- The appends the gate times are cold: 0.19 to 0.29 ms per update from the fifth of a stream on (0.35 to 0.9 ms before), 0.20 ms even after 300 appends to the
+  warm-up stream, against 0.08 to 0.13 ms in a loop of appends alone. Each one follows a full evaluation of 10 000 rows, which leaves
+  the caches to it; a pass over a 32 MB array before each append doubles the append in a loop of appends alone (0.13 -> 0.26 ms).
+- The reading fell from main before the merge to main on the CI runners (8.2x-12.1x in eleven runs before, 9.9x, 5.7x and 7.0x after)
+  without either path getting slower in code: bisected over the merged commits, the post-collection append grows by 16% at the commit
+  that publishes the dist without comments (0.236 -> 0.275 ms, production build), and with `--single-threaded-gc` the two read the
+  same (0.241 ms): the smaller heap moves a major collection's concurrent marking into the 30 timed updates.
+- The gate's reading over every update, and over the updates in which no collection ran in either timed section (what the gate reads
+  since this change; perf_hooks `gc` entries), min to max over ten runs, main / main with the row-watch change:
+
+  | Node, setting | every update | updates without a collection | of 30 |
+  |---|---|---|---|
+  | 22, default | 10.8-11.4 / 10.9-11.8 | 8.4-11.2 / 9.8-11.5 | 17-19 |
+  | 22, `taskset -c 0-1 --single-threaded` | 11.7-12.3 / 11.0-11.8 | 10.6-11.5 / 10.9-11.7 | 19-28 |
+  | 26, default | 10.4-11.9 / 10.8-11.6 | 10.0-11.2 / 10.7-11.5 | 25-27 |
+  | 26, `taskset -c 0-1 --single-threaded` | 10.0-11.6 / 10.9-11.7 | 9.9-11.4 / 10.7-11.7 | 25-26 |
+
+  A major collection forced before each timed section (`gc()`) reads 6.5x to 10.1x and slows both paths 2.5 times over: it measures
+  the engine after a full collection, not the append. Timing against the run's fastest full evaluation reads 6.8x to 11.1x.
+- The gate's own rule (the floor is half the slowest calibrated run) would give, from these runs, about 5x for the reading over every
+  update and about 4.2x for the reading without collections; the 8x floor was set from runs of 15.8x to 25.6x (2026-10-23). The floor
+  of the reading without collections is 4.2x since 2026-12-01 (the maintainer's decision; ten more runs on Node 22 with four CPUs read
+  8.8x to 10.9x). On the runner the failing run printed medians of 2.1 ms (full) and 0.4 ms (append), so neither reading would have
+  reached 8x there: the runner's cold append costs relatively more than this machine's.
+- At the nightly's 100 000 points every full evaluation (36 ms) holds a collection: none of the 40 updates is free of one, and the
+  gate reads all of them, as before (97x to 109x in three alternating runs of each build).
 
 ### One-row updates on a view that fits its viewport (node, no DOM)
 
