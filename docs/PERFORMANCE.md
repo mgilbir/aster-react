@@ -141,7 +141,7 @@ averages of 2 to 40, so absolute figures are 2 to 3 times those of the quiet-mac
 | DOM patch (`patchSceneDom`, 4000 points, jsdom) vs `renderSceneToSvg` | 4.1x | 3.9x | 4.3x |
 | dense 100,000-symbol mark: append patch vs mount (ms) | 0.60 vs 617.0 (971x) | 0.58 vs 557.0 (986x) | 0.58 vs 568.2 (976x) |
 
-The append-versus-full ratio gate (floor 8x) read 10.2x to 11.4x on a quiet machine on the final tip (13.4x to 15.9x on origin/main): the full evaluation got
+The append-versus-full ratio gate (floor 8x then; 4.2x on the reading without collections since 2026-12-01, see below) read 10.2x to 11.4x on a quiet machine on the final tip (13.4x to 15.9x on origin/main): the full evaluation got
 faster (3.5 to 2.8 ms) and a development-build append slower (0.23 to 0.29 ms over its first 30 updates), see "Final audit".
 
 `pnpm bench:incremental -- --points=100000 --reps=40`: full evaluate 42.1 ms, stream append 0.3 ms
@@ -178,8 +178,9 @@ Measured 2026-11-30 with a copy of the gate's loop that records every update (ve
   the engine after a full collection, not the append. Timing against the run's fastest full evaluation reads 6.8x to 11.1x.
 - The gate's own rule (the floor is half the slowest calibrated run) would give, from these runs, about 5x for the reading over every
   update and about 4.2x for the reading without collections; the 8x floor was set from runs of 15.8x to 25.6x (2026-10-23). The floor
-  is unchanged: setting it is the maintainer's decision. On the runner the failing run printed medians of 2.1 ms (full) and 0.4 ms
-  (append), so neither reading would have reached 8x there: the runner's cold append costs relatively more than this machine's.
+  of the reading without collections is 4.2x since 2026-12-01 (the maintainer's decision; ten more runs on Node 22 with four CPUs read
+  8.8x to 10.9x). On the runner the failing run printed medians of 2.1 ms (full) and 0.4 ms (append), so neither reading would have
+  reached 8x there: the runner's cold append costs relatively more than this machine's.
 - At the nightly's 100 000 points every full evaluation (36 ms) holds a collection: none of the 40 updates is free of one, and the
   gate reads all of them, as before (97x to 109x in three alternating runs of each build).
 

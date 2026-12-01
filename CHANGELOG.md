@@ -385,6 +385,9 @@ budget's method on origin/main and on this tree); docs/PERFORMANCE.md has the ta
   - A bare `import '@aster-charts/core'` no longer loads the DOM patcher (a type re-export was emitted as an import).
   - Bundle: the engine and the shells say once what they said several times (core entry 206.3 -> 206.0 kB gzip with the work above included; every budget ceiling
     that moved was lowered).
+- The development row watch of a stream's flush keeps one flat print per dataset, written again in place, instead of an object and two lists per sampled
+  row (about 10 kB a flush less garbage): the watch of a flush costs about 18 us instead of 25 in a process's first flushes. It reads the same rows and fields
+  and warns at the same evaluations with the same messages (a generated differential test holds it to the previous watch). Production builds have no watch.
 - Costs that remain against 0.4.2, with numbers in docs/PERFORMANCE.md: a stream append of 10 000 rows +10% in a production build (+3% when both builds start with
   the same heap: the rest is where V8's first major collection falls) and +16% in a development build (the per-flush watch of the host's own rows); the cold
   import of `@aster-charts/core` +17% and of the hit entry +10% (more source in more modules).
@@ -577,6 +580,18 @@ budget's method on origin/main and on this tree); docs/PERFORMANCE.md has the ta
 - The published `dist` JavaScript of the three packages carries no prose comments: each build strips them after `tsc` (`scripts/strip-dist-comments.mjs`), keeping the
   third-party licence notices and the `@__PURE__` annotations; the `.d.ts` files keep their documentation. No file is added or removed, the JavaScript in the tarballs
   is about a third smaller, and line numbers in stack traces into `dist` change.
+
+#### Changed (gates)
+
+- **The incremental gate reads the append without the collector, and its floor is re-set.** `bench:incremental` records when the garbage collector ran
+  (perf_hooks `gc` entries) and gates the append on the per-update ratios of the updates in which no collection ran in either timed section; the ratio over
+  every update is printed beside it. A full evaluation of the gate's 10 000 rows takes about 2.3 ms without a young collection and 4 to 5 ms with one, so the
+  old reading said where collections landed: it fell on the CI runners (8.2x to 12.1x in eleven runs, then 9.9x, 5.7x, 7.0x and 11.0x) when the performance
+  work made the full evaluation cheaper and the comment-free dist moved the collector, while the append's own time was level or lower at every update. The floor
+  of the new reading is 4.2x, half the slowest of the calibrating runs (8.4x), as the 8x floor was half the slowest run of 2026-10-23 (15.8x): the difference is
+  what the audit's fixes cost a stream's first appends and what the full evaluation gained (docs/PERFORMANCE.md, "The append gate and the collector").
+- `regex-screen.test.ts`: the test of forty heavy patterns under `maxTimeMs` accepts the clock stopping the evaluation at the next transform's own check as well
+  as inside the screen (it failed once on CI's latest Node on a commit whose first attempt passed); the guarantee it holds, a limit error within the budget, is unchanged.
 
 #### Changed (breaking for contributors)
 

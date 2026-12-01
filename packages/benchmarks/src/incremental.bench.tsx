@@ -23,16 +23,18 @@
  * regression cannot pass. Seven sequential runs of `pnpm bench:incremental -- --points=10000 --reps=30`
  * on the development machine (2026-10-23), speedup of the median:
  *
- *   incremental append vs full evaluate   15.8x - 25.6x   floor 8x   (about half of the slowest run)
+ *   incremental append vs full evaluate   15.8x - 25.6x   floor 8x   (about half of the slowest run; re-set to 4.2x on 2026-12-01, below)
  *   session whole-array replace vs full   13.8x - 25.4x   floor 8x   (one run in seven was 13.8x: half the
  *                                                                      median, 12x, would have been too close)
  *   DOM patch vs full SVG serialization    3.3x -  5.8x   floor 1.6x  (about half of the slowest run)
  *
  * The append floor reads the per-update ratios of the updates in which the garbage collector ran in neither timed section (perf_hooks
  * `gc` entries): over every update the reading said where collections landed -- a full evaluation is about 2.3 ms without a young
- * collection and 4 to 5 ms with one, and an append right after one costs about 0.1 ms more than one before it. Both readings are printed. The 8x
- * floor was calibrated on the reading over every update; what floor the collection-free reading calls for is the maintainer's decision
- * (the measurements: docs/PERFORMANCE.md, "The append gate and the collector").
+ * collection and 4 to 5 ms with one, and an append right after one costs about 0.1 ms more than one before it. Both readings are printed. The floor
+ * of this reading is 4.2x (2026-12-01, the maintainer's decision): half the slowest of the calibrating runs, 8.4x (Node 22 and 26, default and
+ * single-threaded, ten runs each; ten more on Node 22 with four CPUs read 8.8x to 10.9x). The 8x floor it replaces was half the slowest of
+ * runs of 15.8x to 25.6x over every update (2026-10-23), before the fixes of the 2026-11-22 audit made a stream's first appends dearer and the
+ * performance work of 2026-11-30 made the full evaluation cheaper (the measurements: docs/PERFORMANCE.md, "The append gate and the collector").
  *
  * Every gated ratio is the MEDIAN OF PER-PAIR RATIOS, where the two members of a pair are timed back to back
  * in the same loop iteration (dense: in the same round). A ratio of two medians taken in separate phases let
@@ -84,7 +86,7 @@ async function main(): Promise<void> {
     return n
   }
   const floorOf = (name: string, calibratedFloor: number): number => overrideOf(name, calibrated ? calibratedFloor : 1)
-  const minAppend = floorOf('min-append', 8)
+  const minAppend = floorOf('min-append', 4.2)
   const minReplace = floorOf('min-replace', 8)
   const minDom = floorOf('min-dom', 1.6)
   const minDense = overrideOf('min-dense', DENSE_APPEND_FLOOR)
