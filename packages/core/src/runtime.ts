@@ -61,7 +61,7 @@ import type {
 import { gradientDefOf, hash53, isGradientPaint } from './svg-defs.js'
 import { tickFormat, scaleGradient, scaleGradientStops, tickCount, validTicks } from './scale.js'
 import { compileChart } from './compiler.js'
-import { splitAccessPath, sameTuple, standFor, tupleOrigin, copyTuple, copyTupleWith, withTupleOrigins, dict, ownGet, pushAll, sortData, lerp, scopedSignalName, heldSignalName, isTuple, markTuple, markTuples, markTupleAlways, withTuples, tuplesRegistering, PRIMITIVE_TUPLE, tupleDatum } from './util.js'
+import { splitAccessPath, sameTuple, standFor, tupleOrigin, originRelinks, copyTuple, copyTupleWith, withTupleOrigins, dict, ownGet, pushAll, sortData, lerp, scopedSignalName, heldSignalName, isTuple, markTuple, markTuples, markTupleAlways, withTuples, tuplesRegistering, PRIMITIVE_TUPLE, tupleDatum } from './util.js'
 import { applyImageUrlPolicy, applyLinkUrlPolicy, bindSceneUrlPolicy, resolveImageUrl, type ImageUrlPolicy } from './url-policy.js'
 import { checkChartUrlData } from './url-data.js'
 import { publishRows, valueKey, valuesEqual } from './fingerprint.js'
@@ -166,6 +166,12 @@ interface TupleHistory {
   readonly rows: Row[]
   /** The order the tuples of `rows` were made in (vega's tuple ids, which break a sort's ties), when it is known. */
   readonly order: Float64Array | null
+  /**
+   * Made by `recordHistory` from a run over the input alone: the rows the pipeline was given and the rows it made, and the count of
+   * origin changes then (util.ts `originRelinks`). While all of them hold, `origins` and `order` are what a walk of the rows
+   * would find again, so a later evaluation that keeps the same build carries them (`recordHistory`).
+   */
+  readonly made?: readonly [given: Pin, rows: Pin, relinks: number]
 }
 
 /**
@@ -5664,7 +5670,7 @@ function historyRun(
     // (the same tuples: the very input arrays, or rows the host's session found equal to the ones the evaluation before was given)
     const vouched = raw && inputs.length === 1 && ctx.unchanged?.has(name) === true && samePin(was.inputs[0], ctx.unchanged.get(name))
     if (!vouched && !samePins(was.inputs, inputs)) return undefined
-  } else if (!sameTuples(was.origins, given)) return undefined
+  } else if (!sameGivenTuples(was.origins, given)) return undefined
   const params = historyParams(ctx, transforms)
   if (params === null || params.length !== was.params.length) return undefined
   const changed = changedParams(params, was)
@@ -5725,14 +5731,31 @@ function relayed(plan: ReturnType<typeof vegaPlan> & object, fromSource: Readonl
 }
 
 /** The tuples rows stand for. */
-const originsOf = (rows: readonly Row[]): ReadonlySet<object> => new Set(rows.map((r) => tupleOrigin(r)))
+const originsOf = (rows: readonly Row[]): ReadonlySet<object> => {
+  stepCounts.historyRows += rows.length
+  return new Set(rows.map((r) => tupleOrigin(r)))
+}
 
 /** Whether `rows` stand for exactly the tuples `origins` holds. */
 function sameTuples(origins: ReadonlySet<object> | undefined, rows: readonly Row[]): boolean {
   if (origins === undefined || origins.size !== rows.length) return false
+  stepCounts.historyRows += rows.length
   for (const r of rows) if (!origins.has(tupleOrigin(r))) return false
   return true
 }
+
+/**
+ * `sameTuples(origins, given)`, found once per array: the rows a derived dataset is given are, on a signal-only change, the very array
+ * its source handed on before, unwritten, and no row's origin changed since (util.ts `originRelinks`), so the answer found then holds.
+ */
+function sameGivenTuples(origins: ReadonlySet<object> | undefined, given: readonly Row[]): boolean {
+  const memo = origins && SAME_GIVEN.get(origins), relinks = originRelinks()
+  if (memo !== undefined && memo[1] === relinks && samePin(memo[0], given)) return memo[2]
+  const same = sameTuples(origins, given)
+  if (origins) SAME_GIVEN.set(origins, [pin(given), relinks, same])
+  return same
+}
+const SAME_GIVEN = new WeakMap<object, [given: Pin, relinks: number, same: boolean]>()
 
 /** The values of the signals each step of a pipeline that `historyRun` evaluates reads now (`null`: a step's reads are not known, or it reads a dataset). */
 function historyParams(ctx: EvalContext, transforms: readonly CompiledTransform[]): unknown[][] | null {
@@ -5784,14 +5807,19 @@ function recordHistory(
   const plan = vegaPlan(transforms)
   const params = plan === null ? null : historyParams(ctx, transforms)
   if (plan === null || params === null) return
-  state.history = historyOf(inputs, source, rows, params, historyPlan(transforms) === null ? null : reorder(given, null, rows))
-  // (what this run modified, when its tuples are the ones before: a derived dataset may carry its own history over them)
   const was = prevDS?.history
+  // (the evaluation before kept the build this one keeps -- the same unwritten arrays, no origin changed since: its
+  // origins and order are the ones a walk would find again, and only what the steps read is new)
+  const made = was?.made, relinks = originRelinks()
+  state.history = made?.[2] === relinks && samePin(made[0], given) && samePin(made[1], rows)
+    ? { ...was!, inputs: pinAll(inputs), params }
+    : { ...historyOf(inputs, source, rows, params, historyPlan(transforms) === null ? null : reorder(given, null, rows)), made: [pin(given), pin(rows), relinks] }
+  // (what this run modified, when its tuples are the ones before: a derived dataset may carry its own history over them)
   const fromSource = source === undefined ? NO_FIELDS : ctx.modifiedFields.get(source) ?? null
   const upstream = fromSource === null ? null : relayed(plan, fromSource, given)
   if (ctx.modifiedFields.get(name) != null) return
   const same = was !== undefined && upstream !== null && !ctx.affected.has(name)
-    && (source === undefined ? samePins(was.inputs, inputs) : sameTuples(was.origins, given)) && was.params.length === params.length
+    && (source === undefined ? samePins(was.inputs, inputs) : sameGivenTuples(was.origins, given)) && was.params.length === params.length
   if (!same) return
   const changed = changedParams(params, was!)
   ctx.modifiedFields.set(name, rerunsOf(plan, changed, upstream!).modified)
@@ -5802,6 +5830,7 @@ function recordHistory(
  * when null): by the tuple each stands for; null when one is not among them.
  */
 function reorder(rows: readonly Row[], order: Float64Array | null, out: readonly Row[]): Float64Array | null {
+  stepCounts.historyRows += rows.length + out.length
   const made = new Map<object, number>()
   for (let i = 0; i < rows.length; i++) made.set(tupleOrigin(rows[i]!), order === null ? i : order[i]!)
   const next = new Float64Array(out.length)
