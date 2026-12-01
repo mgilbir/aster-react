@@ -48,7 +48,23 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
+    "./internal": {
+      "aster-internal": "./dist/lean.d.ts",
+      "types": "./dist/not-public.d.ts",
+      "browser": "./dist/lean.js",
+      "default": "./dist/lean-full.js"
+    },
+    "./internal/all": {
+      "aster-internal": "./dist/lean-all.d.ts",
+      "types": "./dist/not-public.d.ts",
+      "default": "./dist/lean-all.js"
+    },
     "./package.json": "./package.json"
   },
-  "sideEffects": false
+  "sideEffects": [
+    "./dist/index.js",
+    "./dist/lean-full.js",
+    "./dist/part-check.js",
+    "./dist/lean-all.js"
+  ]
 }

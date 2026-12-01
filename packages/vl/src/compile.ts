@@ -12,8 +12,7 @@ import { refuseUndeclaredNames } from './declared.js'
 import { mergeBins, mergeChainedBins, optimizeData } from './optimize.js'
 import { tokenize } from './expr-tokens.js'
 import { VLCompileError, pushAll, flatField, datumRef as dref, genName, safeKey, splitAccessPath, dict, isObj as isObject, own, setOwn } from './names.js'
-import { validateGeoUnit, validateSpec } from './validate.js'
-import { isLiteralValue } from './schema.js'
+import { vlCheck } from './check-slot.js'
 import { cloneSpecStructure, detachRows, isRows, jsonWithRows, sameJson, stringifyWithoutRows, withRows, type RowPayloads } from './rows.js'
 import { forwardedMarkProps, ignoredMarkProps } from './mark-props.js'
 import { ARMING, consumeAll, consuming, derive, deriveDeep, deriveWithout, ignore, ignoreUnread, peek, peekKey, pick, refuseUnconsumed, transfer, withConsumption } from './consume.js'
@@ -194,7 +193,8 @@ function compileOnce(input: VLSpec, payloads: RowPayloads, forward?: ReadonlyMap
     // keys; what the check holds the compiler to is the spec, so the config is copied plain. Validating reads every property, so it
     // runs under `peek`)
     const spec = cloneSpecStructure(input, payloads, ARMING, PLAIN_AT_ROOT)
-    peek(() => validateSpec(spec))
+    const check = vlCheck()
+    peek(() => check.validateSpec(spec))
     const result = compileValidated(spec, forward, forwardLookups)
     refuseUnconsumed()
     return result
@@ -526,6 +526,9 @@ function plainCopy(node: unknown): unknown {
  * included), and Vega-Lite `{expr: "..."}` references become Vega `{signal: "..."}`; a `{value: {expr}}` encode entry becomes
  * `{signal}`. Data rows are user data and are never rewritten.
  */
+/** schema.ts isLiteralValue, through the check's slot (check-slot.ts: the compile that reaches its exit has run the check). */
+const isLiteralValue = (v: object): boolean => vlCheck().isLiteralValue(v)
+
 function exprRefsToSignals(node: unknown): unknown {
   // (a value given where the schema takes any value is a literal, whatever it holds: schema.ts isLiteralValue (C442))
   if (node !== null && typeof node === 'object' && isLiteralValue(node)) return plainCopy(node)
@@ -1068,7 +1071,7 @@ function compileLayered(spec: VLSpec, ctx: CompileCtx): VLSpec {
     initUnitEncoding(l, mark)
     const encoding = isObject(l.encoding) ? (l.encoding as Record<string, unknown>) : {}
     // (a layer's encoding merged into this unit: the map rules apply to the result)
-    validateGeoUnit(mark, encoding, 'encoding')
+    vlCheck().validateGeoUnit(mark, encoding, 'encoding')
     const fields = parseEncodingFields(encoding, l.config, markRaw)
     const orient = inferOrient(l, mark, markRaw, fields)
     return { l, mark, markRaw, markSize: isObject(markRaw) ? (markRaw.size as number | undefined) : undefined, fields, orient, pipeline: [], seriesFields: [], dataName: '', rawName: '', rawLen: 0, usesRawDomain: false, group: 0, scaleName: '' }
@@ -10006,7 +10009,7 @@ export function compileUnit(input: VLSpec): VLSpec {
   const payloads: RowPayloads = new Set()
   return withRows(payloads, () => {
     const spec = cloneSpecStructure(input, payloads)
-    validateSpec(spec)
+    vlCheck().validateSpec(spec)
     const out = compileUnitView(spec, makeCtx(spec))
     detachRows(out, payloads)
     return out
