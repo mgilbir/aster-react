@@ -22,5 +22,11 @@ import { withShellWait } from './vl-wait.js'
 // as they load the parts of the engine, and `@aster-charts/react/vl/all` puts it in the bundle; elsewhere it is always loaded)
 registerVegaLiteCompiler((spec) => compile(spec as never) as VgSpec, withShellWait({ loaded: vlCheckLoaded, load: loadVlCheck }))
 
+// Every Vega-Lite chart needs the check, and importing this module is the app saying it renders Vega-Lite: its fetch starts now, off
+// the first chart's path (as a `modulepreload` would), instead of when that chart renders. It is not in the bundle up front, and a chart
+// that renders before it arrives waits for it as above, in the same wait as its parts. (Where the check is already in its slot, as
+// outside a browser build, nothing is fetched. A failed fetch is not reported here: the chart's wait loads it again, and reports that.)
+loadVlCheck().catch(() => {})
+
 export { compile }
 export { isVegaLiteSpec, normalizeChartSpec } from './spec.js'

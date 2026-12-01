@@ -47,6 +47,8 @@ const { registerVegaLiteCompiler } = await import('./vl-registry')
 const { withShellWait } = await import('./vl-wait')
 const { ENGINE_PARTS, loadParts, partLoaded, withdrawParts } = await import('@aster-charts/core/internal')
 const { compile, loadVlCheck, vlCheckLoaded, withdrawVlCheck } = await import('@aster-charts/vl/internal')
+// (importing `@aster-charts/react/vl` starts fetching the check: let that land before the tests empty the slot)
+await loadVlCheck()
 const { loadCanvasPart } = await vi.importActual<{ loadCanvasPart: () => Promise<void> }>('@aster-charts/core/internal/canvas')
 const { loadSignalsPart } = await import('@aster-charts/core/internal/signals')
 

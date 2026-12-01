@@ -863,7 +863,7 @@ const PATTERNS = [
   },
   {
     name: 'react-lean-vl',
-    why: "import '@aster-charts/react/vl' + <Chart> in a browser build (`browser` condition: @aster-charts/vl/internal): the compiler's check (validate, schema and its table) loads on demand, the first time a Vega-Lite chart renders, with the parts its compiled spec needs; a Vega chart never loads it; the chart draws what the full compiler draws, and a spec the check refuses is refused as the full compiler refuses it",
+    why: "import '@aster-charts/react/vl' + <Chart> in a browser build (`browser` condition: @aster-charts/vl/internal): the compiler's check (validate, schema and its table) is not in the bundle: it loads on demand (the /vl import starts its fetch, and a Vega-Lite chart that renders before it arrives waits for it with the parts its compiled spec needs); the chart draws what the full compiler draws, and a spec the check refuses is refused as the full compiler refuses it",
     split: true,
     dom: true,
     browser: true,
@@ -875,12 +875,12 @@ const PATTERNS = [
         return host
       }
       const until = async (f) => { for (let i = 0; i < 400 && !f(); i++) await new Promise((r) => setTimeout(r, 10)) }
-      const out = {}
+      // (not in the bundle: the slot is empty when the app's modules have run; the /vl import starts fetching it)
+      const out = { atStart: vlCheckLoaded() }
       const plain = mount({ spec: ${lit(BAR_VG)} })
       out.vegaSync = !!plain.querySelector('svg')
-      out.afterVega = vlCheckLoaded()
       const vl = mount({ spec: ${lit(BAR_VL)} })
-      out.vlFallback = !!vl.querySelector('#fb')
+      out.vlFirst = vl.querySelector('#fb') ? 'fallback' : vl.querySelector('svg') ? 'chart' : 'nothing'
       await until(() => vl.querySelector('svg'))
       out.afterVl = vlCheckLoaded()
       out.parts = ENGINE_PARTS.filter(partLoaded).join()
@@ -898,8 +898,9 @@ const PATTERNS = [
       try { full.compile({ ...${lit(BAR_VL)}, mark: { type: 'bar', colour: 'red' } }); out.fullRefusal = null } catch (e) { out.fullRefusal = e.message }
       return out`,
     check: (r) => [
-      [r.vegaSync === true && r.afterVega === false, 'a Vega chart renders in the first commit and does not load the Vega-Lite check'],
-      [r.vlFallback === true && r.afterVl === true, 'a Vega-Lite chart: the fallback shows, then the check loads and the chart draws'],
+      [r.atStart === false, 'the check is not in the bundle: its slot is empty when the app starts'],
+      [r.vegaSync === true, 'a Vega chart renders in the first commit, whether or not the check has arrived'],
+      [r.vlFirst === 'fallback' && r.afterVl === true, 'a Vega-Lite chart rendered before the check arrives: the fallback shows, then the check loads and the chart draws'],
       [r.parts === 'reshape', `with the part its compiled spec needs (the stack): ${r.parts}`],
       [r.same === true, 'and the chart is what the full compiler and engine draw'],
       [typeof r.fullRefusal === 'string' && r.refusal === r.fullRefusal && r.refusedSvg === false, `a spec the check refuses is refused with the full compiler's error (${r.refusal}), nothing drawn`],
