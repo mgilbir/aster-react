@@ -509,8 +509,10 @@ export function specNeeds(spec: VgSpec, options?: PartOptions): SpecNeeds {
   if (found.addons.has('geo')) addons.push('geo')
   if (found.addons.has('load')) addons.push('load')
   const parts = found.parts
-  // the regular-expression screen runs only under limits; without them no pattern is screened
+  // the regular-expression screen runs only under limits; without them no pattern is screened. Under limits, the meter and the
+  // checks of a scope (the limits part) run for every spec
   if (!options?.limits) parts.delete('regex')
+  else parts.add('limits')
   // a legend draws its gradient and its symbols from path data
   if (parts.has('legend')) parts.add('svgpath')
   // With an injected random source, which build of a dataset takes a pulse decides which numbers it draws (the pulse path draws
@@ -649,6 +651,7 @@ const partImporters: Record<Exclude<EnginePart, 'canvas' | 'signals'>, () => Pro
   pulse: () => import('./part-pulse.js'),
   selections: () => import('./part-selections.js'),
   regex: () => import('./part-regex.js'),
+  limits: () => import('./part-limits.js'),
   svgpath: () => import('./part-svgpath.js'),
   intersect: () => import('./part-intersect.js'),
   modify: () => import('./part-modify.js'),

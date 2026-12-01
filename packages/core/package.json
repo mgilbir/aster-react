@@ -125,6 +125,7 @@
     "./dist/part-pulse.js",
     "./dist/part-selections.js",
     "./dist/part-regex.js",
+    "./dist/part-limits.js",
     "./dist/part-svgpath.js",
     "./dist/part-intersect.js",
     "./dist/part-modify.js",

@@ -105,7 +105,7 @@ const PARTS_VG = {
 const PART_MODULES = [
   'transform-agg', 'transform-window', 'transform-basic', 'transform-timeunit', 'time', 'time-format', 'locale-time', 'scale-calendar',
   'curves', 'color', 'interp-color', 'color-schemes', 'scale-warped', 'scale-classes',
-  'guide-legend', 'trellis', 'incremental-engine', 'selections', 'regex-screen', 'part-svgpath', 'scene-intersect', 'modify', 'timer', 'canvas', 'signals',
+  'guide-legend', 'trellis', 'incremental-engine', 'selections', 'regex-screen', 'limits-meter', 'part-svgpath', 'scene-intersect', 'modify', 'timer', 'canvas', 'signals',
 ]
 /**
  * A chart that needs the families most charts never run: a time scale, an aggregate, a window and a stack, a step curve, a colour

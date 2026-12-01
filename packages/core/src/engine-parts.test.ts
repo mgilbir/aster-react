@@ -10,7 +10,7 @@ import { compileChart, evaluateChart, renderSceneToSvg } from './index.js'
 import { bindSceneSignals, type SignalBinding } from './signals.js'
 import { createChartSession } from './session.js'
 import { compileExpr, expressionFunctionNames, type ExpressionRuntime } from './expression.js'
-import { withLimits, AsterLimitError } from './limits.js'
+import { withLimits, AsterLimitError, createLimitClock } from './limits.js'
 import { ENGINE_PARTS, installPart, partLoaded, setPartRequester, withdrawParts, type EnginePart } from './engine-parts.js'
 import { PART_FUNCTIONS, REGEX_ARGUMENT_FUNCTIONS, loadParts, specNeeds } from './addons.js'
 import { setTimerClock } from './timer.js'
@@ -29,6 +29,8 @@ afterEach(async () => {
 })
 /** As a browser build of the shells starts: every slot a spec can need empty (`afterEach` fills them again). */
 const lean = (): void => { restore = withdrawParts(SPEC_PARTS) }
+/** As a browser build of the shells starts a chart given `limits`: every slot empty but the limits part's, which such a chart always loads. */
+const leanUnderLimits = (): void => { restore = withdrawParts(SPEC_PARTS.filter((p) => p !== 'limits')) }
 
 describe('an expression function that reads a part is one the detector names', () => {
   const RE = /a+/
@@ -42,7 +44,7 @@ describe('an expression function that reads a part is one the detector names', (
   const runtime: ExpressionRuntime = { scale: () => undefined, data: () => [{ unit: 'u', fields: [], values: [] }], expr: (e) => compileExpr(e, runtime) }
 
   it('calling every function of the table with a regular expression argument, under limits, from empty slots', () => {
-    lean()
+    leanUnderLimits()
     const reads = new Map<string, Set<string>>()
     for (const name of expressionFunctionNames()) {
       for (const args of argLists) {
@@ -76,7 +78,7 @@ describe('the regular-expression screen is never skipped', () => {
   const signal = (expr: string, limits?: object): unknown => evaluateChart(compileChart(spec(expr)), limits ? { limits } : {})
 
   it('under limits, without the screen, a pattern is refused before it is run (and one the expression computes before it is built)', () => {
-    lean()
+    leanUnderLimits()
     // What compiles a pattern: the RegExp constructor (a literal in an expression is built through it); what runs one: `exec`, which
     // `test`, `replace` and `split` all go through (spying `test` alone sees none of the last two). Both are recorded for the
     // sources of the spec's patterns.
@@ -118,8 +120,8 @@ describe('the regular-expression screen is never skipped', () => {
   })
   it('with the screen loaded it refuses a dangerous pattern as the full engine does, and lets a safe one run', async () => {
     lean()
-    expect(parts(spec("test('^(a+)+$', 'aaaa')"), { limits: true })).toBe('regex')
-    await loadParts(['regex'])
+    expect(parts(spec("test('^(a+)+$', 'aaaa')"), { limits: true })).toBe('regex,limits')
+    await loadParts(['regex', 'limits'])
     expect(() => signal("test('^(a+)+$', 'aaaa')", { maxTimeMs: 10_000 })).toThrow(AsterLimitError)
     expect(() => signal("test('^(a+)+$', 'aaaa')", { maxTimeMs: 10_000 })).toThrow(/regexSafety/)
     // ... and lets a safe one run: the same call with a pattern that cannot blow up answers, under the same limits
@@ -134,17 +136,47 @@ describe('the regular-expression screen is never skipped', () => {
     expect(() => evaluateChart(compileChart(spec("test('^a+$', 'aaaa')")))).not.toThrow()
   })
   it('the detector names the screen for anything that can hand it a pattern, and only under limits', () => {
+    // (and the limits part, which every chart under limits loads: what a scope runs)
     const l = { limits: true }
-    expect(parts(spec("test('a', 'b')"), l)).toBe('regex')
-    expect(parts(spec("regexp('a')"), l)).toBe('regex')
-    expect(parts(spec("'a' + /b/"), l)).toBe('regex')
-    expect(parts(spec('replace(datum.s, datum.p, "")'), l)).toBe('regex')
-    expect(parts(spec('split(datum.s, datum.p)'), l)).toBe('regex')
-    expect(parts(spec("replace(datum.s, '-', '')"), l)).toBe('')
-    expect(parts(spec('indexof(datum.s, datum.p)'), l)).toBe('')
-    expect(parts({ data: [{ name: 'd', transform: [{ type: 'countpattern', field: 't' }] }] }, l)).toBe('regex')
-    expect(parts({ signals: [{ name: 's', on: [{ events: "click[test('a', event.type)]", update: '1' }] }] }, l)).toBe('regex')
+    expect(parts(spec("test('a', 'b')"), l)).toBe('regex,limits')
+    expect(parts(spec("regexp('a')"), l)).toBe('regex,limits')
+    expect(parts(spec("'a' + /b/"), l)).toBe('regex,limits')
+    expect(parts(spec('replace(datum.s, datum.p, "")'), l)).toBe('regex,limits')
+    expect(parts(spec('split(datum.s, datum.p)'), l)).toBe('regex,limits')
+    expect(parts(spec("replace(datum.s, '-', '')"), l)).toBe('limits')
+    expect(parts(spec('indexof(datum.s, datum.p)'), l)).toBe('limits')
+    expect(parts({ data: [{ name: 'd', transform: [{ type: 'countpattern', field: 't' }] }] }, l)).toBe('regex,limits')
+    expect(parts({ signals: [{ name: 's', on: [{ events: "click[test('a', event.type)]", update: '1' }] }] }, l)).toBe('regex,limits')
     expect(parts(spec("test('a', 'b')"))).toBe('')
+  })
+})
+
+describe('what runs only under limits is a part, never skipped', () => {
+  const spec = { width: 10, height: 10, data: [{ name: 't', values: [{ v: 1 }, { v: 2 }] }] } as VgSpec
+
+  it('is named for every chart under limits, and for none without them', () => {
+    expect(parts({}, { limits: true })).toBe('limits')
+    expect(parts(spec, { limits: true })).toBe('limits')
+    expect(parts(spec)).toBe('')
+  })
+  it('a scope under limits, or a check of them, refuses without it: nothing runs unmetered', () => {
+    lean()
+    const limits = { maxRows: 1 }
+    expect(() => evaluateChart(compileChart(spec), { limits })).toThrow(/the "limits" part of the engine is not loaded/)
+    expect(() => withLimits(limits, () => 1)).toThrow(/the "limits" part of the engine is not loaded/)
+    expect(() => createLimitClock(limits)).toThrow(/the "limits" part of the engine is not loaded/)
+    // (without limits nothing reads it: the clock of an unbounded pass, a scope with none)
+    expect(createLimitClock(undefined).remaining()).toBe(Infinity)
+    expect(withLimits(undefined, () => 2)).toBe(2)
+    expect(evaluateChart(compileChart(spec))).toBeDefined()
+  })
+  it('loaded, a chart is refused for its limits as the full engine refuses it', async () => {
+    lean()
+    await loadParts(['limits'])
+    expect(() => evaluateChart(compileChart(spec), { limits: { maxRows: 1 } })).toThrow(AsterLimitError)
+    expect(() => evaluateChart(compileChart(spec), { limits: { maxRows: 1 } })).toThrow(/maxRows 2 > 1/)
+    expect(() => evaluateChart(compileChart(spec), { limits: { maxRows: 2 } })).not.toThrow()
+    expect(() => evaluateChart(compileChart(spec), { limits: { maxrows: 2 } as never })).toThrow(TypeError)
   })
 })
 

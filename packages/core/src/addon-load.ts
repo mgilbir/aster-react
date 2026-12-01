@@ -21,6 +21,8 @@ import { chartLocale, type LocaleDefinition } from './locale.js'
 import { installPart, partLoaded } from './engine-parts.js'
 import { planLoads, type Json, type LoadTask } from './load-plan.js'
 import { AsterLimitError, checkRowCount, withLimits, type SpecLimits } from './limits.js'
+// (a load under `limits` opens a limits scope: this entry carries what runs in one, engine-parts.ts)
+import './part-limits.js'
 import { AsterUrlError, DEFAULT_LOAD_PROTOCOLS, checkBasicUrl, type UrlPolicyBase } from './url-policy.js'
 import { isNonPublicHost } from './load-host.js'
 

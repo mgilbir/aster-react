@@ -78,7 +78,8 @@ export function useAddons(spec: VgSpec | null, urlData?: UrlDataMode, input?: Ad
   const textual = nonNumericSignals(input?.signals)
   // what the spec needs is a walk of the spec: once per spec, not once per render (a signal event re-renders the chart often)
   const needed = React.useMemo((): SpecNeeds | Error => {
-    if (spec === null) return NOTHING
+    // (a scene from outside is not evaluated here, but its signal loop runs under the chart's limits: the limits part)
+    if (spec === null) return limits ? LIMITS_ONLY : NOTHING
     try {
       checkUrlData(spec, urlData)
       const options: PartOptions = { urlData, limits, random, ...(textual ? { signals: Object.fromEntries(textual.split('\u0001').map((n) => [n, ''])) } : {}) }
@@ -113,6 +114,7 @@ function nonNumericSignals(signals: Readonly<Record<string, unknown>> | undefine
 /** A promise `React.use` reads synchronously: it is marked fulfilled the way React marks the thenables it has seen settle. */
 const NOTHING_TO_LOAD: Promise<Error | null> = Object.assign(Promise.resolve(null), { status: 'fulfilled', value: null })
 const NOTHING: SpecNeeds = { addons: [], parts: [], eventLoop: false }
+const LIMITS_ONLY: SpecNeeds = { addons: [], parts: ['limits'], eventLoop: false }
 
 /** `@aster-charts/core/addons`' `loadAddonsFor` (see its declaration there), as the browser build of the engine runs it: the add-ons a spec names, and the parts it needs. */
 export const loadAddonsFor: typeof CoreLoadAddonsFor = leanLoadAddonsFor
