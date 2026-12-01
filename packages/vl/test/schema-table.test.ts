@@ -12,9 +12,9 @@
 import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { checkSchema, isLiteralValue } from '../src/schema.js'
+import { DIGITS, SMALL, checkSchema, isLiteralValue } from '../src/schema.js'
 import { schemaOracle } from './schema-oracle.js'
-import { EXTENSIONS, extendedSchema, generate, pinnedSchema } from '../scripts/schema-table.mjs'
+import { DIGITS as GENERATED_DIGITS, EXTENSIONS, SMALL as GENERATED_SMALL, extendedSchema, generate, pinnedSchema } from '../scripts/schema-table.mjs'
 
 type Spec = Record<string, unknown>
 
@@ -38,6 +38,11 @@ describe('the generated schema table', () => {
   it(`is what scripts/schema-table.mjs makes of vega-lite ${version}'s schema`, () => {
     expect(version).toBe('6.4.3')
     expect(readFileSync(join(__dirname, '..', 'src', 'schema-table.ts'), 'utf8')).toBe(generate(full, version))
+  })
+
+  it('is read back in the characters it is written in (the type-index lists)', () => {
+    expect(DIGITS).toBe(GENERATED_DIGITS)
+    expect(SMALL).toBe(GENERATED_SMALL)
   })
 
   for (const e of EXTENSIONS) {
