@@ -9,7 +9,8 @@ import type { HostElement } from './host-types.js'
  * over the untransformed layout size, then subtracts the border.
  *
  * `createPointMapper` is the same map read once and reused: a pointermove then costs no layout read. The host forgets it
- * (`invalidate`) when anything that can change it happens -- a commit, a resize, a scroll, the pointer entering.
+ * (`invalidate`) when anything that can change it happens -- a render that can have moved the element (`<Chart>`: a render by its
+ * parent, another element, a new size of it or of the container), a resize, a scroll, the pointer entering.
  */
 export function clientToSvg(el: HostElement, clientX: number, clientY: number): [number, number] {
   const ctm = typeof (el as SVGGraphicsElement).getScreenCTM === 'function' ? (el as SVGGraphicsElement).getScreenCTM() : null

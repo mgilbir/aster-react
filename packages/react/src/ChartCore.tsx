@@ -308,7 +308,18 @@ function setThroughLoop(binding: { setSignal: (name: string, value: unknown) => 
   if (store != null && store.get().written[name] === before) store.write({ [name]: value })
 }
 
-function ChartView({
+/** `ChartView`'s props: `ChartCoreProps` with the spec normalized (see `SpecChart`). */
+type ChartViewProps = Omit<ChartCoreProps, 'spec'> & {
+  spec: VgSpec
+  /** Why the spec could not be normalized (see `SpecChart`): the chart shows its error state. */
+  specError: Error | null
+  chartRef: React.ForwardedRef<ChartHandle>
+  focusHandoff: React.MutableRefObject<FocusSpot | null>
+}
+
+function ChartView(viewProps: ChartViewProps) {
+  // (the props as one object: a new one is a render by the parent, the same one a render of the chart's own state)
+  const {
   spec: specProp,
   sceneOverride,
   data: dataProp,
@@ -359,13 +370,7 @@ function ChartView({
   chartRef,
   focusHandoff,
   specError,
-}: Omit<ChartCoreProps, 'spec'> & {
-  spec: VgSpec
-  /** Why the spec could not be normalized (see `SpecChart`): the chart shows its error state. */
-  specError: Error | null
-  chartRef: React.ForwardedRef<ChartHandle>
-  focusHandoff: React.MutableRefObject<FocusSpot | null>
-}) {
+} = viewProps
   // The opt-in add-ons the spec needs (transforms, geo, load) arrive before the first evaluation: this suspends while
   // they load, so there is no render of the half-ready chart and no error to flash. A failed import is a chart error.
   // With `urlData="refuse"` a spec with a url dataset is refused here, before any add-on is imported.
@@ -795,6 +800,14 @@ function ChartView({
   const domDenseRef = React.useRef(false)
   const svgHostRef = React.useRef<HTMLDivElement>(null)
   const canvasRef = React.useRef<HTMLCanvasElement>(null)
+  // The pointer in the chart's own coordinates (the svg's user space, or the canvas's pixels; vega-scenegraph point()), read
+  // through the svg's screen CTM, or the canvas's box past its border, so a CSS-scaled, bordered or transformed chart maps right.
+  // Measured once and reused (no layout read per move); forgotten by `invalidatePointer` on anything that can change it.
+  const pointerElement = React.useCallback(
+    (): HTMLElement | SVGSVGElement | null => canvasRef.current ?? svgHostRef.current?.querySelector('svg') ?? containerRef.current,
+    [],
+  )
+  const pointerMapper = React.useMemo(() => createPointMapper(pointerElement), [pointerElement])
   // Last canvas frame: append-only scenes paint only the new mark items.
   const canvasSnapshotRef = React.useRef<CanvasSceneSnapshot | null>(null)
   // Scene whose pixels are on the canvas (skip repaints for identical scenes).
@@ -1000,6 +1013,8 @@ function ChartView({
     }, {
       ...(eventSources ? { eventSources } : {}),
       pick: (x, y) => hitIndexFor(displayScene ?? scene)?.pick(x, y) ?? null, containerSize: liveContainerSize,
+      // (the pointer's map into the svg or canvas: the one the tooltip, the cursor and the gestures read, measured once)
+      point: pointerMapper.map,
       ...(inputData ? { data: inputData } : {}), ...(host ? { owner: host } : {}), ...(events ? { events } : {}),
     })
     signalBindingRef.current = binding
@@ -1011,7 +1026,7 @@ function ChartView({
       binding.detach()
       if (signalBindingRef.current === binding) signalBindingRef.current = null
     }
-  }, [interactive, scene, displayScene, renderer, interaction, canvasCap, htmlProp, denseSvg, hasSignalListeners, mergedSignals, signalStore, dataStore, timerEdits, inputData, stableLogger, preventDefault, eventSources, hitIndexFor, liveContainerSize])
+  }, [interactive, scene, displayScene, renderer, interaction, canvasCap, htmlProp, denseSvg, hasSignalListeners, mergedSignals, signalStore, dataStore, timerEdits, inputData, stableLogger, preventDefault, eventSources, hitIndexFor, liveContainerSize, pointerMapper])
 
   // Canvas backend: size the backing store for devicePixelRatio and paint the scene whenever it changes: the appended marks of an
   // append-only scene, nothing for a scene that paints the same pixels, else all of it.
@@ -1136,13 +1151,6 @@ function ChartView({
   const pointersRef = React.useRef<Map<number, { x: number; y: number }>>(new Map())
   const pinchRef = React.useRef<{ dist: number; cx: number; cy: number } | null>(null)
 
-  // The pointer in the chart's own coordinates (the svg's user space, or the canvas's pixels; vega-scenegraph point()), read
-  // through the svg's screen CTM, or the canvas's box past its border, so a CSS-scaled, bordered or transformed chart maps right.
-  // Measured once and reused (no layout read per move); forgotten by `invalidatePointer` on anything that can change it.
-  const pointerMapper = React.useMemo(
-    () => createPointMapper(() => canvasRef.current ?? svgHostRef.current?.querySelector('svg') ?? containerRef.current),
-    [],
-  )
 
   /** The live scale of a positional axis (its type decides the space it pans and zooms in: see `zoomAxisBy`). */
   const axisScale = (info: ChartInfo, axis: 'x' | 'y'): unknown => {
@@ -1264,8 +1272,8 @@ function ChartView({
   }, [pointerMapper])
 
   const handlePointerMove = React.useCallback((e: React.PointerEvent) => {
-    const rect = containerRef.current?.getBoundingClientRect()
-    if (!rect) return
+    // (no layout is read for a move that is no drag: the container's rect is read only for the box a select drag draws)
+    if (!containerRef.current) return
     const [x, y] = pointerMapper.map(e.clientX, e.clientY)
     const g = gestureInputsRef.current
     if (pointersRef.current.has(e.pointerId)) pointersRef.current.set(e.pointerId, { x, y })
@@ -1309,6 +1317,7 @@ function ChartView({
     }
     const drag = dragRef.current
     if (gesture === 'select' && drag != null) {
+      const rect = containerRef.current!.getBoundingClientRect()
       drag.end = { x, y }
       const cx = e.clientX - rect.left
       const cy = e.clientY - rect.top
@@ -1592,10 +1601,15 @@ function ChartView({
   // Only a chart with something to show listens: an item of the scene has a cursor, or a `cursor` signal exists. A native
   // listener (the pointer moves hundreds of times a second; a synthetic event for each is not needed to read a point).
   const watchCursor = interaction != null && displayScene != null && (interaction.sceneHasCursor(displayScene) || userCursor !== undefined)
-  // The map is measured at the first use after anything that can change it: a commit, a resize, a scroll of the window or of
-  // any ancestor, the pointer entering the container. Only a chart that reads the pointer listens.
-  React.useLayoutEffect(() => { pointerMapper.invalidate() })
-  const readsPointer = watchCursor || hasInteraction || tooltipEnabled || zoomEnabled
+  // The map is measured at the first use after anything that can change it: a render by the parent (the page around the chart
+  // may have moved it), another element to map into, a new size of that element, of the container or of the bound inputs, a
+  // resize, a scroll of the window or of any ancestor, the pointer entering the container. A render of the chart's own state
+  // (a signal the pointer set, the cursor, a drag's box) moves nothing the map reads: the elements before the svg in the
+  // container are absolutely placed overlays, and its size is observed. So a pointer move that re-renders the chart reads no
+  // layout after it. Only a chart that reads the pointer (its gestures, tooltip, cursor or signal loop) listens.
+  React.useLayoutEffect(() => { pointerMapper.invalidate() }, [viewProps, pointerMapper])
+  const readsPointer = watchCursor || hasInteraction || tooltipEnabled || zoomEnabled || (interactive && interaction != null)
+  const pointerObserver = React.useRef<{ ro: ResizeObserver | null; el: Element | null; binds: Element | null } | null>(null)
   React.useEffect(() => {
     const el = containerRef.current
     if (!readsPointer || !el) return
@@ -1605,13 +1619,35 @@ function ChartView({
     window.addEventListener('resize', forget, { passive: true })
     const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(forget) : null
     ro?.observe(el)
+    const watched = { ro, el: pointerElement(), binds: bindsOf(el) }
+    if (watched.el && watched.el !== el) ro?.observe(watched.el)
+    if (watched.binds) ro?.observe(watched.binds)
+    pointerObserver.current = watched
     return () => {
       el.removeEventListener('pointerenter', forget)
       window.removeEventListener('scroll', forget, { capture: true })
       window.removeEventListener('resize', forget)
       ro?.disconnect()
+      pointerObserver.current = null
     }
-  }, [readsPointer, pointerMapper, scene === null])
+  }, [readsPointer, pointerMapper, pointerElement, scene === null])
+  // (after each commit: the element mapped into, and the bound inputs, are the ones observed -- another one is a new map)
+  React.useLayoutEffect(() => {
+    const watched = pointerObserver.current
+    const container = containerRef.current
+    if (watched == null || container == null) return
+    const el = pointerElement()
+    const binds = bindsOf(container)
+    if (el === watched.el && binds === watched.binds) return
+    pointerMapper.invalidate()
+    for (const [was, now] of [[watched.el, el], [watched.binds, binds]] as const) {
+      if (was === now) continue
+      if (was && was !== container) watched.ro?.unobserve(was)
+      if (now && now !== container) watched.ro?.observe(now)
+    }
+    watched.el = el
+    watched.binds = binds
+  })
   React.useEffect(() => {
     const el = containerRef.current
     if (!watchCursor || !el) return
