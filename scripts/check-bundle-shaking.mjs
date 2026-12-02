@@ -793,7 +793,7 @@ const PATTERNS = [
       [r.plainSync === true && r.afterPlain === '', 'a plain chart renders in the first commit and loads no part'],
       [r.tipFallback === true && r.afterTip === 'hit', 'a tooltip: the fallback shows, then the hit index loads, nothing else'],
       [r.limitsFallback === true && r.afterLimits === 'limits,hit', 'limits: the fallback shows, then the limits part loads, nothing else'],
-      [r.legendFallback === true && r.afterLegend === 'color,scales,legend,limits,svgpath,hit,signals', 'a legend of a colour ramp: the fallback shows, then the colour part, the sequential scale, the legend builder and the path reader load, nothing else'],
+      [r.legendFallback === true && r.afterLegend === 'color,scales,legend,limits,svgpath,hit', 'a legend of a colour ramp: the fallback shows, then the colour part, the sequential scale, the legend builder and the path reader load, nothing else'],
       [r.legendSame === true, 'and the legend chart is what the full engine draws'],
       [r.partsFallback === true && r.afterParts === 'color,scales,legend,selections,limits,svgpath,hit,signals', 'a custom path, a selection test and a signal: their parts, the signal loop and the hit index it picks with load (the regex screen does not: the limits loaded before are another chart\'s)'],
       [r.partsSame === true, 'and that chart is what the full engine draws'],
