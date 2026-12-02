@@ -4285,6 +4285,22 @@ function evaluateChartImpl(chart: CompiledChart, hostInput: RuntimeInput, txn: E
 }
 
 const HISTORIES_KEPT = new WeakMap<CompiledChart, boolean>()
+const DATUMS_LINKED = new WeakMap<CompiledChart, boolean>()
+
+/**
+ * A copy of `row` for an item's `datum`. It records the tuple it stands for (util.ts `copyTuple`) only where something may ask which
+ * tuple an item's datum stands for: an expression that compares two objects (`comparesTuples`), or a step of a pipeline that keeps
+ * what vega's tuples carry (tuple-history.ts `vegaPlan`) reading a signal, which may hold a datum (runtime.ts `sameParam`). Elsewhere
+ * a chart keeps tuple histories for its rows alone, and recording one origin per item at every encode is work nothing reads.
+ */
+function datumOf(chart: CompiledChart, row: Row): Row {
+  let linked = DATUMS_LINKED.get(chart)
+  if (linked === undefined) {
+    linked = chart.comparesTuples === true || chart.data.some((d) => vegaPlan(d.transform) !== null && d.transform.some((t) => (stepReadsOf(t)?.signals.length ?? 0) > 0))
+    DATUMS_LINKED.set(chart, linked)
+  }
+  return linked ? copyTuple(row) : { ...row }
+}
 
 /**
  * Whether a dataset of the chart carries what vega's tuples carry from run to run (`historyRun`): its copies record the tuple they stand
@@ -6802,7 +6818,7 @@ function reencodeChannels(mark: CompiledMark, ctx: EvalContext, prevGroup: Scene
       // (every channel evaluated again came out as it was: the item is the one before, as a kept item is)
       if (!whole && copy === undefined) { out[i] = before as unknown as SceneItem; continue }
       if (whole) {
-        const row = copyTuple(rows[i] as Row)
+        const row = datumOf(ctx.chart, rows[i] as Row)
         markTuple(row)
         const res = resolveEncodeSet(encode, row, ctx, mark.type, mark)
         res.datum = row
@@ -7050,7 +7066,7 @@ function markItemsOf(
       const hittable = mark.interactive !== false
       const encodeAt = (i: number): SceneItem => {
         if (meter) meter.tick('mark encoding')
-        const row = copyTuple(rows[i] as Row)
+        const row = datumOf(ctx.chart, rows[i] as Row)
         markTuple(row)
         const res = resolveEncodeSet(update, row, ctx, mark.type, mark)
         res.datum = row
@@ -7120,7 +7136,7 @@ function markItemsOf(
         items = reencoded
       } else {
         const encodeRow = (row: Row): SceneItem => {
-          const copy = copyTuple(row)
+          const copy = datumOf(ctx.chart, row)
           markTuple(copy)
           // (a primitive tuple is the primitive itself to its item, as in vega)
           const datum = PRIMITIVE_TUPLE in copy ? tupleDatum(copy) as Row : copy
