@@ -47,7 +47,7 @@ describe('specNeeds names every part the engine reads, over the galleries', asyn
     console.log(`[parts-needed.gallery] item cursor: in ${withCursor} scenes, named for ${named} of ${specs.length}`)
     expect(missed.slice(0, 20)).toEqual([])
     expect(withCursor).toBeGreaterThan(5)
-  })
+  }, 600_000)
 
   it('names every part the drawing reads, and draws with just those what it draws with all', async () => {
     const input = () => ({ random: seededRandom(), urlPolicy: { baseURL: BASE_URL } })

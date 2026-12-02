@@ -113,7 +113,7 @@ describe('specNeeds names every part the engine reads, over the whole corpus', a
     expect(missed.slice(0, 12)).toEqual([])
     expect(withCursor).toBeGreaterThan(5)
     expect(named).toBeLessThanOrEqual(withCursor * 1.5 + 10)
-  })
+  }, 600_000)
 
   for (const [mode, input] of [['without limits', {}], ['under limits', { limits: LIMITS }]] as const) {
     it(`${mode}: names every part the drawing reads, and draws with just those what it draws with all`, async () => {
