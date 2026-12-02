@@ -16,7 +16,7 @@ Aster Charts reads a Vega or Vega-Lite spec and produces a scene graph, then SVG
 |---|---|---|
 | `@aster-charts/vl` | `.` | `compile(vlSpec)`: Vega-Lite to Vega. It does not import `@aster-charts/core`. |
 | `@aster-charts/core` | `.` (the barrel: compile, evaluate, SVG string), `/addons`, `/geo`, `/transforms`, `/load`, `/dom`, `/signals`, `/canvas`, `/hit`, `/transition`, `/png`, and `/internal`, `/internal/*` (the engine without its parts: what the React shells import, listed in `exports` but not an API a host should build on) | The engine. Heavy or optional parts are separate entries (see "Geo projections & the add-on boundary"). |
-| `@aster-charts/react` | `.` (`<Chart>`, hooks, streams, workers), `/lite` (`<SvgChart>`), `/interaction`, `/png`, `/vl`, `/all`, `/ssr`, `/worker`, `/worker-entry` | The React bindings: one chart implementation (`ChartCore`) behind two shells. |
+| `@aster-charts/react` | `.` (`<Chart>`, hooks, streams, workers), `/lite` (`<SvgChart>`), `/interaction`, `/png`, `/vl`, `/vl/all`, `/all`, `/ssr`, `/worker`, `/worker-entry` | The React bindings: one chart implementation (`ChartCore`) behind two shells. |
 
 ```mermaid
 flowchart LR
@@ -634,7 +634,7 @@ the real-browser behaviour and the size/import guarantees ([PERFORMANCE.md](PERF
 
 ## Side effects and tree-shaking
 
-The package manifests declare `sideEffects` so a bundler can drop every module an app does not use: `@aster-charts/vl` is `false`, `@aster-charts/core` and `@aster-charts/react` list the files below.
+The package manifests declare `sideEffects` so a bundler can drop every module an app does not use: each of `@aster-charts/core`, `@aster-charts/react` and `@aster-charts/vl` lists the files below.
 
 A blanket `false` would be wrong because several documented imports work only through a module's top-level effect. The audit covered every module in `packages/{core,react,vl}/src` for top-level effects (registrations, `globalThis` writes, polyfills, prototype patches, mutable singletons whose initialisation matters, imports done only for their effect).
 
@@ -654,6 +654,9 @@ Everything else that runs at import time only fills the module's own tables (`sc
 | core `lean-all.js` | `installPart(...)` of every part, by a call when the module runs | `import '@aster-charts/react/all'` (through the react entry below) puts every part in its slot and nothing else uses it |
 | react `all.js` | the bare import of `@aster-charts/core/internal/all` | the entry exists only for that effect: a bundler that dropped it would leave the shells waiting for parts the app asked to have up front |
 | react `vl.js` | `registerVegaLiteCompiler(...)` (internal to the package: `vl-registry.ts`; a `globalThis` registry under `Symbol.for('@aster-charts/react/vega-lite-compiler')`) | `import '@aster-charts/react/vl'` |
+| react `vl-all.js` | the bare imports of `@aster-charts/vl/internal/all` and `./vl.js` | `import '@aster-charts/react/vl/all'` exists only for those effects: the compiler registered and its check in its slot, in the bundle |
+| vl `part-check.js`, `lean-all.js` | `installVlCheck(...)` into `check-slot.ts`'s slot | imported bare by the entries that carry the Vega-Lite check (below) |
+| vl `index.js`, `lean-full.js` | the bare import of `part-check.js` | `compile` of `@aster-charts/vl`, and `@aster-charts/vl/internal` outside a browser build, compile synchronously only with the check in its slot |
 | react `worker-entry.js` | `globalThis.onmessage = ...` | `import '@aster-charts/react/worker-entry'` is the worker's whole body |
 
 ### How the manifests are checked
