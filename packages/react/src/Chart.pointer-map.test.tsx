@@ -86,6 +86,13 @@ forEachVariant(['svg', 'interaction'], (Chart: ChartComponent) => {
         expect(chartTooltip()?.textContent).toBe(p.label)
       }
       expect(m.reads(), 'reads over the moves after the first').toBe(1)
+      // the pointer entering the elements inside the chart (pointerenter does not bubble, but a capturing listener hears it) is no
+      // entering of the chart
+      for (const el of [m.svg, ...m.svg.querySelectorAll('path')]) {
+        act(() => { el.dispatchEvent(new PointerEvent('pointerenter', { bubbles: false })) })
+      }
+      move(m.svg, POINTS[1].x, POINTS[1].y)
+      expect(m.reads(), 'reads after the pointer entered elements inside the chart').toBe(1)
     })
 
     it('a render by the parent reads it again: the page around the chart may have moved it', () => {

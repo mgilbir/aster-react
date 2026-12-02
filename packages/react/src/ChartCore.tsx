@@ -1614,13 +1614,14 @@ function ChartView(viewProps: ChartViewProps) {
     // (and the tooltip's box is read again: the viewport, or where its containing block is, may have changed)
     const forget = (): void => { pointerMapper.invalidate(); tooltipStore.read() }
     const opts = { capture: true, passive: true }
-    el.addEventListener('pointerenter', forget, opts)
+    // (not in capture: a capturing listener is told of the pointer entering every element inside the container, at every move)
+    el.addEventListener('pointerenter', forget, { passive: true })
     window.addEventListener('scroll', forget, opts)
     window.addEventListener('resize', forget, opts)
     const ro = typeof ResizeObserver == 'function' ? new ResizeObserver(forget) : null
     for (const box of [el, canvasRef.current ?? svgHostRef.current, bindsOf(el)]) if (box) ro?.observe(box)
     return () => {
-      el.removeEventListener('pointerenter', forget, opts)
+      el.removeEventListener('pointerenter', forget)
       window.removeEventListener('scroll', forget, opts)
       window.removeEventListener('resize', forget, opts)
       ro?.disconnect()
