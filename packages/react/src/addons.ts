@@ -107,11 +107,12 @@ export function useAddons(spec: VgSpec | null, urlData?: UrlDataMode, input?: Ad
  * (a Vega spec, a check already loaded, no compiler registered: compiling then reports the missing import), the error when its import
  * failed (the chart's error, as for an add-on); suspends while it loads. The wait itself is `@aster-charts/react/vl`'s (vl-wait.ts), so
  * that an app without Vega-Lite carries none of it: it also compiles the spec and loads the parts of the engine the compiled spec needs,
- * what `useAddons` will ask for given `urlData` and `input`, so a chart waits once; `compileSpec` then takes that compile.
+ * what `useAddons` will ask for given `urlData` and `input` (or, for `<Chart>`, its props `chart`, which vl-wait.ts reads as ChartView
+ * does), so a chart waits once; `compileSpec` then takes that compile.
  */
-export function useVegaLiteCheck(spec: unknown, urlData?: UrlDataMode, input?: AddonInput | null): Error | null {
+export function useVegaLiteCheck(spec: unknown, urlData?: UrlDataMode, input?: AddonInput | null, chart?: object): Error | null {
   const check = pendingVegaLiteCheck()
-  return React.use(check?.wait !== undefined && isVegaLiteSpec(spec) ? check.wait(spec as VgSpec, urlData, input) : NOTHING_TO_LOAD)
+  return React.use(check?.wait !== undefined && isVegaLiteSpec(spec) ? check.wait(spec as VgSpec, urlData, input, chart) : NOTHING_TO_LOAD)
 }
 
 /** `normalizeSpecResult(spec)`, or the compile `useVegaLiteCheck`'s wait did for it. */

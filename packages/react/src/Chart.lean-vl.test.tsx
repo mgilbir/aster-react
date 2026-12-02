@@ -39,7 +39,7 @@ vi.mock('@aster-charts/core/internal/canvas', async (importOriginal) => ({
 // (the compiler without its check, and the loader that fetches it: what `@aster-charts/react/vl` resolves to in a browser build)
 vi.mock('@aster-charts/vl/internal', async () => await import('../../vl/dist/lean.js'))
 
-const { Chart } = await import('./Chart')
+const { forEachVariant } = await import('./testing/variants')
 const { useChartWorker, createWorkerDispatcher } = await import('./worker-impl')
 const { preloadParts } = await import('./preload')
 await import('./vl')
@@ -113,10 +113,10 @@ async function drawnWithEverything(el: React.ReactElement): Promise<string> {
   return html
 }
 /** The error a chart reports, with everything loaded. */
-async function reportedWithEverything(spec: VgSpec): Promise<string> {
+async function reportedWithEverything(el: (onError: (e: Error) => void) => React.ReactElement): Promise<string> {
   await full()
   const errors: string[] = []
-  mount(<Chart spec={spec} width={200} height={100} onError={(e) => errors.push(e.message)} />)
+  mount(el((e) => errors.push(e.message)))
   await settle()
   await unmountAll()
   expect(errors).toHaveLength(1)
@@ -128,7 +128,7 @@ function fresh(): void { withdrawVlCheck(); withdrawParts(ENGINE_PARTS); waits.c
 beforeEach(fresh)
 afterEach(async () => { await unmountAll(); await full() })
 
-describe('Vega-Lite on the lean compiler', () => {
+forEachVariant(['svg'], (Chart, variant) => describe(`Vega-Lite on the lean compiler: ${variant.name}`, () => {
   it('the lean compiler refuses every spec until the check is loaded, with the error that says so, and compiles once it is', async () => {
     expect(vlCheckLoaded()).toBe(false)
     expect(() => compile(BARS as never)).toThrow(/the Vega-Lite check is not loaded, so no Vega-Lite spec is compiled/)
@@ -159,6 +159,34 @@ describe('Vega-Lite on the lean compiler', () => {
     }
   })
 
+  // (the wait reads a <Chart>'s props as ChartView reads them for useAddons, in vl-wait.ts: if the two ever disagree, the chart waits
+  // once more than it does with the check already loaded. A canvas chart waits twice either way: its second wait is the canvas path's)
+  for (const [needs, name, props] of [
+    [[], 'limits', { limits: { maxRows: 1_000_000 } }],
+    [[], 'not interactive', { interactive: false }],
+    [['interaction'], 'a host listening to signals', { onSignal: () => {} }],
+    [['canvas'], 'renderer="canvas"', { renderer: 'canvas' }],
+  ] as const) {
+    variant.it(needs as never, `with ${name}, the check adds no wait: the chart waits as often as with the check already loaded`, async () => {
+      const drawn = (c: HTMLElement): boolean => c.querySelector(name === 'renderer="canvas"' ? 'canvas' : 'svg') !== null
+      // (with the check loaded: the waits the parts alone make)
+      await loadVlCheck()
+      waits.count = 0
+      const warm = mount(<Chart spec={LINES(name)} width={240} height={120} {...(props as object)} />)
+      await settle()
+      expect(drawn(warm)).toBe(true)
+      const partsOnly = waits.count
+      expect(partsOnly).toBeGreaterThanOrEqual(1)
+      await unmountAll()
+      fresh()
+      const cold = mount(<Chart spec={LINES(name)} width={240} height={120} {...(props as object)} />)
+      expect(cold.innerHTML).toBe('<i id="fb"></i>')
+      await settle()
+      expect(drawn(cold)).toBe(true)
+      expect(waits.count).toBe(partsOnly)
+    })
+  }
+
   it('a chart that needs no part waits for the check alone, and a second chart on the page waits for nothing', async () => {
     const expected = await drawnWithEverything(<Chart spec={BARS} width={200} height={100} />)
     fresh()
@@ -175,7 +203,7 @@ describe('Vega-Lite on the lean compiler', () => {
 
   it('a spec the check refuses is refused after the wait with exactly the error it gets with the check bundled, and nothing is drawn', async () => {
     for (const spec of [SCHEMA_REFUSED, HAND_REFUSED]) {
-      const expected = await reportedWithEverything(spec)
+      const expected = await reportedWithEverything((onError) => <Chart spec={spec} width={200} height={100} onError={onError} />)
       expect(expected).toMatch(/^\[aster\/vl\] /)
       fresh()
       const errors: string[] = []
@@ -217,12 +245,15 @@ describe('Vega-Lite on the lean compiler', () => {
     expect(vlCheckLoaded()).toBe(true)
   })
 
+
+}))
+
+describe('Vega-Lite on the lean compiler: the entries and the worker paths', () => {
   it('@aster-charts/react/vl/all puts the check in its slot', async () => {
     expect(vlCheckLoaded()).toBe(false)
     await import('../../vl/dist/lean-all.js')
     expect(vlCheckLoaded()).toBe(true)
   })
-
   it('useChartWorker without a Worker loads the check itself, and draws what it draws with the check loaded', async () => {
     const results: Array<{ svg: string | null; error: Error | null }> = []
     function Probe(): null {

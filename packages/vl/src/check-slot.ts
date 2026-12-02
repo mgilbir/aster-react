@@ -50,7 +50,7 @@ export function vlCheck(): VlCheck {
   return slot
 }
 
-/** @internal Test seam (`@aster-charts/vl/internal`, not public API): empty the slot, and get a function that refills it as it was. */
+/** Test seam (on `@aster-charts/vl/internal` only, not public API): empty the slot, and get a function that refills it as it was. */
 export function withdrawVlCheck(): () => void {
   const saved = slot
   slot = undefined

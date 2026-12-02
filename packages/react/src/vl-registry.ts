@@ -31,7 +31,7 @@ export interface VegaLiteCheck {
    * The shells' wait for a spec (vl-wait.ts): the check, then the spec compiled and the parts it needs loaded, in one promise per spec;
    * `null` input: the spec is compiled but not evaluated, no part is loaded for it.
    */
-  wait?: (spec: VgSpec, urlData: UrlDataMode | undefined, input: AddonInput | null | undefined) => Promise<Error | null>
+  wait?: (spec: VgSpec, urlData: UrlDataMode | undefined, input: AddonInput | null | undefined, chart?: object) => Promise<Error | null>
   /** The compile a wait did for `spec`, taken once (`compileSpec`). */
   take?: (spec: unknown) => NormalizedSpec | undefined
 }

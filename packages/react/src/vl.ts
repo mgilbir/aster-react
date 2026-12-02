@@ -13,14 +13,15 @@
  * Worker hosts must import it in the *worker* entry as well, because the
  * compilation happens there.
  */
-import { compile, loadVlCheck, vlCheckLoaded } from '@aster-charts/vl/internal'
+import { compile as leanCompile, loadVlCheck, vlCheckLoaded } from '@aster-charts/vl/internal'
+import type { compile as publicCompile } from '@aster-charts/vl'
 import type { VgSpec } from '@aster-charts/core'
 import { registerVegaLiteCompiler } from './vl-registry.js'
 import { withShellWait } from './vl-wait.js'
 
 // (in a browser build the compiler's check, most of its size, is not in this module's graph: the shells load it before they compile,
 // as they load the parts of the engine, and `@aster-charts/react/vl/all` puts it in the bundle; elsewhere it is always loaded)
-registerVegaLiteCompiler((spec) => compile(spec as never) as VgSpec, withShellWait({ loaded: vlCheckLoaded, load: loadVlCheck }))
+registerVegaLiteCompiler((spec) => leanCompile(spec as never) as VgSpec, withShellWait({ loaded: vlCheckLoaded, load: loadVlCheck }))
 
 // Every Vega-Lite chart needs the check, and importing this module is the app saying it renders Vega-Lite: its fetch starts now, off
 // the first chart's path (as a `modulepreload` would), instead of when that chart renders. It is not in the bundle up front, and a chart
@@ -28,5 +29,10 @@ registerVegaLiteCompiler((spec) => compile(spec as never) as VgSpec, withShellWa
 // outside a browser build, nothing is fetched. A failed fetch is not reported here: the chart's wait loads it again, and reports that.)
 loadVlCheck().catch(() => {})
 
-export { compile }
+/**
+ * `compile` of `@aster-charts/vl`, as this entry carries it: in a browser build it needs the Vega-Lite check loaded first (it is, once
+ * a chart has waited for it, after `preloadParts(['vlcheck'])`, or with `@aster-charts/react/vl/all`), and otherwise throws the error
+ * that says so; elsewhere it is `@aster-charts/vl`'s.
+ */
+export const compile: typeof publicCompile = leanCompile
 export { isVegaLiteSpec, normalizeChartSpec } from './spec.js'
