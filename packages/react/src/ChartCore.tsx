@@ -1996,9 +1996,10 @@ function createTooltipStore(): TooltipStore {
       // The box sits at its style's left/top in its containing block, scaled as the block is (a transformed ancestor): where the
       // block starts is the rect less that, the rect the box has at left 0, top 0. (A box with no size was not laid out -- a
       // document without layout: its rect says nothing of where it is, and is taken as it is.)
+      // (the scale is the rect's size over the layout size, which is rounded to a whole pixel: within a pixel, it is no scale)
       const laid = r.width > 0 || r.height > 0
-      const x = r.left - (laid ? parseFloat(box.style.left) * r.width / (box.offsetWidth || r.width) : 0)
-      const y = r.top - (laid ? parseFloat(box.style.top) * r.height / (box.offsetHeight || r.height) : 0)
+      const x = r.left - (laid ? parseFloat(box.style.left) * (box.offsetWidth && Math.abs(r.width - box.offsetWidth) > 1 ? r.width / box.offsetWidth : 1) : 0)
+      const y = r.top - (laid ? parseFloat(box.style.top) * (box.offsetHeight && Math.abs(r.height - box.offsetHeight) > 1 ? r.height / box.offsetHeight : 1) : 0)
       const key = [r.width, r.height, x, y, view.width, view.height].join()
       if (layout?.target === target && layout.key === key) return
       layout = { target, key, width: r.width, height: r.height, x, y, view }

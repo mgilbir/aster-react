@@ -1066,8 +1066,9 @@ async function hoverCostSuite(page: Page, renderer: Renderer): Promise<void> {
         else Object.defineProperty(proto, name, { ...d, get: function () { tick(); return d.get.call(this) } })
       }
       // (a move's events are dispatched between the window's capture and bubble listeners: every listener of the chart and React's
-      // render of the tooltip, effects included, run in between)
-      for (const type of ['pointerover', 'pointerenter', 'pointermove', 'mouseover', 'mouseenter', 'mousemove']) {
+      // render of the tooltip, effects included, run in between. Only the events that bubble: an enter event never reaches the
+      // window's bubble listener, and a listener of one that reads layout is seen at the next move's read of the map)
+      for (const type of ['pointerover', 'pointerout', 'pointermove', 'mouseover', 'mouseout', 'mousemove']) {
         window.addEventListener(type, (e) => { const c = window.__cost; if (c) { c.inMove++; if (type === 'mousemove') c.pt = { x: e.clientX, y: e.clientY } } }, { capture: true })
         window.addEventListener(type, () => { const c = window.__cost; if (c) c.inMove = Math.max(0, c.inMove - 1) })
       }
