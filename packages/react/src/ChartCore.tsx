@@ -14,7 +14,7 @@ import {
   consoleLogger,
   checkChartRows, shareRowWatch, sceneScaleMap,
 } from '@aster-charts/core/internal'
-import { isPromiseLike, normalizeSpecResult, useChartEpoch, useStableContent, useStableSpecRows, toError } from './spec.js'
+import { isPromiseLike, normalizeSpecResult, useChartEpoch, useStableContent, useStableSpecRows, toError, type NormalizedSpec } from './spec.js'
 import { useAddons } from './addons.js'
 import { useUrlData } from './urlData.js'
 import { validateDataChanges } from './dataChanges.js'
@@ -269,6 +269,21 @@ function AsyncChart({ spec, chartRef, ...props }: Omit<ChartCoreProps, 'spec'> &
     : <SpecChart {...props} spec={settled.value} chartRef={chartRef} />
 }
 
+/**
+ * The normalized spec (a Vega-Lite spec compiled) of a spec object whose chart has not committed yet. A first render that suspends
+ * (an add-on or a part of the engine to load, `useAddons`) keeps none of its state: React renders the chart again from nothing once
+ * the load is done, and the memo below would compile the spec a second time. Kept by the spec object's identity until the chart that
+ * made it commits (`SpecChart` deletes it then); weak, so a chart that never commits keeps nothing alive.
+ */
+const suspendedNormalized = new WeakMap<object, NormalizedSpec>()
+
+function normalizedOnce(spec: unknown): NormalizedSpec {
+  if (spec === null || typeof spec !== 'object') return normalizeSpecResult(spec)
+  let out = suspendedNormalized.get(spec)
+  if (out === undefined) suspendedNormalized.set(spec, (out = normalizeSpecResult(spec)))
+  return out
+}
+
 /** What a chart shows while its spec cannot be evaluated (see `SpecChart`): no data, no marks, no signals. */
 const NO_SPEC: VgSpec = Object.freeze({}) as VgSpec
 
@@ -288,9 +303,11 @@ function SpecChart({ spec: rawSpec, loadError, chartRef, ...props }: Omit<ChartC
   // neither recompiles (Vega-Lite) nor re-evaluates.
   const stableSpec = useStableSpecRows(rawSpec as VgSpec)
   const normalized = React.useMemo(
-    () => (loadError !== undefined ? { spec: null, error: loadError } : normalizeSpecResult(stableSpec)),
+    () => (loadError !== undefined ? { spec: null, error: loadError } : normalizedOnce(stableSpec)),
     [stableSpec, loadError],
   )
+  // (committed: the memo above holds it from now on, so the entry kept for a suspended first render goes)
+  React.useEffect(() => { if (stableSpec !== null && typeof stableSpec === 'object') suspendedNormalized.delete(stableSpec) }, [stableSpec])
   const spec = normalized.spec ?? NO_SPEC
   // Focus inside the chart when its spec changes to another chart: the old chart's DOM goes, the new one takes the focus.
   const focusHandoff = React.useRef<FocusSpot | null>(null)

@@ -238,6 +238,27 @@ forEachVariant(['svg'], (Chart, variant) => describe(`${variant.name} on the lea
     expect(partLoaded('hit')).toBe(true)
   })
 
+  it('a Vega-Lite spec whose first render suspends for a part is compiled once for the mount, not again when React renders it anew', async () => {
+    const { compile } = await import('@aster-charts/vl')
+    const { registerVegaLiteCompiler, resetVegaLiteCompiler } = await import('./vl-registry')
+    let compiles = 0
+    registerVegaLiteCompiler((s) => { compiles++; return compile(s as never) as unknown as VgSpec })
+    try {
+      const vl = {
+        $schema: 'https://vega.github.io/schema/vega-lite/v6.json', width: 100, height: 80,
+        data: { values: [{ a: 'x', b: 1 }, { a: 'y', b: 2 }] }, mark: 'bar',
+        encoding: { x: { field: 'a', type: 'nominal' }, y: { field: 'b', type: 'quantitative' }, color: { field: 'a', type: 'nominal' } },
+      } as unknown as VgSpec
+      const c = mount(<Chart spec={vl} width={100} height={80} />)
+      // (a legend: the first render suspends for its part)
+      expect(c.innerHTML).toBe('<i id="fb"></i>')
+      await settle()
+      expect(c.querySelector('svg')).not.toBeNull()
+      expect(partLoaded('legend')).toBe(true)
+      expect(compiles).toBe(1)
+    } finally { resetVegaLiteCompiler() }
+  })
+
   variant.it(['canvas'], 'renderer="canvas" waits for the canvas renderer; an svg chart never loads it', async () => {
     const svgChart = mount(<Chart spec={PLAIN} width={300} height={200} />)
     expect(svgChart.querySelector('svg')).not.toBeNull()
