@@ -11,8 +11,7 @@ import {
   type Allotment, type Charges, type LimitClock, type LimitMeter, type SpecLimits,
 } from './limits.js'
 import { installPart, part as slot, type EngineParts } from './engine-parts.js'
-import { dataInputOf, specList } from './spec-structure.js'
-import { ownGet } from './util.js'
+import { dataInputOf, ownGet, specList } from './limits.js'
 
 /** The numeric budgets of {@link SpecLimits}. */
 const NUMERIC_LIMITS: ReadonlySet<string> = new Set<keyof SpecLimits>([

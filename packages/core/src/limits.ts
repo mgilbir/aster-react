@@ -724,6 +724,9 @@ export function regExpOf(pattern?: unknown, flags?: unknown): RegExp {
 
 import { part } from './engine-parts.js'
 import { sortData, copyTuple } from './util.js'
+/** @internal (for the limits part: limits-meter.ts reads them through this module, which every part already reaches) */
+export { dataInputOf, specList } from './spec-structure.js'
+export { ownGet } from './util.js'
 
 
 /** Pre-flight checks, run before compilation/evaluation allocates the scene (the limits part: limits-meter.ts). */
