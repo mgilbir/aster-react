@@ -696,6 +696,8 @@ interface PassMemory {
 }
 
 interface EvalContext {
+  /** Whether an item's datum records the tuple it stands for (see `datumOf`), once known in this evaluation. */
+  linksDatums?: boolean
   chart: CompiledChart
   /** The scenegraph item an encode's expressions see as `item` while it is encoded (see resolveEncodeSet), else undefined. */
   encodeItem?: object
@@ -4293,13 +4295,29 @@ const DATUMS_LINKED = new WeakMap<CompiledChart, boolean>()
  * what vega's tuples carry (tuple-history.ts `vegaPlan`) reading a signal, which may hold a datum (runtime.ts `sameParam`). Elsewhere
  * a chart keeps tuple histories for its rows alone, and recording one origin per item at every encode is work nothing reads.
  */
-function datumOf(chart: CompiledChart, row: Row): Row {
-  let linked = DATUMS_LINKED.get(chart)
+function datumOf(ctx: EvalContext, row: Row): Row {
+  // (decided once per chart, read once per evaluation: `ctx.linksDatums`)
+  let linked = ctx.linksDatums
   if (linked === undefined) {
-    linked = chart.comparesTuples === true || chart.data.some((d) => vegaPlan(d.transform) !== null && d.transform.some((t) => (stepReadsOf(t)?.signals.length ?? 0) > 0))
-    DATUMS_LINKED.set(chart, linked)
+    const chart = ctx.chart
+    linked = DATUMS_LINKED.get(chart)
+    if (linked === undefined) {
+      linked = chart.comparesTuples === true || chart.data.some((d) => vegaPlan(d.transform) !== null && d.transform.some((t) => (stepReadsOf(t)?.signals.length ?? 0) > 0))
+      DATUMS_LINKED.set(chart, linked)
+    }
+    ctx.linksDatums = linked
   }
-  return linked ? copyTuple(row) : { ...row }
+  const copy = linked ? copyTuple(row) : { ...row }
+  markTuple(copy)
+  return copy
+}
+
+/** The item `encode` makes of `datum` (an item's datum, `datumOf`) in this generation. */
+function encodedItem(encode: Record<string, EncodeValue | EncodeValue[]>, datum: Row, ctx: EvalContext, mark: CompiledMark, gen: number): SceneItem {
+  const res = resolveEncodeSet(encode, datum, ctx, mark.type, mark)
+  res.datum = datum
+  res.__gen = gen
+  return res
 }
 
 /**
@@ -6818,12 +6836,7 @@ function reencodeChannels(mark: CompiledMark, ctx: EvalContext, prevGroup: Scene
       // (every channel evaluated again came out as it was: the item is the one before, as a kept item is)
       if (!whole && copy === undefined) { out[i] = before as unknown as SceneItem; continue }
       if (whole) {
-        const row = datumOf(ctx.chart, rows[i] as Row)
-        markTuple(row)
-        const res = resolveEncodeSet(encode, row, ctx, mark.type, mark)
-        res.datum = row
-        res.__gen = gen
-        out[i] = res
+        out[i] = encodedItem(encode, datumOf(ctx, rows[i] as Row), ctx, mark, gen)
         continue
       }
       copy!.__gen = gen
@@ -7066,11 +7079,7 @@ function markItemsOf(
       const hittable = mark.interactive !== false
       const encodeAt = (i: number): SceneItem => {
         if (meter) meter.tick('mark encoding')
-        const row = datumOf(ctx.chart, rows[i] as Row)
-        markTuple(row)
-        const res = resolveEncodeSet(update, row, ctx, mark.type, mark)
-        res.datum = row
-        res.__gen = gen
+        const res = encodedItem(update, datumOf(ctx, rows[i] as Row), ctx, mark, gen)
         if (hittable && (res as { fill?: unknown }).fill === 'transparent') (res as unknown as Record<string, unknown>)._hit = true
         return res
       }
@@ -7136,14 +7145,9 @@ function markItemsOf(
         items = reencoded
       } else {
         const encodeRow = (row: Row): SceneItem => {
-          const copy = datumOf(ctx.chart, row)
-          markTuple(copy)
+          const copy = datumOf(ctx, row)
           // (a primitive tuple is the primitive itself to its item, as in vega)
-          const datum = PRIMITIVE_TUPLE in copy ? tupleDatum(copy) as Row : copy
-          const res = resolveEncodeSet(update, datum, ctx, mark.type, mark)
-          res.datum = datum
-          res.__gen = gen
-          return res
+          return encodedItem(update, PRIMITIVE_TUPLE in copy ? tupleDatum(copy) as Row : copy, ctx, mark, gen)
         }
         if (meter) {
           // Same loop with the clock sampled every 1024 items (limits ON only).
