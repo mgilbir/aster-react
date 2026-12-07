@@ -3451,8 +3451,9 @@ function canReuseMarkGroup(mark: CompiledMark, ctx: EvalContext, prevGroup: Scen
 
 /**
  * What a top-level group mark is made under besides its data and its scales (`markKeyOf` over the whole group definition: every
- * signal any mark, scale, dataset, axis, legend, title or layout inside it names, the view size, `extraFp` and the registry), and the
- * host's URL policy when something inside it is an image or a link.
+ * signal any mark, scale, dataset, axis, legend, title or layout inside it names, the view size, `extraFp` and the registry), the
+ * host's URL policy when something inside it is an image or a link, and the tick order of the view it continues when an axis is
+ * inside it.
  */
 function groupMarkKeyOf(mark: CompiledMark, ctx: EvalContext): string {
   const deps = groupDepsOf(mark, ctx.chart)
@@ -3460,7 +3461,9 @@ function groupMarkKeyOf(mark: CompiledMark, ctx: EvalContext): string {
   if (subtreeOf(mark).vets) key = `${key}\u0003${ctx.urlPolicy === undefined ? '' : dependencyKey(ctx.urlPolicy)}`
   // (the datasets its expressions read by name, by content: a selection's store; see `markKeyOf`)
   if (!deps.allData) for (const n of deps.exprData) key += `\u0004${n}=${datasetKey(ctx, n)}`
-  return key + encodeLogKey(mark, ctx) + retainKey(ctx)
+  // (only an axis inside it reads the view this evaluation continues: a subtree without one is made alike from a fresh view and
+  // from a continued one, so the first evaluation that continues the view a mount made keeps it)
+  return key + encodeLogKey(mark, ctx) + (subtreeOf(mark).axes ? retainKey(ctx) : '')
 }
 
 /**
@@ -3517,7 +3520,7 @@ function readsMarksIn(m: CompiledMark, known: ReadonlySet<string>, scoped: Reado
 }
 
 /** What a group mark's subtree holds that decides whether it may be kept (see `keptGroupMark`). */
-interface GroupSubtree { vets: boolean; refused: boolean }
+interface GroupSubtree { vets: boolean; refused: boolean; axes: boolean }
 const GROUP_SUBTREES = new WeakMap<CompiledMark, GroupSubtree>()
 /**
  * Transforms whose run writes what the evaluation shares beyond the subtree, or reads other marks: `identifier` numbers from the
@@ -3528,10 +3531,12 @@ const SHARED_STATE_TRANSFORMS = new Set(['identifier', 'force', 'stratify', 'nes
 function subtreeOf(mark: CompiledMark): GroupSubtree {
   let out = GROUP_SUBTREES.get(mark)
   if (out !== undefined) return out
-  out = { vets: false, refused: false }
+  out = { vets: false, refused: false, axes: false }
   const visit = (m: CompiledMark, depth: number): void => {
     if (depth > 64) { out!.refused = true; return }
     if (m.type === 'image' || encodesHref(m)) out!.vets = true
+    // (an axis of a group scope starts its ticks' order from the view this evaluation continues: see `retainKey`)
+    if (m.axes?.length) out!.axes = true
     // (a scope with signals of its own: their values are held under the scope's id, which no definition names)
     if (m.signalDefs?.length) out!.refused = true
     for (const t of [...(m.transform ?? []), ...(m.data ?? []).flatMap((d) => d.transform ?? [])] as Array<{ type?: unknown }>) {
