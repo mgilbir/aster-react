@@ -22,8 +22,8 @@ import {
   loadAddonsFor as leanLoadAddonsFor, checkUrlData, loadAddons, loadParts, notLoaded, partLoaded, partsNotLoaded, setUpShell, specNeeds,
   type AddonName, type EnginePart, type PartOptions, type SpecNeeds,
 } from '@aster-charts/core/internal'
-import { isVegaLiteSpec, normalizeSpecResult, toError, type NormalizedSpec } from './spec.js'
-import { pendingVegaLiteCheck, takeCompiled } from './vl-registry.js'
+import { normalizeSpecResult, toError, type NormalizedSpec } from './spec.js'
+import { vegaLiteCheck } from './vl-registry.js'
 
 /**
  * One promise per set of add-ons and parts: what resolves to `null` (loaded) or the error that stopped it. A load that succeeded is
@@ -111,12 +111,11 @@ export function useAddons(spec: VgSpec | null, urlData?: UrlDataMode, input?: Ad
  * does), so a chart waits once; `compileSpec` then takes that compile.
  */
 export function useVegaLiteCheck(spec: unknown, urlData?: UrlDataMode, input?: AddonInput | null, chart?: object): Error | null {
-  const check = pendingVegaLiteCheck()
-  return React.use(check?.wait !== undefined && isVegaLiteSpec(spec) ? check.wait(spec as VgSpec, urlData, input, chart) : NOTHING_TO_LOAD)
+  return React.use(vegaLiteCheck()?.wait?.(spec, urlData, input, chart) ?? NOTHING_TO_LOAD)
 }
 
 /** `normalizeSpecResult(spec)`, or the compile `useVegaLiteCheck`'s wait did for it. */
-export const compileSpec = (spec: unknown): NormalizedSpec => takeCompiled(spec) ?? normalizeSpecResult(spec)
+export const compileSpec = (spec: unknown): NormalizedSpec => vegaLiteCheck()?.take?.(spec) ?? normalizeSpecResult(spec)
 
 /**
  * The add-ons and parts `useAddons` would load for `spec` with these inputs (its computation, for `@aster-charts/react/vl`'s wait:

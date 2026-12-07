@@ -6,9 +6,9 @@
  * (`loadNeeded`: what `useAddons` will ask for, which it then finds loaded), so a Vega-Lite chart that needs parts of the engine suspends
  * once, not twice; and the compile is kept for the render that resumes (`take`), which does not compile again.
  */
-import type { UrlDataMode, VgSpec } from '@aster-charts/core'
+import type { UrlDataMode } from '@aster-charts/core'
 import { loadNeeded, type AddonInput } from './addons.js'
-import { normalizeSpecResult, toError, type NormalizedSpec } from './spec.js'
+import { isVegaLiteSpec, normalizeSpecResult, toError, type NormalizedSpec } from './spec.js'
 import type { VegaLiteCheck } from './vl-registry.js'
 import type { ChartCoreProps } from './ChartCore.js'
 
@@ -38,7 +38,9 @@ export function withShellWait(check: Pick<VegaLiteCheck, 'loaded' | 'load'>): Ve
   const waits = new WeakMap<object, Promise<Error | null>>()
   /** The compile a wait did, for the render it resumes; taken once. */
   const compiled = new WeakMap<object, NormalizedSpec>()
-  const wait = (spec: VgSpec, urlData: UrlDataMode | undefined, given: AddonInput | null | undefined, chart?: object): Promise<Error | null> => {
+  const wait = (raw: unknown, urlData: UrlDataMode | undefined, given: AddonInput | null | undefined, chart?: object): Promise<Error | null> | undefined => {
+    if (check.loaded() || !isVegaLiteSpec(raw)) return undefined
+    const spec = raw as object
     let p = waits.get(spec)
     if (p === undefined) {
       const input = chart !== undefined ? chartInput(chart as ChartCoreProps) : given

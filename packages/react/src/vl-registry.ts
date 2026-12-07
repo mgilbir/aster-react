@@ -28,10 +28,11 @@ export interface VegaLiteCheck {
   loaded: () => boolean
   load: () => Promise<void>
   /**
-   * The shells' wait for a spec (vl-wait.ts): the check, then the spec compiled and the parts it needs loaded, in one promise per spec;
-   * `null` input: the spec is compiled but not evaluated, no part is loaded for it.
+   * The shells' wait for a spec (vl-wait.ts): `undefined` when there is nothing to wait for (the check is loaded, or the spec is not
+   * Vega-Lite), else the check, then the spec compiled and the parts it needs loaded, in one promise per spec; `null` input: the spec
+   * is compiled but not evaluated, no part is loaded for it.
    */
-  wait?: (spec: VgSpec, urlData: UrlDataMode | undefined, input: AddonInput | null | undefined, chart?: object) => Promise<Error | null>
+  wait?: (spec: unknown, urlData: UrlDataMode | undefined, input: AddonInput | null | undefined, chart?: object) => Promise<Error | null> | undefined
   /** The compile a wait did for `spec`, taken once (`compileSpec`). */
   take?: (spec: unknown) => NormalizedSpec | undefined
 }
@@ -41,8 +42,9 @@ export interface VegaLiteCheck {
 // imports `@aster-charts/react/vl`, the other renders `<Chart>`), and a module-level
 // variable would be invisible across them.
 const REGISTRY_KEY = Symbol.for('@aster-charts/react/vega-lite-compiler')
-const CHECK_KEY = Symbol.for('@aster-charts/react/vega-lite-check')
-interface Registry { [REGISTRY_KEY]?: VegaLiteCompiler | null; [CHECK_KEY]?: VegaLiteCheck | null }
+/** (the compiler as registered: with its check, when the check loads on demand) */
+type Registered = VegaLiteCompiler & { check?: VegaLiteCheck }
+interface Registry { [REGISTRY_KEY]?: Registered | null }
 const registry = globalThis as unknown as Registry
 
 /**
@@ -50,21 +52,20 @@ const registry = globalThis as unknown as Registry
  * demand (a compiler registered without one needs nothing loaded).
  */
 export function registerVegaLiteCompiler(fn: VegaLiteCompiler, check?: VegaLiteCheck): void {
-  registry[REGISTRY_KEY] = fn
-  registry[CHECK_KEY] = check ?? null
+  registry[REGISTRY_KEY] = check ? Object.assign((spec: VgSpec) => fn(spec), { check }) : fn
 }
+
+/** @internal The registered compiler's check (loaded or not), `undefined` when there is none. */
+export const vegaLiteCheck = (): VegaLiteCheck | undefined => registry[REGISTRY_KEY]?.check
 
 /**
  * @internal The registered compiler's check, when it is still to be loaded: `undefined` when there is nothing to load (it is loaded,
  * it was registered without a loader, or no compiler is registered: compiling then throws the error that names the missing import).
  */
 export function pendingVegaLiteCheck(): VegaLiteCheck | undefined {
-  const check = registry[CHECK_KEY]
-  return check != null && !check.loaded() ? check : undefined
+  const check = vegaLiteCheck()
+  return check !== undefined && !check.loaded() ? check : undefined
 }
-
-/** @internal The compile the shells' wait did for `spec` (`take` of the registered check), taken once. */
-export const takeCompiled = (spec: unknown): NormalizedSpec | undefined => registry[CHECK_KEY]?.take?.(spec)
 
 /** True once `@aster-charts/react/vl` has been imported (by any copy of this package). */
 export function hasVegaLiteCompiler(): boolean {
@@ -87,5 +88,4 @@ export function compileVegaLite(spec: VgSpec): VgSpec {
 /** @internal Test seam: restore the "addon not imported" state. */
 export function resetVegaLiteCompiler(): void {
   registry[REGISTRY_KEY] = null
-  registry[CHECK_KEY] = null
 }
