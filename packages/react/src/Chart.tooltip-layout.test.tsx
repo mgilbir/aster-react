@@ -88,23 +88,6 @@ afterEach(() => {
   document.body.innerHTML = ''
 })
 
-/** Mounts the chart under a Profiler that counts the commits of its tree (the tooltip's included: it renders in the chart's tree). */
-function mount(Chart: ChartComponent, props: Record<string, unknown> = {}): { host: HTMLElement; commits: () => number } {
-  const container = document.createElement('div')
-  document.body.appendChild(container)
-  const root = createRoot(container)
-  roots.push(root)
-  let commits = 0
-  act(() => {
-    root.render(
-      <React.Profiler id="chart" onRender={() => { commits++ }}>
-        <Chart spec={spec} width={400} height={300} tooltip {...props} />
-      </React.Profiler>,
-    )
-  })
-  frame()
-  return { host: container.firstElementChild as HTMLElement, commits: () => commits }
-}
 const move = (host: HTMLElement, x: number, y: number): void => {
   const target = host.querySelector('svg .mark-symbol path') ?? host
   act(() => { target.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: x, clientY: y })) })
@@ -112,9 +95,27 @@ const move = (host: HTMLElement, x: number, y: number): void => {
 const placed = (): [string, string, string] => [tip()!.style.left, tip()!.style.top, tip()!.style.visibility]
 
 forEachVariant(['svg', 'interaction'], (Chart: ChartComponent) => {
+  /** Mounts the chart under a Profiler that counts the commits of its tree (the tooltip's included: it renders in the chart's tree). */
+  function mount(props: Record<string, unknown> = {}): { host: HTMLElement; commits: () => number } {
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    roots.push(root)
+    let commits = 0
+    act(() => {
+      root.render(
+        <React.Profiler id="chart" onRender={() => { commits++ }}>
+          <Chart spec={spec} width={400} height={300} tooltip {...props} />
+        </React.Profiler>,
+      )
+    })
+    frame()
+    return { host: container.firstElementChild as HTMLElement, commits: () => commits }
+  }
+
   describe('a pointer move places the tooltip from its known layout: no layout read, one commit', () => {
     it('the first box renders hidden at the origin, is read once the browser laid it out, and shows where it goes before paint', () => {
-      const { host, commits } = mount(Chart)
+      const { host, commits } = mount()
       const before = commits()
       move(host, A.x, A.y)
       // (the move's own commit reads nothing: the box is hidden, at the origin of its containing block, until it is laid out)
@@ -127,7 +128,7 @@ forEachVariant(['svg', 'interaction'], (Chart: ChartComponent) => {
     })
 
     it('moves over the same item and over other items of the same size: one commit each, no layout read', () => {
-      const { host, commits } = mount(Chart)
+      const { host, commits } = mount()
       move(host, A.x, A.y)
       frame()
       const r0 = reads
@@ -143,7 +144,7 @@ forEachVariant(['svg', 'interaction'], (Chart: ChartComponent) => {
     })
 
     it('content of another size is read when laid out, and moves the box before paint only where its size moves it', () => {
-      const { host, commits } = mount(Chart)
+      const { host, commits } = mount()
       const { innerWidth: vw } = window
       move(host, A.x, A.y)
       frame()
@@ -171,7 +172,7 @@ forEachVariant(['svg', 'interaction'], (Chart: ChartComponent) => {
     })
 
     it('the reading that moves the box is committed in a microtask (before the browser paints), not in a later task', async () => {
-      const { host } = mount(Chart)
+      const { host } = mount()
       move(host, A.x, A.y)
       // (outside act, as a browser delivers it: a store update React flushes synchronously, in a microtask)
       const flag = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -187,7 +188,7 @@ forEachVariant(['svg', 'interaction'], (Chart: ChartComponent) => {
     })
 
     it('a viewport resize reads the layout again: the box flips by the new viewport at the next move', () => {
-      const { host } = mount(Chart)
+      const { host } = mount()
       move(host, C.x, C.y)
       frame()
       expect(placed()).toEqual([`${C.x + 10}px`, `${C.y + 10}px`, ''])
@@ -205,7 +206,7 @@ forEachVariant(['svg', 'interaction'], (Chart: ChartComponent) => {
     })
 
     it('a scroll reads where a transformed containing block is again', () => {
-      const { host } = mount(Chart, { tooltipContainer: null })
+      const { host } = mount({ tooltipContainer: null })
       origin.x = 37
       origin.y = -12
       move(host, A.x, A.y)
