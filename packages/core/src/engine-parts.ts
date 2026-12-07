@@ -188,7 +188,7 @@ function howToLoad(name: EnginePart): string {
   const entry = CARRIED_BY[name]
   if (entry !== null) return `load it before evaluating (loadPartsFor in @aster-charts/core/addons), or import ${entry}, which carries it`
   if (name === 'canvas') return 'it belongs to the canvas renderer, which <Chart renderer="canvas"> loads (the canvas capability); no entry of @aster-charts/core carries it'
-  if (name === 'hit') return 'it belongs to hit testing, which <Chart> loads for a chart that reads the pointer (the interaction capability); no entry of @aster-charts/core carries it (@aster-charts/core/hit exports the index itself, not through the slot)'
+  if (name === 'hit') return 'it belongs to hit testing, which <Chart> loads for a chart that reads the pointer (the interaction capability); no entry of @aster-charts/core carries it'
   if (name === 'signals') return 'it belongs to the signal loop, which <Chart> loads for a chart that binds events (the interaction capability); no entry of @aster-charts/core carries it'
   return 'load it with loadParts in @aster-charts/core/addons; no entry of @aster-charts/core carries it'
 }

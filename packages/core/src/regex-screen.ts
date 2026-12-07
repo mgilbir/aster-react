@@ -1213,5 +1213,5 @@ export function regexHazard(source: string, flags = '', subject = REGEX_MAX_INPU
  * The screen as a part of the engine, put in its slot when this module runs (see engine-parts.ts and limits.ts, which refuses every
  * pattern under limits without it): this module is the part's own.
  */
-export const regexPart: EngineParts['regex'] = { regexModel }
-installPart('regex', regexPart)
+export const part: EngineParts['regex'] = { regexModel }
+installPart('regex', part)

@@ -10,7 +10,7 @@ import {
   REGEX_MAX_INPUT, REGEX_MAX_PATTERN, REGEX_NS_PER_UNIT, REGEX_RUN_BUDGET_MS,
   type Allotment, type Charges, type LimitClock, type LimitMeter, type SpecLimits,
 } from './limits.js'
-import { installPart, part, type EngineParts } from './engine-parts.js'
+import { installPart, part as slot, type EngineParts } from './engine-parts.js'
 import { dataInputOf, specList } from './spec-structure.js'
 import { ownGet } from './util.js'
 
@@ -251,7 +251,7 @@ function screenRegex(pattern: string, flags = ''): Screened | undefined {
   active.clock.check('regular expression')
   // The screen is a part the React shells load on demand (engine-parts.ts): reading its slot throws when it is not loaded, so a
   // pattern is refused, never run unscreened. (null: the RegExp constructor rejects the pattern, and says why itself)
-  const model = part('regex').regexModel(pattern, flags)
+  const model = slot('regex').regexModel(pattern, flags)
   if (typeof model === 'string') throw limitViolation(`regexSafety: ${model}: /${shownPattern(pattern)}/`)
   return model ? { degree: model.degree, work: model.work, length: pattern.length } : undefined
 }
@@ -545,5 +545,5 @@ export function openMeter(limits: SpecLimits): LimitMeter {
 }
 
 /** The part itself, put in its slot when this module runs (see engine-parts.ts and limits.ts, which opens no scope without it). */
-export const limitsPart: EngineParts['limits'] = { validateLimits, createLimitClock, openMeter, checkChartRegex, checkSpecLimits, checkSceneLimits, checkSvgLength }
-installPart('limits', limitsPart)
+export const part: EngineParts['limits'] = { validateLimits, createLimitClock, openMeter, checkChartRegex, checkSpecLimits, checkSceneLimits, checkSvgLength }
+installPart('limits', part)
