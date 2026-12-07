@@ -169,6 +169,13 @@ forEachVariant(['svg'], (Chart, variant) => describe(`Vega-Lite on the lean comp
   ] as const) {
     variant.it(needs as never, `with ${name}, the check adds no wait: the chart waits as often as with the check already loaded`, async () => {
       const drawn = (c: HTMLElement): boolean => c.querySelector(name === 'renderer="canvas"' ? 'canvas' : 'svg') !== null
+      // (a first mount primes the modules the props reach: the first canvas mount of a module's lifetime waits twice, the canvas path's
+      // own behaviour, which is not what this compares)
+      await loadVlCheck()
+      mount(<Chart spec={LINES(`${name} (priming)`)} width={240} height={120} {...(props as object)} />)
+      await settle()
+      await unmountAll()
+      fresh()
       // (with the check loaded: the waits the parts alone make)
       await loadVlCheck()
       waits.count = 0
