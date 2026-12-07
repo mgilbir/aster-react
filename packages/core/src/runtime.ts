@@ -696,8 +696,6 @@ interface PassMemory {
 }
 
 interface EvalContext {
-  /** Whether an item's datum records the tuple it stands for (see `datumOf`), once known in this evaluation. */
-  linksDatums?: boolean
   chart: CompiledChart
   /** The scenegraph item an encode's expressions see as `item` while it is encoded (see resolveEncodeSet), else undefined. */
   encodeItem?: object
@@ -4290,29 +4288,24 @@ const HISTORIES_KEPT = new WeakMap<CompiledChart, boolean>()
 const DATUMS_LINKED = new WeakMap<CompiledChart, boolean>()
 
 /**
- * A copy of `row` for an item's `datum`. It records the tuple it stands for (util.ts `copyTuple`) only where something may ask which
- * tuple an item's datum stands for: an expression that compares two objects (`comparesTuples`), or a step of a pipeline that keeps
- * what vega's tuples carry (tuple-history.ts `vegaPlan`) reading a signal, which may hold a datum (runtime.ts `sameParam`). Elsewhere
- * a chart keeps tuple histories for its rows alone, and recording one origin per item at every encode is work nothing reads.
+ * How an item's `datum` is copied from its row, decided once per chart and asked once per mark, not per item. The copy records the
+ * tuple it stands for (util.ts `copyTuple`) only where something may ask which tuple an item's datum stands for: an expression that
+ * compares two objects (`comparesTuples`), or a step of a pipeline that keeps what vega's tuples carry (tuple-history.ts `vegaPlan`)
+ * reading a signal, which may hold a datum (runtime.ts `sameParam`). Elsewhere a chart keeps tuple histories for its rows alone, and
+ * recording one origin per item at every encode is work nothing reads.
  */
-function datumOf(ctx: EvalContext, row: Row): Row {
-  // (decided once per chart, read once per evaluation: `ctx.linksDatums`)
-  let linked = ctx.linksDatums
+function datumCopier(chart: CompiledChart): (row: Row) => Row {
+  let linked = DATUMS_LINKED.get(chart)
   if (linked === undefined) {
-    const chart = ctx.chart
-    linked = DATUMS_LINKED.get(chart)
-    if (linked === undefined) {
-      linked = chart.comparesTuples === true || chart.data.some((d) => vegaPlan(d.transform) !== null && d.transform.some((t) => (stepReadsOf(t)?.signals.length ?? 0) > 0))
-      DATUMS_LINKED.set(chart, linked)
-    }
-    ctx.linksDatums = linked
+    linked = chart.comparesTuples === true || chart.data.some((d) => vegaPlan(d.transform) !== null && d.transform.some((t) => (stepReadsOf(t)?.signals.length ?? 0) > 0))
+    DATUMS_LINKED.set(chart, linked)
   }
-  const copy = linked ? copyTuple(row) : { ...row }
-  markTuple(copy)
-  return copy
+  return linked ? linkedDatum : plainDatum
 }
+const linkedDatum = (row: Row): Row => { const copy = copyTuple(row); markTuple(copy); return copy }
+const plainDatum = (row: Row): Row => { const copy = { ...row }; markTuple(copy); return copy }
 
-/** The item `encode` makes of `datum` (an item's datum, `datumOf`) in this generation. */
+/** The item `encode` makes of `datum` (an item's datum, `datumCopier`) in this generation. */
 function encodedItem(encode: Record<string, EncodeValue | EncodeValue[]>, datum: Row, ctx: EvalContext, mark: CompiledMark, gen: number): SceneItem {
   const res = resolveEncodeSet(encode, datum, ctx, mark.type, mark)
   res.datum = datum
@@ -6815,6 +6808,7 @@ function reencodeChannels(mark: CompiledMark, ctx: EvalContext, prevGroup: Scene
   const order = [...plan.plainKeys, ...plan.signalKeys].filter((k) => changed.includes(k))
   const binding = ctx.encodeBinding
   const gen = ctx.gen
+  let datumOf: ((row: Row) => Row) | undefined
   const out = new Array<SceneItem>(record.items.length)
   try {
     // (each channel's entry read once for the pass, not once per item: see channelResolver)
@@ -6836,7 +6830,7 @@ function reencodeChannels(mark: CompiledMark, ctx: EvalContext, prevGroup: Scene
       // (every channel evaluated again came out as it was: the item is the one before, as a kept item is)
       if (!whole && copy === undefined) { out[i] = before as unknown as SceneItem; continue }
       if (whole) {
-        out[i] = encodedItem(encode, datumOf(ctx, rows[i] as Row), ctx, mark, gen)
+        out[i] = encodedItem(encode, (datumOf ??= datumCopier(ctx.chart))(rows[i] as Row), ctx, mark, gen)
         continue
       }
       copy!.__gen = gen
@@ -7077,9 +7071,10 @@ function markItemsOf(
       // (an interactive mark's transparent items are marked `_hit` as they are encoded: an update touches only these)
       hitMarked = true
       const hittable = mark.interactive !== false
+      const datumOf = datumCopier(ctx.chart)
       const encodeAt = (i: number): SceneItem => {
         if (meter) meter.tick('mark encoding')
-        const res = encodedItem(update, datumOf(ctx, rows[i] as Row), ctx, mark, gen)
+        const res = encodedItem(update, datumOf(rows[i] as Row), ctx, mark, gen)
         if (hittable && (res as { fill?: unknown }).fill === 'transparent') (res as unknown as Record<string, unknown>)._hit = true
         return res
       }
@@ -7144,8 +7139,9 @@ function markItemsOf(
       if (reencoded !== null) {
         items = reencoded
       } else {
+        const datumOf = datumCopier(ctx.chart)
         const encodeRow = (row: Row): SceneItem => {
-          const copy = datumOf(ctx, row)
+          const copy = datumOf(row)
           // (a primitive tuple is the primitive itself to its item, as in vega)
           return encodedItem(update, PRIMITIVE_TUPLE in copy ? tupleDatum(copy) as Row : copy, ctx, mark, gen)
         }
