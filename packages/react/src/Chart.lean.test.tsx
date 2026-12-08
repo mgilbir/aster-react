@@ -187,7 +187,7 @@ forEachVariant(['svg'], (Chart, variant) => describe(`${variant.name} on the lea
     expect(c.innerHTML).toBe(expected)
   })
 
-  variant.it(['interaction'], 'what reads the pointer waits for the hit index; a chart nothing reads the pointer of never loads it', async () => {
+  variant.it(['interaction'], 'what picks with the hit index draws without waiting for it and loads it after; a chart nothing reads the pointer of never loads it', async () => {
     // (no tooltip, no point selection, no item cursor, no signal loop: nothing picks)
     const quiet = mount(<Chart spec={PLAIN} width={300} height={200} />)
     expect(quiet.querySelector('svg')).not.toBeNull()
@@ -204,10 +204,41 @@ forEachVariant(['svg'], (Chart, variant) => describe(`${variant.name} on the lea
     ] as const) {
       withdrawParts(ENGINE_PARTS)
       const c = mount(el)
-      expect(c.innerHTML, what).toBe('<i id="fb"></i>')
+      // (drawn in its first commit: the hit index is not waited for)
+      expect(c.querySelector('svg'), what).not.toBeNull()
+      expect(partLoaded('hit'), what).toBe(false)
       await settle()
       expect(ENGINE_PARTS.filter(partLoaded), what).toEqual(['hit'])
-      expect(c.querySelector('svg'), what).not.toBeNull()
+    }
+  })
+
+  variant.it(['interaction'], 'a pointer move before the hit index is in picks nothing and asks for it; the next move after it arrives picks', async () => {
+    const TIP = {
+      width: 400, height: 300, padding: 5, autosize: 'none',
+      data: [{ name: 'table', values: [{ x: 1, y: 2 }, { x: 2, y: 3 }] }],
+      scales: [{ name: 'x', type: 'linear', domain: [0, 10], range: 'width' }, { name: 'y', type: 'linear', domain: [0, 10], range: 'height' }],
+      marks: [{ type: 'symbol', from: { data: 'table' }, encode: { update: { x: { scale: 'x', field: 'x' }, y: { scale: 'y', field: 'y' }, size: { value: 50 }, tooltip: { signal: 'datum' } } } }],
+    } as VgSpec
+    // (no animation frame runs here: the part is asked for by the move, not by the chart after its paint)
+    const raf = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(() => 0)
+    try {
+      const c = mount(<Chart spec={TIP} width={400} height={300} tooltip />)
+      for (const p of pending.splice(0)) await p
+      expect(c.querySelector('svg')).not.toBeNull()
+      expect(partLoaded('hit')).toBe(false)
+      const sym = c.querySelector('.mark-symbol path')!
+      const rect = c.getBoundingClientRect()
+      const move = (): void => { act(() => { sym.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: rect.left + 45, clientY: rect.top + 245 })) }) }
+      move()
+      expect(chartTooltip()).toBeNull()
+      await settle()
+      expect(partLoaded('hit')).toBe(true)
+      // (nothing is replayed: the tooltip waits for the next move)
+      expect(chartTooltip()).toBeNull()
+      move()
+      expect(chartTooltip()?.textContent).toContain('x:')
+    } finally {
+      raf.mockRestore()
     }
   })
 
@@ -437,3 +468,29 @@ forEachVariant(['svg'], (Chart, variant) => describe(`${variant.name} on the lea
     expect(c.innerHTML).toBe(expected)
   })
 }))
+
+describe('a hit index that fails to load', () => {
+  it('is reported once; the chart draws and picks nothing, and does not ask again on every move', async () => {
+    const { SvgChart } = await import('./SvgChart')
+    const { interaction } = await import('./interaction-capability')
+    const TIP = {
+      width: 400, height: 300, padding: 5, autosize: 'none',
+      data: [{ name: 'table', values: [{ x: 1, y: 2 }, { x: 2, y: 3 }] }],
+      scales: [{ name: 'x', type: 'linear', domain: [0, 10], range: 'width' }, { name: 'y', type: 'linear', domain: [0, 10], range: 'height' }],
+      marks: [{ type: 'symbol', from: { data: 'table' }, encode: { update: { x: { scale: 'x', field: 'x' }, y: { scale: 'y', field: 'y' }, size: { value: 50 }, tooltip: { signal: 'datum' } } } }],
+    } as VgSpec
+    let asked = 0
+    const broken = { ...interaction, loadHit: () => { asked++; return Promise.reject(new Error('network down')) } }
+    const errors: string[] = []
+    const c = mount(<SvgChart spec={TIP} width={400} height={300} interaction={broken} tooltip onError={(e) => errors.push(e.message)} />)
+    await settle()
+    expect(c.querySelector('svg')).not.toBeNull()
+    const sym = c.querySelector('.mark-symbol path')!
+    const rect = c.getBoundingClientRect()
+    for (let i = 0; i < 3; i++) act(() => { sym.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: rect.left + 45 + i, clientY: rect.top + 245 })) })
+    await settle()
+    expect(chartTooltip()).toBeNull()
+    expect(errors).toEqual(['[aster] hit index: network down; nothing is picked'])
+    expect(asked).toBe(1)
+  })
+})

@@ -12,7 +12,7 @@ import {
   createPointMapper,
   resolveCursor,
   consoleLogger,
-  checkChartRows, shareRowWatch, sceneScaleMap,
+  checkChartRows, shareRowWatch, sceneScaleMap, partLoaded,
 } from '@aster-charts/core/internal'
 import { isPromiseLike, useChartEpoch, useStableContent, useStableSpecRows, toError, type NormalizedSpec } from './spec.js'
 import { compileSpec, useAddons, useVegaLiteCheck } from './addons.js'
@@ -204,6 +204,8 @@ function a11yTreeOptions(a11y: ChartProps['a11y'], label: string | undefined, se
 
 /** How long the canvas renderer waits for the url images of a scene, all together, before it leaves the rest undrawn. */
 const CANVAS_IMAGE_TIMEOUT_MS = 10_000
+/** `requestHit`'s answer when the hit index's part is in (or the capability has it built in). */
+const HIT_IN: Promise<boolean> = Promise.resolve(true)
 
 /** What `getPng` rejects with on a chart that was not given the PNG capability (`<SvgChart>` without `png`). */
 export const PNG_NEEDS_CAPABILITY =
@@ -398,10 +400,9 @@ function ChartView({
   const addonError = useAddons(sceneOverride !== undefined || specError !== null ? null : specProp, urlData, {
     limits: limits != null, random: random != null, signals, canvas: requestedRenderer === 'canvas' ? canvasCap : undefined,
     eventLoop: loadLoop !== undefined ? { load: loadLoop, listeners: signalListeners != null || onSignal != null, always: sceneOverride !== undefined } : undefined,
-    // (the hit index, for whatever picks the item under the pointer: see `hitIndexFor` and its callers)
-    hit: interaction?.loadHit !== undefined
-      ? { load: interaction.loadHit, wanted: tooltip || renderTooltip != null || onPointSelect != null || onSelectionChange != null || sceneOverride !== undefined }
-      : undefined,
+    // (the hit index, with the loop when it binds: its handlers pick the event's item. A tooltip, a click's point selection and an item
+    // cursor do not wait for it: see `requestHit`)
+    hit: interaction?.loadHit !== undefined ? { load: interaction.loadHit } : undefined,
   })
   const stableLimits = useStableContent(limits)
   // The identity rule (see inputs.ts): JSON-shaped props by content, `data` by its datasets' row arrays, the functions of
@@ -846,14 +847,38 @@ function ChartView({
   // scene hit index, rebuilt only when the displayed scene object (or the renderer) changes. It picks as the renderer
   // shown does: vega's canvas pick tests the bounds it measured, the browser's hit test of the SVG does not.
   const hitIndexRef = React.useRef<{ scene: SceneRoot | null; renderer: string; index: HitIndex | null }>({ scene: null, renderer: '', index: null })
+  // The hit index's part, for a chart whose signal loop does not bind (one that binds it waited for the part with the loop, before its
+  // first render: see `useAddons`): loaded after the chart is painted (see the idle build below), so it is never part of the mount, or at
+  // the first pointer event that would pick with it, whichever comes first. Until it is in nothing is picked -- no tooltip, a click selects
+  // no point, the item cursor is the default -- and the first pointer event after it arrives picks as any other. A failed import is
+  // reported once, as a problem the chart carries on through (it picks nothing); a load that succeeded is not kept, so a part withdrawn
+  // since is loaded again.
+  const hitLoadRef = React.useRef<Promise<boolean> | null>(null)
+  const requestHit = React.useCallback((): Promise<boolean> => {
+    const load = interaction?.loadHit
+    if (load === undefined || partLoaded('hit')) return HIT_IN
+    if (hitLoadRef.current === null) {
+      const p: Promise<boolean> = load().then(
+        () => { if (hitLoadRef.current === p) hitLoadRef.current = null; return true },
+        (e: unknown) => { reportProblem(`hit index: ${toError(e).message}; nothing is picked`); return false },
+      )
+      hitLoadRef.current = p
+    }
+    return hitLoadRef.current
+  }, [interaction, reportProblem])
   const hitIndexFor = React.useCallback((target: SceneRoot | null): HitIndex | null => {
     if (target == null) return null
     if (interaction == null) return null
+    // (the part not in yet: this event picks nothing, and asks for it)
+    if (interaction.loadHit !== undefined && !partLoaded('hit')) {
+      void requestHit()
+      return null
+    }
     if (hitIndexRef.current.scene !== target || hitIndexRef.current.renderer !== renderer) {
       hitIndexRef.current = { scene: target, renderer, index: interaction.buildHitIndex(target, undefined, renderer === 'canvas' ? { renderer } : undefined) }
     }
     return hitIndexRef.current.index
-  }, [interaction, renderer])
+  }, [interaction, renderer, requestHit])
   // `transition`: a change of data is drawn as frames from the picture on screen to the new scene (see transition.ts). The
   // options are read when a transition starts, so a new options object restarts nothing.
   const transitionOptions = resolveTransition(transition)
@@ -1639,6 +1664,44 @@ function ChartView({
     [interactive, interaction, scene],
   )
   const readsPointer = watchCursor || hasInteraction || tooltipEnabled || zoomEnabled || loopReadsPointer
+  // The hit index of the scene on screen, built while the page is idle after it is drawn, so the first pointer move over the chart picks
+  // from an index instead of building it cold (a dense chart's index reads every path's outline). Only for a chart that picks with it
+  // (a tooltip, a click's point selection, an item cursor, a bound signal loop); never before the paint (an idle callback runs after it),
+  // and a scene replaced before the callback runs is not indexed (the callback is cancelled; `hitIndexFor` builds the index of the scene
+  // it is asked about in any case). Without `requestIdleCallback` nothing is built ahead.
+  // The part itself, when it is not in (a chart that picks and binds no loop: see `requestHit`), is asked for at the same point, two
+  // frames after the commit, whether or not the page has idle time: the frame that paints the chart and the one after it are the mount's.
+  const picksWithHit = tooltipEnabled || onPointSelect != null || onSelectionChange != null || watchCursor
+  const idleHitScene = interaction != null && displayScene != null && (picksWithHit || interactive) ? displayScene : null
+  React.useEffect(() => {
+    // (a chart whose only reader is a loop that is not bound, with the part not in: nothing would pick, and nothing is fetched)
+    if (idleHitScene === null || (!picksWithHit && !partLoaded('hit'))) return
+    const win = containerRef.current?.ownerDocument.defaultView as (Window & typeof globalThis) | null | undefined
+    // (no animation frames -- a window that renders nothing -- or the part in and no idle callbacks: nothing to ask for ahead; a pointer
+    // event still asks for the part, see `hitIndexFor`)
+    if (typeof win?.requestAnimationFrame !== 'function' || (partLoaded('hit') && typeof win.requestIdleCallback !== 'function')) return
+    let idle: number | undefined
+    let frame = win.requestAnimationFrame(() => {
+      frame = win.requestAnimationFrame(() => {
+        const build = (): void => {
+          // (`frame` is 0 once the effect is cleaned up: a scene replaced meanwhile is not indexed)
+          if (frame === 0 || typeof win.requestIdleCallback !== 'function') return
+          idle = win.requestIdleCallback(() => {
+            // (a chart whose signal loop is not bound and that shows no tooltip, point selection or item cursor picks nothing)
+            if (!picksWithHit && signalBindingRef.current == null) return
+            hitIndexFor(idleHitScene)
+          })
+        }
+        if (partLoaded('hit')) build()
+        else void requestHit().then((ok) => { if (ok) build() })
+      })
+    })
+    return () => {
+      win.cancelAnimationFrame(frame)
+      frame = 0
+      if (idle !== undefined) win.cancelIdleCallback(idle)
+    }
+  }, [idleHitScene, hitIndexFor, picksWithHit, requestHit])
   React.useEffect(() => {
     const el = containerRef.current
     if (!readsPointer || !el) return

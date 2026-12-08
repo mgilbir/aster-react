@@ -33,10 +33,10 @@ import { sortReadsCategoriesOnly } from './scale-domain.js'
 import { implicit as implicitCategory } from './scale-discrete.js'
 
 /** Scale types whose domain is an ordered set of discrete values. */
-import { ITEM_MARK, geoRegistry, requireGeo } from './registry.js'
+import { ITEM_MARK, forceContinuation, geoRegistry, requireGeo } from './registry.js'
 import { chartLocale, formatEnvironmentKey, type Locale } from './locale.js'
 import { adjustSpatial, ENTER_COPY, spatialProgramFor, type SpatialProgram } from './spatial.js'
-import { holdsSignal, objectProperty } from './object-property.js'
+import { objectProperty } from './object-property.js'
 import type {
   CompiledAxis,
   CompiledChart,
@@ -86,10 +86,7 @@ import { defaultMergedConfig } from './config-defaults.js'
 
 // The legend builder and the grid layout are parts the React shells load on demand (engine-parts.ts): read from their slots when a
 // spec has a legend or a layout, which every entry that evaluates fills.
-const buildLegendGuide: typeof import('./guide-legend.js').buildLegend = (inp) => part('legend').buildLegend(inp)
-const entriesRefusal: typeof import('./guide-legend.js').entriesRefusal = (p) => part('legend').entriesRefusal(p)
 const legendType: typeof import('./guide-legend.js').legendType = (spec, scaleType) => part('legend').legendType(spec, scaleType)
-const placeLegendStack: typeof import('./guide-legend.js').placeLegendStack = (...args) => part('legend').placeLegendStack(...args)
 const layoutFacet: typeof import('./trellis.js').layoutFacet = (...args) => part('layout').layoutFacet(...args)
 
 const DEFAULT_SIZE = 500
@@ -607,7 +604,7 @@ interface GuideScope {
  * The first pass of a build records every failure with the instance (`path`) and the step of the scope it was at, and picks the
  * earliest; the second runs only up to it. Which failures there are, by step:
  */
-interface AbortPoint {
+export interface AbortPoint {
   /** the instance of the scope the failing operator is in: the ordinals of the group items from the view down (the view is `[]`) */
   path: number[]
   /** the axis it is at (its ticks, when `inside` is not set: a failing axis is not made; else the axis part-made); `Infinity` for a later step */
@@ -690,12 +687,12 @@ interface PassRecord {
 }
 
 /** The previous pass's record (undefined for the first) and the one this pass writes. */
-interface PassMemory {
+export interface PassMemory {
   prev: PassRecord | undefined
   cur: PassRecord
 }
 
-interface EvalContext {
+export interface EvalContext {
   chart: CompiledChart
   /** The scenegraph item an encode's expressions see as `item` while it is encoded (see resolveEncodeSet), else undefined. */
   encodeItem?: object
@@ -893,7 +890,7 @@ interface EvalContext {
  * and expressions that do not parse (vega throws those from vega.parse) are never recovered:
  * they are rethrown to the caller.
  */
-function reportEvalError(ctx: EvalContext, e: unknown): void {
+export function reportEvalError(ctx: EvalContext, e: unknown): void {
   refuseUnrecoverable(e)
   ctx.failed = true
   ctx.logger.error(e)
@@ -910,7 +907,7 @@ function refuseUnrecoverable(e: unknown): void {
  * fails: the point is recorded here, the first pass of a build finds the earliest and logs its error, and the second pass makes
  * only what ranked before it (see `buildContent`).
  */
-function failPass(ctx: EvalContext, point: Omit<AbortPoint, 'path'> & { path?: number[] }, e: unknown): void {
+export function failPass(ctx: EvalContext, point: Omit<AbortPoint, 'path'> & { path?: number[] }, e: unknown): void {
   refuseUnrecoverable(e)
   ctx.failed = true
   ctx.abort.failures.push({ ...point, path: point.path ?? ctx.scope.path, error: e })
@@ -1805,7 +1802,7 @@ function abortAtThrowingSignal(ctx: EvalContext): string | undefined {
 function continuesItems(ctx: EvalContext, scene: SceneRoot): boolean {
   const before = datasetsOfScene(scene)
   // (the rows a `force` layout links are rewritten by it, in the scene's datasets: their ends are its nodes -- they are the layout's
-  // inputs, which it tells again by what it holds, see `continueForce`)
+  // inputs, which it tells again by what it holds, see `continueForce` in force-layout.ts)
   const linked = forceLinkDatasets(ctx.chart)
   for (const name of markSourcesOf(ctx.chart)) {
     if (linked.has(name)) continue
@@ -2181,7 +2178,7 @@ function initReady(ctx: EvalContext, name: string): boolean {
  * The first error of the signals a guide's ticks or entries operator is given, in the order it is given them (vega makes each an
  * operator of its own, ranked just before that one), or undefined when none throws.
  */
-function paramsFailure(ctx: EvalContext, params: readonly unknown[]): { error: unknown } | undefined {
+export function paramsFailure(ctx: EvalContext, params: readonly unknown[]): { error: unknown } | undefined {
   // (a parameter that is a list or an object holding signals is one expression too, vega's `objectProperty`: a signal in it that
   // throws fails it, C398)
   const signals: string[] = []
@@ -2202,19 +2199,11 @@ function paramsFailure(ctx: EvalContext, params: readonly unknown[]): { error: u
 
 /** A parameter of a guide's operator: the value, or what its signal holds (once {@link paramsFailure} has found that none throws). */
 /** An expression's value under the evaluation's signals. */
-const evalCode = (ctx: EvalContext, code: string): unknown => evalSignal(ctx.runtime.expr(code), ctx.signalParams)
+export const evalCode = (ctx: EvalContext, code: string): unknown => evalSignal(ctx.runtime.expr(code), ctx.signalParams)
 const paramValue = (ctx: EvalContext, v: unknown): unknown => (isSignal(v) ? evalCode(ctx, v.signal) : v)
 
-/** A guide number that may be a `{signal}` (undefined when absent or not a number). */
-function guideNumber(ctx: EvalContext, value: unknown): number | undefined {
-  if (value && typeof value === 'object' && typeof (value as { signal?: unknown }).signal === 'string') {
-    try { value = evalCode(ctx, (value as { signal: string }).signal) } catch { return undefined }
-  }
-  return typeof value === 'number' && Number.isFinite(value) ? value : undefined
-}
-
 /** Resolve a guide title (string or `{signal}`) for accessibility metadata. */
-function guideTitle(ctx: EvalContext, title: unknown): string | undefined {
+export function guideTitle(ctx: EvalContext, title: unknown): string | undefined {
   if (typeof title === 'string') return title
   if (title && typeof title === 'object' && typeof (title as { signal?: unknown }).signal === 'string') {
     try {
@@ -2262,7 +2251,7 @@ function buildAxisGroup(ctx: EvalContext, axis0: CompiledAxis, axisIndex: number
 }
 
 /** One of the view's own axes or legends as a clean pass made it, and what it was made under (see `keptGuide`). */
-interface GuideRecord {
+export interface GuideRecord {
   /** `guideKeyOf` the definition when it was made (with what its placement reads, for a title: see `buildTitleGroup`) */
   key: string
   /** the guide's group as made (a legend's as placed, once the legends of its scope were: see `buildAxisAndLegend`) */
@@ -2278,7 +2267,7 @@ interface GuideRecord {
 }
 
 /** Run `fn`, counting what it logs through the context's logger (which it still logs to). */
-function countingLogs<T>(ctx: EvalContext, fn: () => T): { result: T; logged: number } {
+export function countingLogs<T>(ctx: EvalContext, fn: () => T): { result: T; logged: number } {
   const logger = ctx.logger
   let logged = 0
   const counted = (f: (...a: unknown[]) => void) => (...a: unknown[]): void => { logged++; f.apply(logger, a) }
@@ -2294,9 +2283,9 @@ function countingLogs<T>(ctx: EvalContext, fn: () => T): { result: T; logged: nu
 }
 
 /** The scope instance a guide belongs to: `''` for the view's, the group item's key path for a group mark's (a facet cell's). */
-const guideInstance = (ctx: EvalContext): string => ctx.scope.keyPath ?? ''
+export const guideInstance = (ctx: EvalContext): string => ctx.scope.keyPath ?? ''
 
-function guideRecordOf(state: IncrementalState | undefined, def: object, instance: string): GuideRecord | undefined {
+export function guideRecordOf(state: IncrementalState | undefined, def: object, instance: string): GuideRecord | undefined {
   return state?.guides.get(def)?.get(instance)
 }
 function setGuideRecord(state: IncrementalState, def: object, instance: string, record: GuideRecord): void {
@@ -2330,7 +2319,7 @@ function guideDepsOf(def: object, chart: CompiledChart): GuideDeps {
  * whether the guides are laid out at all. Null: it reads more than that (a signal it does
  * not name, a dataset by a computed name).
  */
-function guideKeyOf(def: object, ctx: EvalContext): string | null {
+export function guideKeyOf(def: object, ctx: EvalContext): string | null {
   const deps = guideDepsOf(def, ctx.chart)
   if (deps.names === null || deps.data === null) return null
   let key = `${readsKey(ctx, deps.names)}\u0003${ctx.urlPolicy === undefined ? '' : dependencyKey(ctx.urlPolicy)}\u0003${ctx.rawGuides ? 1 : ctx.legendsRaw ? 2 : 0}${retainKey(ctx)}`
@@ -2350,7 +2339,7 @@ function guideKeyOf(def: object, ctx: EvalContext): string | null {
  * (a legend's instance slot). A record is kept once per evaluation: two instances of one key path never share a group.
  * Not committed: the caller keeps it with `keepGuide`.
  */
-function keptGuideRecord(def: object, ctx: EvalContext, key: string | null): GuideRecord | undefined {
+export function keptGuideRecord(def: object, ctx: EvalContext, key: string | null): GuideRecord | undefined {
   if (key === null) return undefined
   const instance = guideInstance(ctx)
   const record = guideRecordOf(ctx.prev, def, instance)
@@ -2359,7 +2348,7 @@ function keptGuideRecord(def: object, ctx: EvalContext, key: string | null): Gui
   return record
 }
 /** Keep `record` (see `keptGuideRecord`): this evaluation's group of `def` is the one before. */
-function keepGuide(def: object, ctx: EvalContext, record: GuideRecord): SceneGroup {
+export function keepGuide(def: object, ctx: EvalContext, record: GuideRecord): SceneGroup {
   setGuideRecord(ctx.draft, def, guideInstance(ctx), record)
   return record.group
 }
@@ -2369,7 +2358,7 @@ function keptGuide(def: object, ctx: EvalContext, key: string | null): SceneGrou
 }
 
 /** Whether this pass may keep or record the view's guides (see `keptGuide`). */
-const guidesKeepable = (ctx: EvalContext): boolean => cleanPass(ctx) && activeMeter() === null && ctx.passMemory === undefined
+export const guidesKeepable = (ctx: EvalContext): boolean => cleanPass(ctx) && activeMeter() === null && ctx.passMemory === undefined
   && !ctx.layoutState.failed && ctx.layoutThrew !== true
 
 function sameScales(ctx: EvalContext, scales: ReadonlyArray<readonly [string, unknown]>): boolean {
@@ -2383,7 +2372,7 @@ function sameScales(ctx: EvalContext, scales: ReadonlyArray<readonly [string, un
  * wrote nothing into the evaluation but its group: it logged nothing (a warning is logged by every evaluation that makes the guide)
  * and asked for no gradient definition (the scene's definitions are those its parts ask for, in order).
  */
-function recordGuide(def: object, ctx: EvalContext, key: string | null, make: () => SceneGroup | null): SceneGroup | null {
+export function recordGuide(def: object, ctx: EvalContext, key: string | null, make: () => SceneGroup | null): SceneGroup | null {
   if (key === null || !guidesKeepable(ctx) || guideRecordOf(ctx.draft, def, guideInstance(ctx)) !== undefined) return make()
   const slotsBefore = ctx.scope.nextChild.n
   const asked = ctx.defsAsked.n
@@ -2424,7 +2413,6 @@ function buildAxisAndLegend(
   // The legends: each is built at its own origin, then those that share an orient are placed as a block against the plot (see
   // placeLegendStack). A legend is never dropped by the config: `disable` is a Vega-Lite key that the VL compiler has already
   // resolved by leaving the legend out, so one that is here stays.
-  type LegendProps = { orient?: unknown; offset?: unknown; x?: unknown; y?: unknown }
   const layoutW = Math.max(0, ctx.width)
   const layoutH = Math.max(0, ctx.height)
   // what the legends anchor against: the plot widened by the guides beside it. Legends on the left and right clear the
@@ -2455,160 +2443,10 @@ function buildAxisAndLegend(
     }
     return (anchors = { xb, yb })
   }
-  // What placing the legends reads besides the legends themselves: the anchors, the plot's size and whether they are laid out.
-  // `config.legend.layout`, as vega reads it (`objectProperty`): signals at any depth, the value they hold now
-  const resolvedLayout = legends.length ? resolvedLegendLayout(ctx) : NO_RESOLVED
-  const legendLayout = resolvedLayout.layout
-  const placement = keep && legends.length > 0 && guidesKeepable(ctx) ? legendPlacementKey(anchorsOf(), layoutW, layoutH, ctx.rawGuides === true || ctx.legendsRaw === true) + '\u0001' + (resolvedLayout.key ?? valueKey(legendLayout)) : null
-  // Every legend of the scope kept as the evaluation before placed it, when each is kept and they are placed against the same: the
-  // placement of one depends on the others of its orient, so they are kept together or made again together (see `keptLegends`).
-  const keptGroups = placement !== null ? keptLegends(ctx, legends, placement) : undefined
-  const made = keptGroups ?? legends.map((legend, legendIndex) => {
-    const key = keep ? guideKeyOf(legend, ctx) : null
-    return recordGuide(legend, ctx, key, () => describedLegend(buildLegend(legend, ctx, legendIndex), legend, ctx))
-  })
-  const built = made
-    .map((group, i) => ({ legend: legends[i]!, group, props: ((group as unknown as { legendProps?: LegendProps } | null)?.legendProps ?? {}) as LegendProps }))
-    .filter((x): x is { legend: CompiledLegend; group: SceneGroup; props: LegendProps } => x.group !== null)
-    // A legend whose entries failed to build (an invalid tickCount interval
-    // string) degenerates to a zero-size group with no items: vega still
-    // creates it, but it renders nothing and takes no layout space.
-    // (a legend only waiting for its entries is a group like any other)
-    .filter((x) => (x.group as unknown as { _entriesPending?: boolean })._entriesPending === true || !(x.group.width === 0 && x.group.height === 0 && (x.group.items?.length ?? 0) === 0))
-
-  // (placing a legend logs nothing it could log again: an `orient: none` legend's x and y are read, and logged, as it is placed, so
-  // a placement that logged is not recorded)
-  const placeLegends = (): void => {
-    const { xb, yb } = anchorsOf()
-    // group legends by orient ('none' skips the grid: vega leaves the item
-    // at its unlayouted position, which is the origin)
-    const byOrient = new Map<string, { legend: CompiledLegend; group: SceneGroup; props: LegendProps }[]>()
-    for (const x of built) {
-      // (vega: `item.orient || 'right'`)
-      const orient = String(x.props.orient || 'right')
-      // (a legend whose entries were never made has nothing to lay out: it stays where its encode put it)
-      if ((x.group as unknown as { _entriesPending?: boolean })._entriesPending) continue
-      if (orient === 'none') {
-        // legendLayout leaves an `orient: none` legend where its x / y encode put it
-        // (legendX / legendY); every other orient is zeroed and placed by the grid
-        const lx = guideNumber(ctx, x.props.x)
-        const ly = guideNumber(ctx, x.props.y)
-        if (lx !== undefined) x.group.x = lx
-        if (ly !== undefined) x.group.y = ly
-        if (lx === undefined || ly === undefined) (x.group as unknown as { unplaced?: { x: boolean; y: boolean } }).unplaced = { x: lx === undefined, y: ly === undefined }
-        continue
-      }
-      const list = byOrient.get(orient) ?? []
-      list.push(x)
-      byOrient.set(orient, list)
-    }
-
-    for (const [orient, list] of byOrient) {
-      // Raw-guide mode skips the legend grid: the groups stay at (0,0) (the built legends are pushed unpositioned below).
-      if (ctx.rawGuides || ctx.legendsRaw) continue
-      placeLegendStack(orient, list.map((x) => x.group), list.map((x) => x.props.offset), legendLayout, xb, yb, layoutW, layoutH)
-    }
-  }
-  const placed = built.length && keptGroups === undefined ? countingLogs(ctx, placeLegends).logged === 0 : true
-  // (the legends this pass made and recorded are placed now: what they were placed against goes with them)
-  if (placement !== null && keptGroups === undefined && placed && guidesKeepable(ctx)) {
-    const instance = guideInstance(ctx)
-    legends.forEach((legend, i) => {
-      const record = guideRecordOf(ctx.draft, legend, instance)
-      if (record !== undefined && record.group === made[i]) record.placement = placement
-    })
-  }
-  for (const x of built) groups.push(x.group)
+  // (the legends: placed as a block per orient against the anchors -- the legend part, legend-build.ts `scopeLegends`)
+  if (legends.length > 0) for (const g of part('legend').scopeLegends(ctx, legends, keep, anchorsOf, layoutW, layoutH)) groups.push(g)
 
   return { groups }
-}
-
-/** What the legends of a scope are placed against (see `buildAxisAndLegend`), as a key: the anchors, the plot's size, the raw mode. */
-const NO_LAYOUT: Record<string, unknown> = {}
-/** (`valueKey` of the empty layout, which is the layout of nearly every chart: not computed on each evaluation) */
-const NO_LAYOUT_KEY = valueKey(NO_LAYOUT)
-
-/** A legend layout as the evaluation reads it, and its `valueKey` when it is the same on every evaluation. */
-interface ResolvedLayout { layout: Record<string, unknown>; key: string | undefined }
-const NO_RESOLVED: ResolvedLayout = { layout: NO_LAYOUT, key: NO_LAYOUT_KEY }
-const STATIC_LAYOUTS = new WeakMap<object, ResolvedLayout>()
-
-/**
- * `config.legend.layout` with the signals in it (at any depth, or the whole of it) resolved; none when it is no object. One that holds no
- * signal is resolved, and keyed, once: it is the same on every evaluation.
- */
-function resolvedLegendLayout(ctx: EvalContext): ResolvedLayout {
-  const raw = ctx.chart.legendLayout
-  if (raw === undefined) return NO_RESOLVED
-  const fixed = STATIC_LAYOUTS.get(raw)
-  if (fixed !== undefined) return fixed
-  const v = objectProperty(raw, (code) => {
-    try { return evalCode(ctx, code) } catch (e) { reportEvalError(ctx, e); return undefined }
-  })
-  const layout = v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : NO_LAYOUT
-  if (holdsSignal(raw)) return { layout, key: undefined }
-  const resolved = { layout, key: valueKey(layout) }
-  STATIC_LAYOUTS.set(raw, resolved)
-  return resolved
-}
-
-function legendPlacementKey(anchors: { xb: Sides; yb: Sides }, w: number, h: number, raw: boolean): string {
-  const { xb, yb } = anchors
-  return `${xb.x1},${xb.y1},${xb.x2},${xb.y2}\u0001${yb.x1},${yb.y1},${yb.x2},${yb.y2}\u0001${w}x${h}\u0001${raw ? 1 : 0}`
-}
-
-/**
- * The groups of every legend of the scope as the evaluation before made and placed them, when each is kept (`keptGuideRecord`) and
- * was placed against what the legends are placed against now: the same anchors (the bounds of the content and the axes beside the
- * plot), plot size and raw mode, beside the same other legends (each kept too). A legend's place is then the place it has, and
- * nothing is placed. What making a legend wrote besides its group is written again: the instance slot of a symbol legend.
- * Undefined: they are all made again (and placed), every one of them.
- */
-function keptLegends(ctx: EvalContext, legends: readonly CompiledLegend[], placement: string): SceneGroup[] | undefined {
-  const records: GuideRecord[] = []
-  for (const legend of legends) {
-    const record = keptGuideRecord(legend, ctx, guideKeyOf(legend, ctx))
-    if (record === undefined || record.placement !== placement) return undefined
-    records.push(record)
-  }
-  return legends.map((legend, i) => {
-    const record = records[i]!
-    if (record.slotted === true) takeLegendSlot(ctx)
-    return keepGuide(legend, ctx, record)
-  })
-}
-
-/** A legend's group with what the accessible tree and the caption read of it (scene metadata only: the SVG does not change). */
-function describedLegend(group: SceneGroup | null, legend: CompiledLegend, ctx: EvalContext): SceneGroup | null {
-  if (group === null) return null
-  // (these are read as written, so a signal object is not looked into)
-  const zindex = +(legend.zindex as number) || undefined
-  if (zindex) (group as unknown as { zindex?: number }).zindex = zindex
-  // `aria: false` removes the legend from the accessibility tree (and marks it aria-hidden)
-  ;(group as unknown as { aria?: boolean }).aria = (legend as { aria?: boolean }).aria
-  // (vega's caption asks whether the legend's OWN spec has a title -- `datum.title` is `spec.title != null` -- so a
-  // `config.legend.title` is no title to it)
-  const ownSpec = (legend as { own?: { title?: unknown } }).own ?? legend
-  const lt = guideTitle(ctx, ownSpec.title)
-  if (lt) (group as unknown as { title?: string }).title = lt
-  const ldesc = (legend as { description?: unknown }).description
-  if (ldesc) group.description = ldesc as string
-  const g = group as unknown as {
-    legendScale?: string; legendChannels?: string[]; legendType?: string
-    legendFormat?: unknown; legendFormatType?: unknown
-  }
-  // the channels the legend describes, in priority order (the first gives the legend its scale)
-  const own = (legend.own ?? {}) as Record<string, unknown>
-  g.legendChannels = LEGEND_SCALES.filter((k) => !!own[k])
-  g.legendScale = g.legendChannels.map((k) => String(own[k]))[0]
-  // (a legend group item whose encode never ran has no format for the caption to read)
-  const unencoded = (group as unknown as { unencoded?: boolean }).unencoded === true
-  // (read off the legend's group item, as for an axis)
-  const item = (group as unknown as { legendItemFormat?: { format?: unknown; formatType?: unknown } }).legendItemFormat
-  g.legendFormat = unencoded ? undefined : item?.format
-  g.legendFormatType = unencoded ? undefined : item?.formatType
-  // (the legend type is the kind of legend the builder drew: gradient, discrete bands or symbols)
-  return group
 }
 
 /**
@@ -7955,7 +7793,11 @@ function transformMarkItems(mark: CompiledMark, items: readonly SceneItem[], ctx
       if (readsTaint(t, ctx)) return false
       const input = rows
       // (a `force` layout of a view that continues one starts from the layout its items had, as vega's simulation does: below)
-      const continuation = t.type === 'force' ? continueForce(mark, t, own as unknown as SceneItem[], ctx) : undefined
+      // (the transforms add-on's: without it the transform itself refuses the spec)
+      const continuation = t.type === 'force' ? forceContinuation.run?.(mark.userName, t as unknown as Record<string, unknown>, own as unknown as SceneItem[], ctx.retainFrom, (sig) => {
+        if (Object.hasOwn(ctx.signalParams, sig)) return ctx.signalParams[sig]
+        try { return evalCode(ctx, sig) } catch { return undefined }
+      }, (v) => randomFingerprint(v, [], ctx.signalParams), datumText) : undefined
       tctx.settled = continuation === 'settled'
       tctx.continued = continuation === 'continued'
       // (a transform that draws random numbers - the layout of a word cloud - draws them once for the inputs it is given, as vega's
@@ -8027,70 +7869,6 @@ function layoutContainerFailure(mark: CompiledMark, items: readonly SceneItem[],
   // (a mark that reads a scale ranked late has its layout ranked among the late operators too: after the guides over early scales)
   const late = encodeReadsLateScale(mark.encode?.update ?? {}, ctx.scope, ctx.chart)
   return { error: new TypeError("Cannot read properties of undefined (reading 'length')"), from: 0, ...(late ? { late: true as const } : {}) }
-}
-
-/** The force parameters (without `restart`) an item's layout was run with, kept on the items the layout placed. */
-const FORCE_KEYS = new WeakMap<object, string>()
-
-/**
- * vega's `force` transform keeps its simulation and its nodes: when a pulse reaches it again it runs the simulation (static: its
- * iterations, from alpha 1) only when its parameters changed, its nodes came or went, its configuration changed, or the pulse
- * changed something while `restart` holds; any other pulse leaves the nodes where they were. A node's `fx` / `fy` (what a mark's
- * `modify` trigger writes) is read by the simulation's ticks, so pinning a node does not move anything until one runs. Nothing of
- * this is known to an evaluation that does not continue a view (`RuntimeInput.retainFrom`: the layout is made from its inputs, as the
- * first run of vega's is); one that does continues over the same nodes from the positions and velocities they had.
- * Returns `settled` when no simulation is to be run (the nodes were put where they were: the transform then only binds its forces to
- * them), `continued` when the nodes were seeded and the simulation runs from them, and nothing when the layout is made from the inputs.
- */
-function continueForce(mark: CompiledMark, t: CompiledTransform, items: SceneItem[], ctx: EvalContext): 'settled' | 'continued' | undefined {
-  const record = (key: string): void => { for (const it of items) FORCE_KEYS.set(it, key) }
-  if (!items.length) return undefined
-  const param = (v: unknown): unknown => {
-    const sig = v !== null && typeof v === 'object' ? (v as { signal?: unknown }).signal : undefined
-    if (typeof sig !== 'string') return v
-    // (a signal by its name, as the transform reads it: a name an expression could not spell, `static`, included)
-    if (Object.hasOwn(ctx.signalParams, sig)) return ctx.signalParams[sig]
-    try { return evalCode(ctx, sig) } catch { return undefined }
-  }
-  const spec = t as unknown as Record<string, unknown>
-  const { restart, ...rest } = spec
-  const key = randomFingerprint(rest, [], ctx.signalParams)
-  // (what this layout was run with stays with the items it placed, for the evaluation that continues them)
-  if (ctx.retainFrom === undefined || !param(spec.static)) { record(key); return undefined }
-  const container = mark.userName !== undefined ? itemsOfMarkNamed(ctx.retainFrom, mark.userName) : undefined
-  if (container === undefined || container.length !== items.length) { record(key); return undefined }
-  for (let i = 0; i < items.length; i++) {
-    const was = container[i] as unknown as Record<string, unknown>
-    if (datumText(was.datum) !== datumText((items[i] as { datum?: unknown }).datum) || typeof was.x !== 'number' || typeof was.y !== 'number') { record(key); return undefined }
-  }
-  const same = FORCE_KEYS.get(container[0]!) === key
-  // (vega: `(pulse.changed() && _.restart)`: a pulse that reaches the layout has changed something)
-  const rerun = !same || !!param(restart)
-  for (let i = 0; i < items.length; i++) {
-    const was = container[i] as unknown as Record<string, unknown>
-    const it = items[i] as unknown as Record<string, unknown>
-    it.x = was.x
-    it.y = was.y
-    it.vx = was.vx
-    it.vy = was.vy
-    it.index = was.index
-  }
-  record(key)
-  return rerun ? 'continued' : 'settled'
-}
-
-/** The items of the one leaf mark of this name in a scene (a mark in several group items is not one: undefined). */
-function itemsOfMarkNamed(scene: SceneRoot, name: string): readonly SceneItem[] | undefined {
-  let found: readonly SceneItem[] | undefined
-  let count = 0
-  const walk = (n: unknown, depth: number): void => {
-    if (n === null || typeof n !== 'object' || depth > 64) return
-    const g = n as { marktype?: string; name?: string; cssName?: string; role?: string; items?: unknown[] }
-    if (g.role === 'mark' && g.marktype !== undefined && g.marktype !== 'group' && g.cssName === name) { count++; found = (g.items ?? []) as SceneItem[]; return }
-    for (const c of g.items ?? []) if (c !== null && typeof c === 'object' && Array.isArray((c as { items?: unknown }).items)) walk(c, depth + 1)
-  }
-  for (const g of scene.items) walk(g, 0)
-  return count === 1 ? found : undefined
 }
 
 /** The key of a mark's instance among the evaluation's numbered marks: the mark, and the instance of the scope it is in. */
@@ -8290,7 +8068,7 @@ interface GroupOutcome {
 }
 
 /** Whether instance `a` is `b` or below it. */
-const within = (a: readonly number[], b: readonly number[]): boolean => a.length >= b.length && b.every((v, i) => a[i] === v)
+export const within = (a: readonly number[], b: readonly number[]): boolean => a.length >= b.length && b.every((v, i) => a[i] === v)
 
 /** A group item's x or y as vega's item holds it: the encoded value when there is one that is not a finite number, else `laid`. */
 const rawPosition = (encoded: unknown, laid: number): number => (encoded == null || (typeof encoded === 'number' && Number.isFinite(encoded)) ? laid : encoded as number)
@@ -8568,7 +8346,7 @@ function scopeKey(key: string): string {
 
 /** A group item's own `cursor` channel (vega: `item.cursor`, what the pointer shows over the group), when it is a name. */
 /** What a guide's group item shows under the pointer, as its scene node lists it: its cursor, its tooltip and (`href`) its link. */
-function pointerOf(g: { tooltip?: unknown; href?: unknown }, href: boolean): Record<string, unknown> {
+export function pointerOf(g: { tooltip?: unknown; href?: unknown }, href: boolean): Record<string, unknown> {
   const cursor = cursorOf(g)
   return {
     ...(cursor !== undefined ? { cursor } : {}),
@@ -8720,7 +8498,7 @@ function gradientsInto(defs: SceneDef[], it: Record<string, unknown>): void {
  * for, so a guide that paints with one is made again by every evaluation rather than kept (`recordGuide`), and logged, so a group
  * mark kept whole brings them back (`keptGroupMark`).
  */
-function withGuideGradients(ctx: EvalContext, group: SceneGroup | null): SceneGroup | null {
+export function withGuideGradients(ctx: EvalContext, group: SceneGroup | null): SceneGroup | null {
   if (group === null) return group
   const defs: SceneDef[] = []
   const paints = (it: Record<string, unknown>): void => gradientsInto(defs, it)
@@ -8764,13 +8542,13 @@ function failEncode(ctx: EvalContext, encode: Record<string, EncodeValue | Encod
  * Whether the scale of this name that the scope declares is ranked late (see scaleIsLate). A scale of an enclosing scope is not: its
  * operators ran before the instances of the nested scope were made, whatever their rank was among their own.
  */
-function scaleNamedIsLate(scope: GuideScope, name: string, chart: CompiledChart): boolean {
+export function scaleNamedIsLate(scope: GuideScope, name: string, chart: CompiledChart): boolean {
   const own = scopeScale(scope, name)
   return own !== undefined && scaleIsLate(own, scope, chart)
 }
 
 /** Whether an encode reads a scale that is ranked late: by a `scale` entry, or by a call of `scale()` and its kin in an expression. */
-function encodeReadsLateScale(encode: Record<string, EncodeValue | EncodeValue[]>, scope: GuideScope, chart: CompiledChart): boolean {
+export function encodeReadsLateScale(encode: Record<string, EncodeValue | EncodeValue[]>, scope: GuideScope, chart: CompiledChart): boolean {
   const reads = newReads()
   specReads(encode, reads)
   for (const name of reads.scales) if (scaleNamedIsLate(scope, name, chart)) return true
@@ -9197,30 +8975,6 @@ const WRITTEN_ENTRIES = new WeakMap<object, string>()
 /** The locale a chart's data is parsed with (`format.parse` date patterns): its own, when its config has one. */
 const dataLocale = (chart: CompiledChart): Locale | undefined => (chart.locale ? chartLocale(chart.locale) : undefined)
 
-/** A legend's explicit `values` (a literal array, a signal, or an array holding signals), or undefined. */
-function resolveLegendValues(legend: CompiledLegend, ctx: EvalContext): unknown[] | undefined {
-  const raw = (legend as { values?: unknown }).values
-  if (raw == null) return undefined
-  // (vega's `objectProperty`, as for an axis: signals at any depth; an expression that throws gives no value)
-  const resolved = objectProperty(raw, (code) => {
-    try { return evalCode(ctx, code) } catch { return undefined }
-  })
-  return Array.isArray(resolved) ? resolved : undefined
-}
-
-/**
- * Whether the grid layout of a symbol legend's entries ran before the pass stopped at `cut`: its operator is ranked after the
- * instances that make the entries, so it did where none of them is at or after the cut.
- */
-function entryGridRan(scopePath: readonly number[], slot: number, point: AbortPoint): boolean {
-  const own = [...scopePath, slot]
-  const cut = point.path
-  // (a layout that threw is ranked after the instances its point names, and so after the grids of the entries they hold)
-  if (point.layout !== undefined && within(cut, own)) return true
-  if (cut.length > own.length && own.every((v, i) => cut[i] === v)) return false
-  return compareInstances([...own, 0], cut) < 0
-}
-
 /** Whether a gradient legend of the list has labels ranked after the scope's other operators (see `lateLabels` in `buildLegend`). */
 function hasLateLabels(legends: readonly CompiledLegend[] | undefined, ctx: EvalContext): boolean {
   for (const legend of legends ?? []) {
@@ -9290,201 +9044,14 @@ function symbolLegendsOf(legends: readonly CompiledLegend[] | undefined, ctx: Ev
  * The instance slot a symbol legend's entries take in its scope (after the scope's groups), noted as the scope's last instance so
  * far: its last entry's is the last a layout above it is ranked after. A kept legend takes it again (see `keptLegends`).
  */
-function takeLegendSlot(ctx: EvalContext): number {
+export function takeLegendSlot(ctx: EvalContext): number {
   const slot = ctx.scope.nextChild.n++
   noteInstance(ctx.scope, [...ctx.scope.path, slot, Infinity])
   return slot
 }
 
-function buildLegend(legend: CompiledLegend, ctx: EvalContext, index: number): SceneGroup | null {
-  return withGuideGradients(ctx, makeLegend(legend, ctx, index))
-}
-
-function makeLegend(legend: CompiledLegend, ctx: EvalContext, index: number): SceneGroup | null {
-  const spec = (legend.own ?? NO_PROPS) as Record<string, unknown>
-  const config = (legend.cfg ?? NO_PROPS) as Record<string, unknown>
-  // vega-parser legend.js: the channels the legend maps, in LegendScales order; the first is the canonical scale
-  const channels: Array<[string, string]> = []
-  for (const c of LEGEND_SCALES) if (spec[c]) channels.push([c, String(spec[c])])
-  if (!channels.length) return null
-  const scale = ctx.scales.get(channels[0]![1])
-  if (!scale) return null
-  const scaleType = ctx.scaleTypes.get(channels[0]![1]) ?? ''
-  // (the signals vega's LegendEntries is given are operators of their own, ranked just before it: one that throws stops the pass at the
-  // legend)
-  const lambda = paramsFailure(ctx, [spec.tickCount ?? config.tickCount, spec.symbolLimit ?? config.symbolLimit, spec.values, spec.tickMinStep, spec.formatType, spec.format])
-  if (lambda !== undefined) {
-    failPass(ctx, { axis: Infinity, legend: index }, lambda.error)
-    return null
-  }
-  // vega's `_('tickCount')`: a signal is what it holds
-  // (vega reads a legend's tick count, the config's included, and its values through `objectProperty`: signals at any depth)
-  const tickCountRaw = axisObjectParam(spec.tickCount ?? config.tickCount, ctx)
-  const values = resolveLegendValues({ values: spec.values } as unknown as CompiledLegend, ctx)
-  const minstep = guideScalar(ctx, spec.tickMinStep) as number | undefined
-  const formatSpecifier = guideScalar(ctx, spec.format)
-  const formatType = guideScalar(ctx, spec.formatType) as string | undefined
-  // What vega's LegendEntries refuses before it lists anything -- a tickCount interval string ('day', 'month', ...) on a scale that
-  // is not a calendar, a format specifier the label format refuses -- makes it throw: the dataflow pass aborts there, and the
-  // legend (and whatever comes after it in its scope) is never made (a scale ranked late in its own scope puts the failing
-  // operator last: the legend is then made without its entries, and the rest of the scope is made)
-  // The entries of a symbol legend are made in instances of their own, two levels below the legend's scope: the boxes of all
-  // the entries in the first, a symbol and a label per entry in the next. They are the legend's children there, after the
-  // instances of the scope's groups. A pass that stopped before an instance never made what it holds.
-  const symbols = legendType(spec, scaleType) === 'symbol'
-  const slot = symbols ? takeLegendSlot(ctx) : undefined
-  const cut = ctx.abort.cut
-  // (a gradient's labels are ranked after every other operator of the scope: made only where the pass went past them)
-  let lateLabels = false
-  if (legendType(spec, scaleType) === 'gradient' && !tickCountRaw) {
-    // (the default tick count is an expression of the gradient's length, made where the scope first needs it)
-    const length = spec.gradientLength ?? config.gradientLength
-    const key = isSignal(length) ? length.signal : String(length)
-    const seen = (ctx.scope.counts ??= new Set())
-    lateLabels = !seen.has(key)
-    seen.add(key)
-  }
-  // (a layout ranked after the instance comes after its late labels too)
-  let labels: 'none' | undefined = lateLabels && cut !== undefined && cut.layout === undefined && compareInstances(ctx.scope.path, cut.path) === 0
-    && !(cut.labels === true && cut.legend !== undefined && index <= cut.legend) ? 'none' : undefined
-  // (the pass stopped in the encode of a mark that reads a late scale, in this very scope: a legend over a late scale is ranked after
-  // that encode, and only what the legend's group and its title read of nothing late was made)
-  let entriesFailed = cut?.lateScale === true && compareInstances(ctx.scope.path, cut.path) === 0 && (cut.legend === undefined || index > cut.legend) && scaleNamedIsLate(ctx.scope, channels[0]![1], ctx.chart)
-  const refusal = entriesFailed ? undefined : entriesRefusal({ type: legendType(spec, scaleType), scale: scale as never, count: tickCountRaw, minstep, values, formatSpecifier, formatType, locale: chartLocale(ctx.chart.locale) })
-  if (refusal !== undefined) {
-    if (lateLabels) {
-      // (the entries of a gradient whose labels are ranked last: the pass stops there, after the rest of the scope, and the legend
-      // has its gradient and its title but no labels)
-      failPass(ctx, { axis: Infinity, legend: index, labels: true }, refusal)
-      labels = 'none'
-    } else {
-      const late = scaleNamedIsLate(ctx.scope, channels[0]![1], ctx.chart)
-      failPass(ctx, { axis: Infinity, legend: index, ...(late ? { late: true } : {}) }, refusal)
-      if (!late) return null
-      entriesFailed = true
-    }
-  }
-  const entries: 'none' | 'boxes' | undefined = slot === undefined || cut === undefined ? undefined
-    : compareInstances([...ctx.scope.path, slot], cut.path) > 0 ? 'none'
-      : compareInstances([...ctx.scope.path, slot, 0], cut.path) > 0 ? 'boxes' : undefined
-  if (entriesFailed) {
-    // (the kind of legend it would have been: vega-parser's legendType, decided before any entry is built; a gradient legend still has
-    // its gradient item, unencoded. The title reads only the legend's datum, so it was made, encoded as any other title is)
-    const kind = legendType(spec, scaleType)
-    const host = guideHost(ctx)
-    host.stopped = undefined
-    let unrun: ReturnType<typeof buildLegendGuide>
-    try {
-      unrun = buildLegendGuide({
-      store: undefined, keep: false,
-      spec, config, encode: (legend.encode ?? NO_PROPS) as Record<string, UserEncode | undefined>,
-      channels, scale: scale as never, scaleType, scaleOf: (name) => ctx.scales.get(name) as never,
-      values, count: tickCountRaw, minstep, limit: +(guideScalar(ctx, spec.symbolLimit ?? config.symbolLimit) as number),
-      formatSpecifier, formatType, locale: chartLocale(ctx.chart.locale), host, style: guideStyles(ctx), raw: true, entriesUnrun: true,
-      })
-    } catch (e) {
-      if (!(e instanceof ExpressionFailure)) throw e
-      failPass(ctx, { axis: Infinity, legend: index }, e.error)
-      return null
-    }
-    failGuide(ctx, host, { axis: Infinity, legend: index, inside: true })
-    const items = unrun.leaves.filter((it) => (it as { _part?: string })._part === 'title' || (it as { _part?: string })._part === 'gradient')
-    // (the legend's own group item was encoded as any: its aria channels are its)
-    const itemAria = itemAriaOf(unrun.group)
-    return {
-      marktype: 'group', role: 'legend', legendType: kind, _entriesPending: true, x: 0, y: 0, width: 0, height: 0, items,
-      datum: unrun.datum, partMeta: unrun.partMeta, ...(unrun.partMeta.legend?.name ? { cssName: unrun.partMeta.legend.name } : {}),
-      ...(itemAria !== undefined ? { itemAria } : {}), ...(kind === 'discrete' ? { madeMarks: ['entry'] } : {}),
-    } as unknown as SceneGroup
-  }
-  const host = guideHost(ctx)
-  host.stopped = undefined
-  const guides = chartGuides(ctx.chart)
-  // (a strip that reads a late scale is ranked after the title: guide-legend.ts `lateStrip`)
-  const lateStrip = legendStripReadsLateScale(legend, spec, scaleType, channels[0]![1], ctx)
-  // (an entry's size is read while the entries are listed -- an encode of the symbols or the labels that throws there is the
-  // legend's entries operator failing: vega never makes the legend)
-  let built: ReturnType<typeof buildLegendGuide>
-  try {
-    built = buildLegendGuide({
-      store: guides.evals > 1 ? (guides.defs ??= new Map()) : undefined, keep: guides.evals > 1,
-      spec, config, encode: (legend.encode ?? NO_PROPS) as Record<string, UserEncode | undefined>,
-      channels, scale: scale as never, scaleType, scaleOf: (name) => ctx.scales.get(name) as never,
-      values, count: tickCountRaw, minstep,
-      limit: +(guideScalar(ctx, spec.symbolLimit ?? config.symbolLimit) as number),
-      formatSpecifier, formatType,
-      locale: chartLocale(ctx.chart.locale), host, style: guideStyles(ctx), raw: !!(ctx.rawGuides || ctx.legendsRaw),
-      ...(ctx.passMemory !== undefined ? { relayout: legendMemory(ctx.passMemory, `l${ctx.scope.path.join('/')}:${index}`) } : {}),
-      ...(entries !== undefined ? { entries } : {}),
-      ...(lateLabels ? { lateLabels } : {}),
-      ...(lateStrip ? { lateStrip } : {}),
-      ...(labels !== undefined ? { labels } : {}),
-      ...((ctx.rawGuides || ctx.legendsRaw) && slot !== undefined && (ctx.layoutThrew === true || ctx.legendsRaw === true || (cut !== undefined && entryGridRan(ctx.scope.path, slot, cut))) ? { entryGrid: true } : {}),
-    })
-  } catch (e) {
-    // (an expression of the spec threw while the entries were listed -- an entry's size is read there: the legend's entries
-    // operator fails, and vega never makes the legend)
-    if (!(e instanceof ExpressionFailure)) throw e
-    failPass(ctx, { axis: Infinity, legend: index }, e.error)
-    return null
-  }
-  // (the grid of the entries threw: the layout of the instance that holds them is ranked after the last of them)
-  if (built.gridError !== undefined) {
-    const holder = [...ctx.scope.path, slot!]
-    failPass(ctx, { path: [...holder, Infinity], axis: Infinity, late: true, layout: { items: [holder], at: 0 } }, built.gridError.error)
-  }
-  // (an encode of the entries threw in the instance that made them: the pass stopped there, and not in this scope)
-  const stopped = host.stopped as GuideHost['stopped']
-  const inEntries = stopped?.at !== undefined && stopped.at !== 'labels' && slot !== undefined
-  // (a strip that threw reading a late scale: the failing operator is ranked with the late ones, so what reads no late scale was made)
-  const stripFailed = lateStrip && stopped?.at === undefined && built.madeMarks?.includes('strip') === true
-  failGuide(ctx, host, { axis: Infinity, legend: index, inside: true, ...(stripFailed ? { lateScale: true as const } : {}), ...(stopped?.at === 'labels' ? { labels: true as const } : {}), ...(inEntries ? { path: [...ctx.scope.path, slot!, ...(stopped!.at === 'entry' ? [] : [stopped!.entryIndex ?? 0])] } : {}) })
-  const g = built.group
-  const group = {
-    marktype: 'group',
-    role: 'legend',
-    legendType: built.legendType,
-    x: 0,
-    y: 0,
-    width: built.width,
-    height: built.height,
-    items: built.leaves,
-    // (the legend group item's own datum: vega-parser legend.js)
-    datum: built.datum,
-    partMeta: built.partMeta,
-    ...(built.partMeta.legend?.name ? { cssName: built.partMeta.legend.name } : {}),
-    legendBounds: built.bounds,
-    ...(itemAriaOf(built.group) ? { itemAria: itemAriaOf(built.group) } : {}),
-    // what the legend layout reads off the group item
-    legendProps: { orient: g.orient, offset: g.offset, x: g.x, y: g.y },
-    legendItemFormat: { format: g.format, formatType: g.formatType },
-    ...(isUnencoded(g) ? { unencoded: true } : {}),
-    ...(g.strokeWidth !== undefined ? { strokeWidth: g.strokeWidth } : {}),
-    ...pointerOf(g, true),
-    // (a group item's `clip` clips what it holds to its box, a guide's as any group's: the legend's box is its laid-out size)
-    ...(g.clip ? { contentClipBox: { w: built.width, h: built.height } } : {}),
-    ...(built.madeMarks !== undefined ? { madeMarks: built.madeMarks, _entriesPending: true } : {}),
-  } as unknown as SceneGroup
-  vetGuideLinks(group, ctx)
-  return group
-}
-
-/**
- * Whether the strip of a gradient or discrete-gradient legend (its gradient, or its bands) reads a scale ranked late. The bands
- * are drawn from the scale in their `enter` set, whatever the spec's encode says; the gradient's fill is the scale's gradient
- * unless the spec's `update` writes its own fill, which then decides (what it reads).
- */
-function legendStripReadsLateScale(legend: CompiledLegend, spec: Record<string, unknown>, scaleType: string, scale: string, ctx: EvalContext): boolean {
-  const kind = legendType(spec, scaleType)
-  if (kind !== 'gradient' && kind !== 'discrete') return false
-  if (kind === 'discrete') return scaleNamedIsLate(ctx.scope, scale, ctx.chart)
-  const fill = (legend.encode as Record<string, UserEncode | undefined> | undefined)?.gradient?.update?.fill
-  if (fill === undefined) return scaleNamedIsLate(ctx.scope, scale, ctx.chart)
-  return encodeReadsLateScale({ fill } as Record<string, EncodeValue | EncodeValue[]>, ctx.scope, ctx.chart)
-}
-
 /** What the guide encoders (guide-encode.ts) need of an evaluation: entries, expressions, scales, the view's signals. */
-function guideHost(ctx: EvalContext): GuideHost {
+export function guideHost(ctx: EvalContext): GuideHost {
   // (one per evaluation context: the closures it holds read nothing else, and what an entry compiled for it can be kept;
   // a context made from this one by spreading carries the cache of its parent, which is not its own)
   const kept = ctx.guideHost
@@ -9541,7 +9108,7 @@ function makeGuideHost(ctx: EvalContext): GuideHost {
  * A guide's encode threw (the host stopped): the pass stops at that guide, which keeps what it had made. Recorded against the
  * point the guide's operators are ranked at (`point`), and the host is free for the guides of a pass that goes on.
  */
-function failGuide(ctx: EvalContext, host: GuideHost, point: Omit<AbortPoint, 'path'> & { path?: number[] }): boolean {
+export function failGuide(ctx: EvalContext, host: GuideHost, point: Omit<AbortPoint, 'path'> & { path?: number[] }): boolean {
   const stopped = host.stopped
   if (stopped === undefined) return false
   host.stopped = undefined
@@ -9567,7 +9134,7 @@ function guideStylesOf(chart: CompiledChart): GuideStyles {
   if (style === undefined || chart.lineBreak !== undefined || style !== (defaultMergedConfig().style as unknown)) return { styles: style ?? {}, lineBreak: chart.lineBreak }
   return (DEFAULT_STYLES ??= { styles: style, lineBreak: undefined })
 }
-function chartGuides(chart: CompiledChart): ChartGuideState {
+export function chartGuides(chart: CompiledChart): ChartGuideState {
   let st = (chart as unknown as Record<string, ChartGuideState | undefined>)[GUIDES]
   if (st === undefined) {
     st = {
@@ -9579,7 +9146,7 @@ function chartGuides(chart: CompiledChart): ChartGuideState {
   }
   return st
 }
-function guideStyles(ctx: EvalContext): GuideStyles {
+export function guideStyles(ctx: EvalContext): GuideStyles {
   return chartGuides(ctx.chart).styles
 }
 
@@ -9601,13 +9168,13 @@ function resolveAxisOrient(axis: CompiledAxis, ctx: EvalContext): CompiledAxis {
 }
 
 /** A guide property that may be a signal, as the value the signal holds. */
-function guideScalar(ctx: EvalContext, v: unknown): unknown {
+export function guideScalar(ctx: EvalContext, v: unknown): unknown {
   if (!isSignal(v)) return v
   try { return evalCode(ctx, v.signal) } catch (e) { reportEvalError(ctx, e); return undefined }
 }
 
 /** What an absent `own` / `cfg` / `encode` of a guide is: one object, so that what is kept against it is found again. */
-const NO_PROPS: Record<string, never> = {}
+export const NO_PROPS: Record<string, never> = {}
 
 const NO_DECLARED: readonly never[] = []
 /** The innermost scale of a name that a scope declares. */
@@ -9624,7 +9191,7 @@ function rootScope(chart: CompiledChart): GuideScope {
 }
 
 /** Instances are built level by level: the shallower first, those of one level in the order their parents made them. */
-function compareInstances(a: readonly number[], b: readonly number[]): number {
+export function compareInstances(a: readonly number[], b: readonly number[]): number {
   if (a.length !== b.length) return a.length - b.length
   for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return a[i]! - b[i]!
   return 0
@@ -10019,11 +9586,6 @@ function makeAxis(axis: CompiledAxis, ctx: EvalContext, index: number): SceneGro
   return out
 }
 
-/** What a legend carries between the passes of a fit view. */
-function legendMemory(memory: PassMemory, id: string): { was: string | undefined; note(state: string): void } {
-  return { was: memory.prev?.legends.get(id), note: (state) => { memory.cur.legends.set(id, state) } }
-}
-
 /** What a grid layout carries between the passes of a fit view, if there are two. */
 function gridMemory(ctx: EvalContext, id: string): { prev: readonly GridPlace[] | undefined; keep(places: GridPlace[]): void } | undefined {
   const memory = ctx.passMemory
@@ -10087,7 +9649,7 @@ function retainedTickKeys(scene: SceneRoot): Map<string, readonly string[]> {
  * A guide's URLs go through the URL policy like any mark's (`vetItemUrls`): every node of it, however deep -- the guide's group,
  * the mark groups of its parts and their items (a title's text items are two levels down), and the box leaves of a group item.
  */
-function vetGuideLinks(g: SceneGroup, ctx: EvalContext): void {
+export function vetGuideLinks(g: SceneGroup, ctx: EvalContext): void {
   if (ctx.urlPolicy === undefined) return
   const visit = (node: SceneItem, depth: number): void => {
     vetItemUrls(node, false, ctx)
@@ -10110,7 +9672,7 @@ const DISTINCT_TICK_SCALES = new Set(['linear', 'log', 'pow', 'sqrt', 'symlog', 
 interface AxisTickPlan { values: unknown; count: unknown; ticks: unknown[] }
 
 /** An axis parameter vega reads through `objectProperty` (`values`, `tickCount`): signals at any depth resolved. */
-function axisObjectParam(v: unknown, ctx: EvalContext): unknown {
+export function axisObjectParam(v: unknown, ctx: EvalContext): unknown {
   return objectProperty(v, (code) => evalCode(ctx, code))
 }
 

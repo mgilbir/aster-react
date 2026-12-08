@@ -107,7 +107,7 @@ const VL_CHECK_MODULES = ['validate', 'schema', 'schema-table', 'check-impl']
 const PART_MODULES = [
   'transform-agg', 'transform-window', 'transform-basic', 'transform-timeunit', 'time', 'time-format', 'locale-time', 'scale-calendar',
   'curves', 'color', 'interp-color', 'color-schemes', 'scale-warped', 'scale-classes',
-  'guide-legend', 'trellis', 'incremental-engine', 'selections', 'regex-screen', 'limits-meter', 'hit', 'part-svgpath', 'scene-intersect', 'modify', 'timer', 'canvas', 'signals',
+  'guide-legend', 'legend-build', 'trellis', 'incremental-engine', 'selections', 'regex-screen', 'limits-meter', 'hit', 'part-svgpath', 'scene-intersect', 'modify', 'timer', 'canvas', 'signals',
 ]
 /**
  * A chart that needs the families most charts never run: a time scale, an aggregate, a window and a stack, a step curve, a colour
@@ -750,10 +750,12 @@ const PATTERNS = [
       const plain = mount({ spec: ${lit(BAR_VG)} })
       out.plainSync = !!plain.querySelector('svg') && !plain.querySelector('#fb')
       out.afterPlain = loaded()
-      // (what reads the pointer: a tooltip loads the hit index, nothing else; limits load the limits part, nothing else)
+      // (what reads the pointer: a tooltip is drawn without waiting for the hit index, which loads after it, nothing else; limits load the
+      // limits part, nothing else)
       const tip = mount({ spec: ${lit(BAR_VG)}, tooltip: true })
-      out.tipFallback = !!tip.querySelector('#fb')
-      await until(() => tip.querySelector('svg'))
+      out.tipSync = !!tip.querySelector('svg') && !tip.querySelector('#fb')
+      out.atTip = loaded()
+      await until(() => partLoaded('hit'))
       out.afterTip = loaded()
       const limited = mount({ spec: ${lit(BAR_VG)}, limits: { maxRows: 1000 } })
       out.limitsFallback = !!limited.querySelector('#fb')
@@ -793,7 +795,7 @@ const PATTERNS = [
       return out`,
     check: (r) => [
       [r.plainSync === true && r.afterPlain === '', 'a plain chart renders in the first commit and loads no part'],
-      [r.tipFallback === true && r.afterTip === 'hit', 'a tooltip: the fallback shows, then the hit index loads, nothing else'],
+      [r.tipSync === true && r.atTip === '' && r.afterTip === 'hit', 'a tooltip: drawn in the first commit without waiting for the hit index, which loads after it, nothing else'],
       [r.limitsFallback === true && r.afterLimits === 'limits,hit', 'limits: the fallback shows, then the limits part loads, nothing else'],
       [r.legendFallback === true && r.afterLegend === 'color,scales,legend,limits,svgpath,hit', 'a legend of a colour ramp: the fallback shows, then the colour part, the sequential scale, the legend builder and the path reader load, nothing else'],
       [r.legendSame === true, 'and the legend chart is what the full engine draws'],

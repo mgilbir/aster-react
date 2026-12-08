@@ -61,11 +61,12 @@ export interface AddonInput {
    */
   eventLoop?: { load: () => Promise<void>; listeners: boolean; always?: boolean }
   /**
-   * The hit index of an interactive chart (the interaction capability's `loadHit`), loaded when anything picks with it: what the host
-   * asks for (`wanted`: tooltips, a click's point selection, a scene from outside), an item cursor the spec may give (`SpecNeeds.cursor`),
-   * or the signal loop this chart binds (its handlers pick the event's item).
+   * The hit index of an interactive chart (the interaction capability's `loadHit`), loaded with the signal loop when the chart binds it
+   * (see `eventLoop`): the loop's handlers pick the event's item from its first event on. Nothing else waits for it: a tooltip, a click's
+   * point selection or an item cursor picks nothing until it is in, and the chart loads it after it is painted (see ChartCore's
+   * `requestHit`), so it is never part of the mount.
    */
-  hit?: { load: () => Promise<void>; wanted: boolean }
+  hit?: { load: () => Promise<void> }
 }
 
 /**
@@ -102,7 +103,7 @@ export function useAddons(spec: VgSpec | null, urlData?: UrlDataMode, input?: Ad
   const loadCanvas = canvas !== undefined && !partLoaded('canvas') ? canvas.load : undefined
   const bindsLoop = eventLoop !== undefined && (needed.eventLoop || eventLoop.listeners || eventLoop.always === true)
   const loadLoop = bindsLoop && !partLoaded('signals') ? eventLoop.load : undefined
-  const loadHit = hit !== undefined && (hit.wanted || needed.cursor || bindsLoop) && !partLoaded('hit') ? hit.load : undefined
+  const loadHit = hit !== undefined && bindsLoop && !partLoaded('hit') ? hit.load : undefined
   // `React.use` is called on EVERY render, with a promise React already knows is fulfilled when nothing is left to load. A render that
   // suspended here is replayed by React once its promise settles; by then the part may be loaded, and a replay that skipped `use` would
   // call the hooks after this one in other slots than the attempt it replays ("Update hook called on initial render").
@@ -149,10 +150,10 @@ export function loadNeeded(spec: VgSpec, urlData: UrlDataMode | undefined, input
   const addons = notLoaded(needed.addons)
   const parts = partsNotLoaded(needed.parts)
   const loadCanvas = canvas !== undefined && !partLoaded('canvas') ? canvas.load : undefined
-  // (as `useAddons` decides them: the loop when it binds, the hit index when something picks, the spec gives a cursor, or the loop binds)
+  // (as `useAddons` decides them: the loop when it binds, and the hit index with it)
   const bindsLoop = eventLoop !== undefined && (needed.eventLoop || eventLoop.listeners || eventLoop.always === true)
   const loadLoop = bindsLoop && !partLoaded('signals') ? eventLoop.load : undefined
-  const loadHit = hit !== undefined && (hit.wanted || needed.cursor || bindsLoop) && !partLoaded('hit') ? hit.load : undefined
+  const loadHit = hit !== undefined && bindsLoop && !partLoaded('hit') ? hit.load : undefined
   return addons.length === 0 && parts.length === 0 && loadCanvas === undefined && loadLoop === undefined && loadHit === undefined
     ? null
     : settle(addons, parts, loadCanvas, loadLoop, loadHit)

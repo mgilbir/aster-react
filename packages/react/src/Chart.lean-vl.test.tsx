@@ -175,8 +175,9 @@ forEachVariant(['svg'], (Chart, variant) => describe(`Vega-Lite on the lean comp
     [[], 'limits', { limits: { maxRows: 1_000_000 } }, [], ['canvas', 'signals']],
     [[], 'not interactive', { interactive: false }, [], ['canvas', 'signals']],
     [['interaction'], 'a host listening to signals', { onSignal: () => {} }, ['signals', 'hit'], ['canvas']],
-    // (the hit index: what picks the item under the pointer, loaded by the interaction capability, as useAddons asks for it)
-    [['interaction'], 'a tooltip', { tooltip: true }, ['hit'], ['canvas']],
+    // (the hit index: what picks the item under the pointer, loaded by the interaction capability. useAddons waits for it with the loop
+    // only, as above: a tooltip loads it after the chart is painted, so the wait must not load it)
+    [['interaction'], 'a tooltip', { tooltip: true }, [], ['canvas', 'hit']],
     [['canvas'], 'renderer="canvas"', { renderer: 'canvas' }, ['canvas'], []],
   ] as const) {
     variant.it(needs as never, `with ${name}, the check's wait loads everything useAddons then asks for`, async () => {
@@ -196,6 +197,9 @@ forEachVariant(['svg'], (Chart, variant) => describe(`Vega-Lite on the lean comp
       for (const p of pending.splice(0)) await p
       await act(async () => { await seen })
       expect(atSettle).toEqual({ check: true, missing: [], extra: [] })
+      // (and useAddons asks for nothing more: the render React retries once the wait has settled draws, it does not wait again -- but for
+      // a canvas chart's own loader, see above)
+      if (name !== 'renderer="canvas"') expect(c.querySelector('svg')).not.toBeNull()
       await settle()
       expect(c.querySelector(name === 'renderer="canvas"' ? 'canvas' : 'svg')).not.toBeNull()
     })

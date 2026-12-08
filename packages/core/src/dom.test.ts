@@ -459,4 +459,24 @@ describe('translatePathData', () => {
     expect(translatePathData('M1,2L3,4C5,6,7,8,9,10Z', -1, 1)).toBe('M0,3L2,5C4,7,6,9,8,11Z')
     expect(translatePathData('M1,2', 0, 0)).toBe('M1,2')
   })
+
+  it('a symbol text that is not finite is moved as the reader of its text moves it, written from the path data (the dense batcher)', async () => {
+    const { translatePathData } = await import('./addon-dom.js')
+    const { finitePrefixTranslated } = await import('./dom.js')
+    const shapes = ['circle', 'square', 'cross', 'diamond', 'triangle-up', 'triangle-down', 'triangle-right', 'triangle-left', 'stroke', 'arrow', 'wedge', 'triangle',
+      'M0,0L1,1Z', 'M-1,-1h2v2h-2z', 'M0,-1A1,1,0,1,1,0,1A1,1,0,1,1,0,-1Z', 'M0,0C1,1,2,2,3,3Q4,4,5,5Z', 'm1,1l1,0l0,1z']
+    let nonFinite = 0
+    for (const shape of shapes) {
+      for (const r of [Number.NaN, Infinity, -Infinity, 0, 1.5, 1e-9]) {
+        const g = symbolGeometry(shape, r)
+        const d = g.rounded()
+        if (d.finite) continue
+        nonFinite++
+        for (const [dx, dy] of [[10, 20], [-3.3333, 0.7], [0, 5]] as const) {
+          expect(finitePrefixTranslated(d, dx, dy), `${shape} r=${r} +${dx},${dy}`).toBe(translatePathData(g.text(), dx, dy))
+        }
+      }
+    }
+    expect(nonFinite).toBeGreaterThan(30)
+  })
 })
