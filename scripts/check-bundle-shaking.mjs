@@ -103,7 +103,7 @@ const PARTS_VG = {
 }
 /** The engine parts a browser build of the shells loads on demand, by the modules each brings (core/dist/<module>.js). */
 /** The modules of the Vega-Lite check (@aster-charts/vl's check-slot.ts): a browser build of `@aster-charts/react/vl` loads them on demand. */
-const VL_CHECK_MODULES = ['validate', 'schema', 'schema-table', 'part-check']
+const VL_CHECK_MODULES = ['validate', 'schema', 'schema-table', 'check-impl']
 const PART_MODULES = [
   'transform-agg', 'transform-window', 'transform-basic', 'transform-timeunit', 'time', 'time-format', 'locale-time', 'scale-calendar',
   'curves', 'color', 'interp-color', 'color-schemes', 'scale-warped', 'scale-classes',
@@ -911,7 +911,34 @@ const PATTERNS = [
         return [outs.length > 0 && outs.every((o) => !o.initial), `vl/${name}: only in chunks loaded on demand`]
       }),
       [outputsWith(m, 'vl', 'compile').some((o) => o.initial), 'vl/compile: in what loads up front'],
+      // (the check imports nothing of the compiler, which hands it what it uses: check-shared.ts. A module both import would be split
+      // into a chunk of its own that every app fetches up front as one more file)
+      [outputsWith(m, 'vl', 'validate').every((o) => o.static.length === 0), "the check's chunk imports no other chunk: nothing is split out to be shared with the compiler"],
+      [!hasModule(m.contributing, 'vl', 'compile-full'), "vl/compile-full (`compile` of /vl) is not in a bundle that does not call it"],
     ],
+  },
+  {
+    name: 'react-vl-compile',
+    why: "import { compile, normalizeChartSpec } from '@aster-charts/react/vl' in a browser build: both compile a Vega-Lite spec synchronously with nothing loaded, as @aster-charts/vl's compile does, so the check is in the bundle up front",
+    split: true,
+    browser: true,
+    imports: `import { compile, normalizeChartSpec } from '@aster-charts/react/vl'\nimport { vlCheckLoaded } from '@aster-charts/vl/internal'`,
+    body: `
+      const out = { atStart: vlCheckLoaded() }
+      try { out.marks = compile(${lit(BAR_VL)}).marks.length } catch (e) { out.marks = 'threw ' + e.message }
+      try { out.refusal = (compile({ ...${lit(BAR_VL)}, mark: { type: 'bar', colour: 'red' } }), null) } catch (e) { out.refusal = e.message }
+      try { out.normalized = Array.isArray(normalizeChartSpec(${lit(BAR_VL)}).marks) } catch (e) { out.normalized = 'threw ' + e.message }
+      return out`,
+    check: (r) => [
+      [r.atStart === false, 'nothing filled the slot before the first call'],
+      [typeof r.marks === 'number' && r.marks >= 1, `compile works synchronously at once (${r.marks})`],
+      [typeof r.refusal === 'string' && r.refusal.startsWith('[aster/vl] ') && r.refusal.includes('colour') && !/not loaded/.test(r.refusal), `and refuses what the check refuses (${r.refusal})`],
+      [r.normalized === true, 'normalizeChartSpec of /vl compiles synchronously too'],
+    ],
+    modules: (m) => VL_CHECK_MODULES.map((name) => {
+      const outs = outputsWith(m, 'vl', name)
+      return [outs.length > 0 && outs.some((o) => o.initial), `vl/${name}: in the bundle the entry loads up front`]
+    }),
   },
   {
     name: 'react-lean-vl-all',
