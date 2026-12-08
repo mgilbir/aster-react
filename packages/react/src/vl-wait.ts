@@ -26,10 +26,8 @@ export function chartInput(p: ChartCoreProps): AddonInput | null {
   return {
     limits: p.limits != null, random: p.random != null, signals: p.signals, canvas: (p.renderer === undefined ? 'svg' : p.renderer) === 'canvas' ? p.canvas : undefined,
     eventLoop: loadLoop !== undefined ? { load: loadLoop, listeners: p.signalListeners != null || p.onSignal != null, always: false } : undefined,
-    // (the hit index, as ChartView asks for it: `tooltip` defaults to false there; a scene from outside returned above)
-    hit: p.interaction?.loadHit !== undefined
-      ? { load: p.interaction.loadHit, wanted: (p.tooltip ?? false) || p.renderTooltip != null || p.onPointSelect != null || p.onSelectionChange != null }
-      : undefined,
+    // (the hit index, as ChartView asks for it: loaded with the loop when it binds, by nothing else)
+    hit: p.interaction?.loadHit !== undefined ? { load: p.interaction.loadHit } : undefined,
   }
 }
 
