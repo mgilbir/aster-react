@@ -516,9 +516,10 @@ does. Pass it, or a `Logger` of your own, as `RuntimeInput.logger`.
 - `clientToSvg(element, clientX, clientY)` returns `[x, y]`, the pointer in the chart element's own coordinates, as
   vega-scenegraph's `point(event, el)` does. It inverts the element's screen CTM, so a `viewBox` against a CSS-scaled
   width, borders, padding and ancestor transforms are accounted for. Without a CTM (a canvas) it unscales the bounding rect.
-- `createPointMapper(getElement)` is the same map measured once and reused, so a `pointermove` costs no layout read. It returns
-  `{ map(clientX, clientY), invalidate() }` (`PointMapper`); call `invalidate()` when the layout can have changed (a commit, a resize,
-  a scroll, the pointer entering). While `getElement()` returns `null` the point is returned unchanged.
+- `createPointMapper(getElement)` is the same map, measured once and reused. It returns `{ map(clientX, clientY, at?), invalidate() }`
+  (`PointMapper`): given the event's `timeStamp` as `at`, the element is read once per event (every event of one pointer move
+  shares its timeStamp: read it at the start of the move, before anything is patched, and it forces no layout); without `at` the map
+  is kept until `invalidate()`. While `getElement()` returns `null` the point is `[NaN, NaN]`.
 - `DEFAULT_CURSOR` is `'default'`, the cursor a view shows when nothing sets one.
 - `resolveCursor(signalValue, itemCursor)` returns the CSS cursor to show, or `null` for none, from the value of the spec's
   `cursor` signal and the `cursor` of the item under the pointer (vega-view's rule: a `cursor` signal other than `default` wins,
@@ -597,7 +598,7 @@ entry, the axis or legend datum for a guide's own group, domain and title.
 
 #### `@aster-charts/core/signals`
 
-`bindSceneSignals(svg, scene, values, hooks?, { pick?, data?, owner?, containerSize?, events?, eventSources?, point? })` (`point`: the host's map of a client point into the element, e.g. a `createPointMapper`'s `map`; without it the element's CTM is read at every event), `stampDatumAttrs`, `setTimerClock`,
+`bindSceneSignals(svg, scene, values, hooks?, { pick?, data?, owner?, containerSize?, events?, eventSources?, point? })` (`point(clientX, clientY, at)`: the host's map of a client point into the element, given the event's timeStamp, e.g. a `createPointMapper`'s `map`; without it the element's CTM is read at every call), `stampDatumAttrs`, `setTimerClock`,
 `DEFAULT_EVENT_SOURCES`, `EVENT_FACADE_FIELDS`.
 Binds every `signal.on` entry with vega's event-stream semantics: selector strings (`[mousedown, mouseup] > mousemove`,
 `@name:click`, `symbol:click`, `window:keydown`, `click[event.shiftKey]{100}`, `mousedown!`), object-form `events`, arrays,

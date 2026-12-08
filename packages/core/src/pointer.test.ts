@@ -61,3 +61,24 @@ describe('the mapper gives what clientToSvg gives, to the last bit', () => {
     }
   })
 })
+
+describe('the mapper keyed by the event', () => {
+  // (every event of one pointer move shares its timeStamp: the map is read once for the move, and again for the next one)
+  it('reads the element once per timeStamp, and again for another', () => {
+    let reads = 0
+    let left = 0
+    const el = { getBoundingClientRect: () => { reads++; return { left, top: 0, width: 100, height: 100 } }, offsetWidth: 100, offsetHeight: 100, clientLeft: 0, clientTop: 0 } as unknown as Element
+    const mapper = createPointMapper(() => el as never)
+    expect(mapper.map(10, 10, 5)).toEqual([10, 10])
+    expect(mapper.map(20, 20, 5)).toEqual([20, 20])
+    expect(reads).toBe(1)
+    // the element moved between two events, with nothing told: the next event sees it
+    left = 30
+    expect(mapper.map(40, 10, 6)).toEqual([10, 10])
+    expect(reads).toBe(2)
+    // no timeStamp after one, and a timeStamp after none: read again
+    mapper.map(40, 10)
+    mapper.map(40, 10, 7)
+    expect(reads).toBe(4)
+  })
+})

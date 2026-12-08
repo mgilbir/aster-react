@@ -1018,12 +1018,13 @@ async function tooltipPlacementSuite(page: Page, renderer: Renderer): Promise<vo
 }
 
 /**
- * What a pointer move costs (chart-bench, 2026-12-01: the tooltip forced a layout of the page and a second commit on every move): a
- * move that only moves the tooltip, over items whose tooltips keep their size, reads no layout while the move's events are dispatched
- * (`getBoundingClientRect`, `getScreenCTM`, a client size). Layout is read after the browser lays the page out (a ResizeObserver) --
- * and the tooltip is still right on the first frame it shows: a box whose content has another size, at the viewport's edges, is beside
- * the pointer and inside the viewport by the time its ResizeObserver reports it (an observer created after the chart's runs after it,
- * in the same frame, before the browser paints).
+ * What a pointer move costs (chart-bench, 2026-12-01: the tooltip forced a layout of the page and a second commit on every move, and
+ * a hover that re-renders the chart read the pointer's map after the chart's own patch): over moves whose tooltips each have another
+ * size, Chromium's trace shows no layout forced by script -- the pointer's map and the tooltip's layout are read at the start of each
+ * move, on the page as laid out last frame. The tooltip is right on the first frame it shows: a box whose content has another size, at
+ * the viewport's edges, is beside the pointer, inside the viewport and at the size it has with all the room by the time its
+ * ResizeObserver reports it (an observer created after the chart's runs after it, in the same frame, before the browser paints). And a
+ * chart that moved with no event at all (an ancestor's style changed) is hovered where it now is at the next move.
  */
 async function hoverCostSuite(page: Page, renderer: Renderer): Promise<void> {
   const R: Record<string, unknown> = renderer === 'canvas' ? { renderer } : {}
@@ -1050,28 +1051,13 @@ async function hoverCostSuite(page: Page, renderer: Renderer): Promise<void> {
     ;(window as never as { __mount: (...a: unknown[]) => void }).__mount(sp, pr, [], [], 'position:relative;width:370px;height:410px')
   }, [spec, { width: 370, height: 410, tooltip: true, ...R }] as const)
   await page.waitForSelector(renderer === 'canvas' ? '#chart-host canvas' : '#chart-host svg .mark-rect path')
-  // (a script, not a function: the counters wrap the page's own methods, and a bundled function would carry the bundler's helpers)
+  // (a script, not a function: a bundled function would carry the bundler's helpers. Its observer is named, so that the layout its own
+  // reads force are told from the chart's in the trace)
   await page.evaluate(`(() => {
-    const cost = window.__cost = { reads: 0, inMove: 0, seen: 0, bad: [], pt: { x: 0, y: 0 } }
-    const gbcr = window.__costGbcr ?? Element.prototype.getBoundingClientRect
-    if (!window.__costGbcr) {
-      window.__costGbcr = gbcr
-      const wrap = [[Element.prototype, 'getBoundingClientRect'], [SVGGraphicsElement.prototype, 'getScreenCTM'], [Element.prototype, 'clientWidth'],
-        [Element.prototype, 'clientHeight'], [Element.prototype, 'clientLeft'], [Element.prototype, 'clientTop'], [HTMLElement.prototype, 'offsetWidth'],
-        [HTMLElement.prototype, 'offsetHeight']]
-      for (const [proto, name] of wrap) {
-        const d = Object.getOwnPropertyDescriptor(proto, name)
-        const tick = () => { const c = window.__cost; if (c && c.inMove > 0) c.reads++ }
-        if (d.value) Object.defineProperty(proto, name, { ...d, value: function (...a) { tick(); return d.value.apply(this, a) } })
-        else Object.defineProperty(proto, name, { ...d, get: function () { tick(); return d.get.call(this) } })
-      }
-      // (a move's events are dispatched between the window's capture and bubble listeners: every listener of the chart and React's
-      // render of the tooltip, effects included, run in between. Only the events that bubble: an enter event never reaches the
-      // window's bubble listener, and a listener of one that reads layout is seen at the next move's read of the map)
-      for (const type of ['pointerover', 'pointerout', 'pointermove', 'mouseover', 'mouseout', 'mousemove']) {
-        window.addEventListener(type, (e) => { const c = window.__cost; if (c) { c.inMove++; if (type === 'mousemove') c.pt = { x: e.clientX, y: e.clientY } } }, { capture: true })
-        window.addEventListener(type, () => { const c = window.__cost; if (c) c.inMove = Math.max(0, c.inMove - 1) })
-      }
+    const cost = window.__cost = { seen: 0, bad: [], pt: { x: 0, y: 0 } }
+    if (!window.__costPt) {
+      window.__costPt = true
+      window.addEventListener('mousemove', (e) => { if (window.__cost) window.__cost.pt = { x: e.clientX, y: e.clientY } }, { capture: true })
     }
     // Each tooltip box, when its ResizeObserver reports it (after the chart's observer, in the same frame): shown where it goes, at the
     // size it has with all the room there is (a box placed near an edge is not narrowed by the room left there, or it would be placed
@@ -1079,10 +1065,10 @@ async function hoverCostSuite(page: Page, renderer: Renderer): Promise<void> {
     new MutationObserver((records) => {
       for (const r of records) for (const n of r.addedNodes) {
         if (!(n instanceof HTMLElement) || n.dataset.testid !== 'chart-tooltip') continue
-        new ResizeObserver(() => {
+        new ResizeObserver(function asterCostProbe() {
           if (n.style.visibility === 'hidden' || !n.isConnected || window.__cost !== cost) return
           cost.seen++
-          const b = gbcr.call(n)
+          const b = n.getBoundingClientRect()
           const vw = document.documentElement.clientWidth
           const vh = document.documentElement.clientHeight
           const inside = b.left >= -0.5 && b.top >= -0.5 && b.right <= vw + 0.5 && b.bottom <= vh + 0.5
@@ -1094,7 +1080,7 @@ async function hoverCostSuite(page: Page, renderer: Renderer): Promise<void> {
           clone.style.visibility = 'hidden'
           clone.removeAttribute('data-testid')
           n.parentElement.appendChild(clone)
-          const free = gbcr.call(clone)
+          const free = clone.getBoundingClientRect()
           clone.remove()
           const at = n.textContent.slice(0, 6)
           if (Math.abs(free.width - b.width) > 0.5 || Math.abs(free.height - b.height) > 0.5) cost.bad.push(at + ' is ' + b.width.toFixed(1) + ' x ' + b.height.toFixed(1) + ', ' + free.width.toFixed(1) + ' x ' + free.height.toFixed(1) + ' with all the room')
@@ -1119,17 +1105,46 @@ async function hoverCostSuite(page: Page, renderer: Renderer): Promise<void> {
   console.log(`[hover cost] moves over 20 bars at the viewport's corner, each tooltip of another size${tag}`)
   await page.mouse.move(points[0]![0].x, points[0]![0].y)
   await shown(0)
-  await page.evaluate(() => { (window as never as { __cost: { reads: number } }).__cost.reads = 0 })
+  // Chromium's trace of the moves: a Layout event with a script stack is a layout forced by script (one the frame would not do)
+  const cdp = await page.context().newCDPSession(page)
+  const trace: Array<{ name: string; ph: string; args?: { beginData?: { stackTrace?: Array<{ functionName: string }> } } }> = []
+  cdp.on('Tracing.dataCollected', (e) => { trace.push(...(e.value as unknown as typeof trace)) })
+  const traced = new Promise((done) => cdp.once('Tracing.tracingComplete', done))
+  await cdp.send('Tracing.start', { categories: 'devtools.timeline,disabled-by-default-devtools.timeline,disabled-by-default-devtools.timeline.stack', transferMode: 'ReportEvents' })
   let missing = 0
   for (const [pt, row] of points.slice(1)) {
     await page.mouse.move(pt.x, pt.y)
     if (await shown(row) == null) missing++
   }
-  const cost = await page.evaluate(() => (window as never as { __cost: { reads: number; seen: number; bad: string[] } }).__cost)
+  await cdp.send('Tracing.end')
+  await traced
+  await cdp.detach()
+  const layouts = trace.filter((e) => e.name === 'Layout' && e.ph === 'X')
+  const forced = layouts.filter((e) => (e.args?.beginData?.stackTrace?.length ?? 0) > 0 && !e.args!.beginData!.stackTrace!.some((f) => f.functionName === 'asterCostProbe'))
+  const by = [...new Set(forced.map((e) => e.args!.beginData!.stackTrace![0]!.functionName || '(anonymous)'))].join(', ')
+  const cost = await page.evaluate(() => (window as never as { __cost: { seen: number; bad: string[] } }).__cost)
   check(missing === 0, `hover cost${tag}: each bar shows its tooltip (${missing} of ${points.length - 1} moves did not)`)
-  check(cost.reads === 0, `hover cost${tag}: ${points.length - 1} moves read no layout while their events are dispatched (${cost.reads} reads)`)
+  check(layouts.length > 0 && forced.length === 0,
+    `hover cost${tag}: ${points.length - 1} moves force no layout (${forced.length} of ${layouts.length} layouts forced by script${by ? `: ${by}` : ''})`)
   check(cost.seen >= 10 && cost.bad.length === 0,
     `hover cost${tag}: each tooltip is beside the pointer and in the viewport when the browser lays it out, before it paints (${cost.seen} seen${cost.bad.length ? `; wrong: ${cost.bad.slice(0, 3).join('; ')}` : ''})`)
+
+  // The chart moves with no event: its ancestor's style puts it 60px higher (no scroll, no resize, no render of the chart). The next
+  // moves hover the bars where they now are.
+  await page.evaluate(() => { document.getElementById('root')!.style.bottom = '60px' })
+  let shifted = 0
+  for (const row of [7, 12]) {
+    const pt = await barPoint(row, 30)
+    await page.mouse.move(pt.x, pt.y)
+    if (await shown(row) != null) {
+      const beside = await page.evaluate(([x, y]) => {
+        const b = document.querySelector('[data-testid="chart-tooltip"]')!.getBoundingClientRect()
+        return (Math.abs(b.left - (x + 10)) < 1 || Math.abs(b.right - (x - 10)) < 1) && (Math.abs(b.top - (y + 10)) < 1 || Math.abs(b.bottom - (y - 10)) < 1)
+      }, [pt.x, pt.y] as const)
+      if (beside) shifted++
+    }
+  }
+  check(shifted === 2, `hover cost${tag}: a chart moved by its page with no event is hovered where it now is, its tooltip beside the pointer (${shifted} of 2)`)
   await page.mouse.move(1, 1)
   await page.evaluate(() => { delete (window as never as { __cost?: unknown }).__cost; document.getElementById('root')!.style.cssText = '' })
 }

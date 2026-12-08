@@ -2,7 +2,7 @@ import { buildHitIndex } from '@aster-charts/core/internal/hit'
 import { createCursorTracker, part, sceneHasCursor } from '@aster-charts/core/internal'
 import { loadSignalsPart } from '@aster-charts/core/internal/signals'
 import type { InteractionCapability } from './capabilities.js'
-import { tooltipContent } from './tooltip-content.js'
+import { ChartTooltip, createTooltipStore } from './tooltip.js'
 
 export type { InteractionCapability } from './capabilities.js'
 
@@ -24,5 +24,6 @@ export const interaction: InteractionCapability = /* @__PURE__ */ Object.freeze(
   loadSignals: loadSignalsPart,
   createCursorTracker,
   sceneHasCursor,
-  tooltipContent,
+  Tooltip: ChartTooltip,
+  createTooltipStore,
 })

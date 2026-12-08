@@ -11,7 +11,7 @@ import type {
 import type { buildHitIndex } from '@aster-charts/core/hit'
 import type * as PngModule from '@aster-charts/core/png'
 import type { bindSceneSignals, createCursorTracker, sceneHasCursor } from '@aster-charts/core/signals'
-import type { tooltipContent } from './tooltip-content.js'
+import type { ChartTooltip, createTooltipStore } from './tooltip.js'
 
 /**
  * Capabilities are plain values handed to `ChartCore`; there is no registry and no side-effect
@@ -64,6 +64,7 @@ export interface InteractionCapability {
   readonly loadSignals?: () => Promise<void>
   readonly createCursorTracker: typeof createCursorTracker
   readonly sceneHasCursor: typeof sceneHasCursor
-  /** The default tooltip's content for an item's `tooltip` value, as vega-tooltip shows it. */
-  readonly tooltipContent: typeof tooltipContent
+  /** The tooltip a chart shows (only a chart with hit testing has one), and the store of what it shows and of its box's layout. */
+  readonly Tooltip: typeof ChartTooltip
+  readonly createTooltipStore: typeof createTooltipStore
 }

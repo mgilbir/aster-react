@@ -1,6 +1,5 @@
 import * as React from 'react'
-import { createPortal } from 'react-dom'
-import type { A11yNode, A11yOptions, ChartInfo, Logger, SceneItem, SceneRoot, VgSpec } from '@aster-charts/core'
+import type { A11yNode, A11yOptions, ChartInfo, Logger, SceneRoot, VgSpec } from '@aster-charts/core'
 // The engine as the shells use it: without the parts most charts never run, which `useAddons` loads for a spec that needs them
 // (see `@aster-charts/core/internal`).
 import {
@@ -308,18 +307,7 @@ function setThroughLoop(binding: { setSignal: (name: string, value: unknown) => 
   if (store != null && store.get().written[name] === before) store.write({ [name]: value })
 }
 
-/** `ChartView`'s props: `ChartCoreProps` with the spec normalized (see `SpecChart`). */
-type ChartViewProps = Omit<ChartCoreProps, 'spec'> & {
-  spec: VgSpec
-  /** Why the spec could not be normalized (see `SpecChart`): the chart shows its error state. */
-  specError: Error | null
-  chartRef: React.ForwardedRef<ChartHandle>
-  focusHandoff: React.MutableRefObject<FocusSpot | null>
-}
-
-function ChartView(viewProps: ChartViewProps) {
-  // (the props as one object: a new one is a render by the parent, the same one a render of the chart's own state)
-  const {
+function ChartView({
   spec: specProp,
   sceneOverride,
   data: dataProp,
@@ -370,7 +358,13 @@ function ChartView(viewProps: ChartViewProps) {
   chartRef,
   focusHandoff,
   specError,
-} = viewProps
+}: Omit<ChartCoreProps, 'spec'> & {
+  spec: VgSpec
+  /** Why the spec could not be normalized (see `SpecChart`): the chart shows its error state. */
+  specError: Error | null
+  chartRef: React.ForwardedRef<ChartHandle>
+  focusHandoff: React.MutableRefObject<FocusSpot | null>
+}) {
   // The opt-in add-ons the spec needs (transforms, geo, load) arrive before the first evaluation: this suspends while
   // they load, so there is no render of the half-ready chart and no error to flash. A failed import is a chart error.
   // With `urlData="refuse"` a spec with a url dataset is refused here, before any add-on is imported.
@@ -418,9 +412,9 @@ function ChartView(viewProps: ChartViewProps) {
 
   // Interaction state
   const [dragRect, setDragRect] = React.useState<{ x: number; y: number; width: number; height: number } | null>(null)
-  // The tooltip under the pointer: a store of its own, read by <ChartTooltip>, so a pointer move that only moves the tooltip renders
+  // The tooltip under the pointer: a store of its own (the interaction capability's, with its tooltip), read by the tooltip, so a pointer move that only moves the tooltip renders
   // the tooltip and not the chart.
-  const tooltipStore = useOnce(createTooltipStore)
+  const tooltipStore = React.useMemo(() => interaction?.createTooltipStore(), [interaction])
   const [internalView, setInternalView] = React.useState<ViewDomain | null>(null)
   const [internalSelection, setInternalSelection] = React.useState<SelectValue | null>(null)
   const [hiddenLegend, setHiddenLegend] = React.useState<Map<string, HiddenLegendEntry>>(() => new Map())
@@ -1013,7 +1007,7 @@ function ChartView(viewProps: ChartViewProps) {
       ...(eventSources ? { eventSources } : {}),
       pick: (x, y) => hitIndexFor(displayScene ?? scene)?.pick(x, y) ?? null, containerSize: liveContainerSize,
       // (the pointer's map into the svg or canvas: the one the tooltip, the cursor and the gestures read, measured once)
-      point: pointerMapper.map,
+      point: (x, y, at) => pointerMapper.map(x, y, at ?? NaN),
       ...(inputData ? { data: inputData } : {}), ...(host ? { owner: host } : {}), ...(events ? { events } : {}),
     })
     signalBindingRef.current = binding
@@ -1143,6 +1137,8 @@ function ChartView(viewProps: ChartViewProps) {
   const gestureRef = React.useRef<'select' | 'pan' | null>(null)
   const gestureStartRef = React.useRef<{ x: number; y: number } | null>(null)
   const dragRef = React.useRef<{ start: { x: number; y: number }; end: { x: number; y: number } } | null>(null)
+  // (where the container was at the start of the drag's current event: see the pointer events' start)
+  const dragAtRef = React.useRef<DOMRect | null>(null)
   const capturedRef = React.useRef<number | null>(null)
   const cssStartRef = React.useRef<{ x: number; y: number }>({ x: 0, y: 0 })
   /** Where a pan drag started: the pointer, and each pannable axis's domain, its signed pixel length and its scale then. */
@@ -1201,7 +1197,7 @@ function ChartView(viewProps: ChartViewProps) {
       const axes = zoomableAxes(['x', 'y'])
       if (axes.length === 0) return
       evt.preventDefault()
-      const [px, py] = pointerMapper.map(evt.clientX, evt.clientY)
+      const [px, py] = pointerMapper.map(evt.clientX, evt.clientY, evt.timeStamp)
       zoomAxes(axes, px, py, wheelStretch(evt))
     }
     el.addEventListener('wheel', onWheel, { passive: false })
@@ -1219,6 +1215,7 @@ function ChartView(viewProps: ChartViewProps) {
     gestureStartRef.current = null
     panStartRef.current = null
     dragRef.current = null
+    dragAtRef.current = null
     setDragRect(null)
     if (capturedRef.current != null) {
       try { containerRef.current?.releasePointerCapture?.(capturedRef.current) } catch { /* already released */ }
@@ -1234,7 +1231,7 @@ function ChartView(viewProps: ChartViewProps) {
     if (e.pointerType === 'mouse' && e.button !== 0 && e.button !== 1) return
     const rect = containerRef.current?.getBoundingClientRect()
     if (!rect) return
-    const [x, y] = pointerMapper.map(e.clientX, e.clientY)
+    const [x, y] = pointerMapper.map(e.clientX, e.clientY, e.timeStamp)
     pointersRef.current.set(e.pointerId, { x, y })
     if (pointersRef.current.size === 2) {
       if (g.zoomEnabled) {
@@ -1273,7 +1270,7 @@ function ChartView(viewProps: ChartViewProps) {
   const handlePointerMove = React.useCallback((e: React.PointerEvent) => {
     // (no layout is read for a move that is no drag: the container's rect is read only for the box a select drag draws)
     if (!containerRef.current) return
-    const [x, y] = pointerMapper.map(e.clientX, e.clientY)
+    const [x, y] = pointerMapper.map(e.clientX, e.clientY, e.timeStamp)
     const g = gestureInputsRef.current
     if (pointersRef.current.has(e.pointerId)) pointersRef.current.set(e.pointerId, { x, y })
     if (pinchRef.current && pointersRef.current.size === 2) {
@@ -1316,7 +1313,7 @@ function ChartView(viewProps: ChartViewProps) {
     }
     const drag = dragRef.current
     if (gesture === 'select' && drag != null) {
-      const rect = containerRef.current!.getBoundingClientRect()
+      const rect = dragAtRef.current ?? containerRef.current!.getBoundingClientRect()
       drag.end = { x, y }
       const cx = e.clientX - rect.left
       const cy = e.clientY - rect.top
@@ -1330,7 +1327,7 @@ function ChartView(viewProps: ChartViewProps) {
     const gesture = gestureRef.current
     const drag = dragRef.current
     if (gesture === 'select' && drag != null) {
-      const [x, y] = pointerMapper.map(e.clientX, e.clientY)
+      const [x, y] = pointerMapper.map(e.clientX, e.clientY, e.timeStamp)
       const dx = x - drag.start.x
       const dy = y - drag.start.y
       if (Math.abs(dx) < 3 && Math.abs(dy) < 3) {
@@ -1535,7 +1532,7 @@ function ChartView(viewProps: ChartViewProps) {
       // attribute for it (vega's does not either), so SVG, canvas and batched marks all resolve the same way. It is the item
       // vega's tooltip handler is called with: the topmost item that takes the pointer (a mark without `from`, a group's box and
       // an interactive guide part included, as in vega), a line, an area or a trail resolved to one of its items.
-      const [sx, sy] = pointerMapper.map(e.clientX, e.clientY)
+      const [sx, sy] = pointerMapper.map(e.clientX, e.clientY, e.timeStamp)
       const target = hitIndexFor(displayScene)?.tooltip(sx, sy)
       const item = target?.item
       const datum = item?.datum
@@ -1546,17 +1543,17 @@ function ChartView(viewProps: ChartViewProps) {
       // (vega hands its tooltip handler `item.tooltip || null`: a falsy value -- '', 0, false, NaN -- is no tooltip)
       const shows = item != null && (!!tip || (renderTooltip != null && target!.kind === 'mark' && target!.fromData === true))
       // (the pointer's client point: the tooltip is a fixed box placed in the viewport, wherever the chart and its page are scrolled)
-      tooltipStore.set(shows ? { datum: hasDatum ? (datum as Record<string, unknown>) : {}, item, x: e.clientX, y: e.clientY, doc: e.currentTarget.ownerDocument } : null)
+      tooltipStore?.set(shows ? { datum: hasDatum ? (datum as Record<string, unknown>) : {}, item, x: e.clientX, y: e.clientY, doc: e.currentTarget.ownerDocument } : null)
     },
     [tooltipEnabled, displayScene, hitIndexFor, pointerMapper, renderTooltip, tooltipStore],
   )
 
   const handleTooltipLeave = React.useCallback(() => {
-    if (tooltipEnabled) tooltipStore.set(null)
+    if (tooltipEnabled) tooltipStore?.set(null)
   }, [tooltipEnabled, tooltipStore])
   // Tooltips turned off while one shows: it goes, and turning them on again does not bring back the item hovered before.
   React.useEffect(() => {
-    if (!tooltipEnabled) tooltipStore.set(null)
+    if (!tooltipEnabled) tooltipStore?.set(null)
   }, [tooltipEnabled, tooltipStore])
 
   // --- the cursor (vega-view cursor.js) -------------------------------------
@@ -1574,7 +1571,8 @@ function ChartView(viewProps: ChartViewProps) {
     eventConfig: (scene as { compiled?: { eventConfig?: unknown } } | null)?.compiled?.eventConfig,
   }
   const cursorTrackerRef = React.useRef<CursorTracker | null>(null)
-  const handleCursorMove = React.useCallback((e: { clientX: number; clientY: number }) => {
+  const cursorAt = React.useRef(NaN)
+  const handleCursorMove = React.useCallback((e: { clientX: number; clientY: number; timeStamp: number }) => {
     const live = cursorLiveRef.current
     const cap = live.interaction
     if (cap == null) return
@@ -1585,9 +1583,8 @@ function ChartView(viewProps: ChartViewProps) {
         pick: (clientX, clientY) => {
           const l = cursorLiveRef.current
           if (l.displayScene == null || l.interaction == null || !l.interaction.sceneHasCursor(l.displayScene)) return null
-          // the same map as the signal loop's, read once (a layout read per move is the cost of the cursor on a chart with
-          // item cursors; see `pointerMapper`)
-          const [px, py] = pointerMapper.map(clientX, clientY)
+          // (the same map as the signal loop's, read at the start of the move; outside a move -- the cursor signal changed -- read now)
+          const [px, py] = pointerMapper.map(clientX, clientY, cursorAt.current)
           return l.hitIndexFor(l.displayScene)?.pick(px, py) ?? null
         },
         user: () => cursorLiveRef.current.user,
@@ -1595,38 +1592,40 @@ function ChartView(viewProps: ChartViewProps) {
         get eventConfig() { return cursorLiveRef.current.eventConfig as never },
       })
     }
+    cursorAt.current = e.timeStamp
     cursorTrackerRef.current.move(e.clientX, e.clientY)
+    cursorAt.current = NaN
   }, [pointerMapper])
   // Only a chart with something to show listens: an item of the scene has a cursor, or a `cursor` signal exists. A native
   // listener (the pointer moves hundreds of times a second; a synthetic event for each is not needed to read a point).
   const watchCursor = interaction != null && displayScene != null && (interaction.sceneHasCursor(displayScene) || userCursor !== undefined)
-  // The map is measured at the first use after anything that can change it: a render by the parent (the page around the chart
-  // may have moved it), a scene of another size (the svg's viewBox), a new size of the svg's or canvas's box, of the container or of
-  // the bound inputs, a resize, a scroll of the window or of any ancestor, the pointer entering the container. A render of the chart's
-  // own state (a signal the pointer set, the cursor, a drag's box) moves nothing the map reads: what is before the svg in the
-  // container is absolutely placed overlays. So a pointer move that re-renders the chart reads no layout after it. Only a chart
-  // that reads the pointer (its gestures, tooltip, cursor or signal loop) listens.
-  React.useLayoutEffect(() => { pointerMapper.invalidate() }, [viewProps, pointerMapper, scene?.width, scene?.height])
-  const readsPointer = watchCursor || hasInteraction || tooltipEnabled || zoomEnabled || (interactive && interaction != null)
+  // The pointer's map and the tooltip box's layout are read at the start of each pointer event, before anything of the move is
+  // patched (where the browser laid the page out last frame, and reading it forces no layout: as vega reads its element's rect at
+  // each event), once per event -- every event of one move (pointerout, pointerover, pointermove, mousemove) shares its timeStamp,
+  // and every reader passes it. So whatever moved the chart or the viewport since the last move (the page around it, a scrollbar)
+  // is read at the next one. Only a chart that reads the pointer (its gestures, tooltip, cursor or signal loop) listens.
+  // (the signal loop reads it for its event streams and the hover sets; a chart with neither binds no listener that maps the pointer)
+  const loopReadsPointer = React.useMemo(
+    () => interactive && interaction != null && scene != null
+      && (hasEventStreams(scene) || hasHoverSet((scene as unknown as { compiled?: { marks?: HoverMarks } }).compiled?.marks)),
+    [interactive, interaction, scene],
+  )
+  const readsPointer = watchCursor || hasInteraction || tooltipEnabled || zoomEnabled || loopReadsPointer
   React.useEffect(() => {
     const el = containerRef.current
     if (!readsPointer || !el) return
-    // (and the tooltip's box is read again: the viewport, or where its containing block is, may have changed)
-    const forget = (): void => { pointerMapper.invalidate(); tooltipStore.read() }
-    const opts = { capture: true, passive: true }
-    // (not in capture: a capturing listener is told of the pointer entering every element inside the container, at every move)
-    el.addEventListener('pointerenter', forget, { passive: true })
-    window.addEventListener('scroll', forget, opts)
-    window.addEventListener('resize', forget, opts)
-    const ro = typeof ResizeObserver == 'function' ? new ResizeObserver(forget) : null
-    for (const box of [el, canvasRef.current ?? svgHostRef.current, bindsOf(el)]) if (box) ro?.observe(box)
-    return () => {
-      el.removeEventListener('pointerenter', forget)
-      window.removeEventListener('scroll', forget, opts)
-      window.removeEventListener('resize', forget, opts)
-      ro?.disconnect()
+    const start = (e: Event): void => {
+      pointerMapper.map(0, 0, e.timeStamp)
+      tooltipStore?.read(e.timeStamp)
+      // (and, during a select drag, where the container is: its box is drawn in the container's coordinates)
+      if (dragRef.current != null) dragAtRef.current = el.getBoundingClientRect()
     }
-  }, [readsPointer, pointerMapper, tooltipStore, scene === null, renderer, bindDefs.length > 0])
+    const opts = { capture: true, passive: true }
+    // (the mouse's too: a mousemove that comes with no pointermove -- an environment that dispatches only those -- starts its move)
+    const types = ['pointerover', 'pointerout', 'pointermove', 'pointerdown', 'pointerup', 'mousemove', 'wheel']
+    for (const t of types) el.addEventListener(t, start, opts)
+    return () => { for (const t of types) el.removeEventListener(t, start, opts) }
+  }, [readsPointer, pointerMapper, tooltipStore, scene === null])
   React.useEffect(() => {
     const el = containerRef.current
     if (!watchCursor || !el) return
@@ -1825,7 +1824,7 @@ function ChartView(viewProps: ChartViewProps) {
       {!failed && a11yTree != null && (
         <A11yOverlay key={hydrating ? 'a11y-server' : 'a11y-client'} tree={a11yTree} tabStopId={tabStopId} onNodeKeyDown={handleA11yKeyDown} onNodeFocus={handleA11yFocus} onNodeBlur={handleA11yBlur} />
       )}
-      {tooltipEnabled && <ChartTooltip store={tooltipStore} renderTooltip={renderTooltip} interaction={interaction} container={tooltipContainer} />}
+      {tooltipEnabled && interaction && tooltipStore && <interaction.Tooltip store={tooltipStore} renderTooltip={renderTooltip} container={tooltipContainer} />}
     </div>
   )
 }
@@ -1925,216 +1924,6 @@ function sameNode(a: A11yNode, b: A11yNode): boolean {
     return false
   }
   return true
-}
-
-/** What the tooltip shows: the item under the pointer, its datum, the pointer's client point and the chart's document. */
-interface TooltipInfo { datum: Record<string, unknown>; item: SceneItem; x: number; y: number; doc: Document }
-
-/**
- * The tooltip under the pointer (see `ChartTooltip`), told only of a tooltip that is not the one it holds; and what is known of its
- * box's layout, which places it. A pointer move places the box from what is known, in its render: no layout is read and nothing is
- * rendered again. The layout is read where reading it forces nothing -- when a ResizeObserver reports the box (it was laid out: on
- * its first frame, and whenever its content gives it another size), and on a resize or a scroll of the page -- and a reading that
- * moves the box renders it again before the browser paints (a store update React commits in a microtask).
- */
-interface TooltipStore {
-  get: () => TooltipInfo | null
-  subscribe: (listener: () => void) => () => void
-  set: (next: TooltipInfo | null) => void
-  /**
-   * Where the box goes in its containing block for this tooltip in `target`, or null while its layout there is not known (it then
-   * renders hidden at the origin of its containing block, to be read). The same object while the place is the same.
-   */
-  place: (info: TooltipInfo | null, target: Element | null) => { left: number; top: number } | null
-  /** The box on show, laid out in `target` (null: none): a ResizeObserver reads it when the browser has laid it out. */
-  attach: (box: HTMLElement | null, target: Element | null) => void
-  /** Reads the box's layout, and tells the tooltip when that is news (the host calls it on a resize and a scroll of the page). */
-  read: () => void
-}
-
-function createTooltipStore(): TooltipStore {
-  let current: TooltipInfo | null = null
-  // the box's size, where its containing block starts (the viewport's origin, or a transformed ancestor's box), the viewport, and
-  // the container it was laid out in
-  let layout: { target: Element | null; key: string; width: number; height: number; x: number; y: number; view: { width: number; height: number } } | null = null
-  let placed: { left: number; top: number } | null = null
-  let shown: { box: HTMLElement; target: Element | null; ro: ResizeObserver | null } | null = null
-  const listeners = new Set<() => void>()
-  const notify = (): void => { for (const l of listeners) l() }
-  const store: TooltipStore = {
-    get: () => current,
-    subscribe(listener) {
-      listeners.add(listener)
-      return () => listeners.delete(listener)
-    },
-    set(next) {
-      const was = current
-      if (was === next || (was !== null && next !== null && was.item === next.item && was.datum === next.datum && was.x === next.x && was.y === next.y && was.doc === next.doc)) return
-      current = next
-      notify()
-    },
-    place(info, target) {
-      if (info == null || layout?.target !== target) return null
-      const p = tooltipPlacement(info.x, info.y, layout, layout.view)
-      // (made up for a containing block that is not the viewport)
-      const left = p.left - layout.x
-      const top = p.top - layout.y
-      return placed?.left === left && placed.top === top ? placed : (placed = { left, top })
-    },
-    attach(box, target) {
-      shown?.ro?.disconnect()
-      // (the document element too: a classic scrollbar that comes or goes changes its width, and the viewport)
-      shown = box && { box, target, ro: typeof ResizeObserver == 'function' ? new ResizeObserver(store.read) : null }
-      shown?.ro?.observe(box!)
-      shown?.ro?.observe(box!.ownerDocument.documentElement)
-    },
-    read() {
-      if (shown == null) return
-      const { box, target } = shown
-      const r = box.getBoundingClientRect()
-      const view = viewportOf(box.ownerDocument)
-      // The box sits at its style's left/top in its containing block, scaled as the block is (a transformed ancestor): where the
-      // block starts is the rect less that, the rect the box has at left 0, top 0. (A box with no size was not laid out -- a
-      // document without layout: its rect says nothing of where it is, and is taken as it is.)
-      // (the scale is the rect's size over the layout size, which is rounded to a whole pixel: within a pixel, it is no scale)
-      const laid = r.width > 0 || r.height > 0
-      const x = r.left - (laid ? parseFloat(box.style.left) * (box.offsetWidth && Math.abs(r.width - box.offsetWidth) > 1 ? r.width / box.offsetWidth : 1) : 0)
-      const y = r.top - (laid ? parseFloat(box.style.top) * (box.offsetHeight && Math.abs(r.height - box.offsetHeight) > 1 ? r.height / box.offsetHeight : 1) : 0)
-      const key = [r.width, r.height, x, y, view.width, view.height].join()
-      if (layout?.target === target && layout.key === key) return
-      layout = { target, key, width: r.width, height: r.height, x, y, view }
-      notify()
-    },
-  }
-  return store
-}
-
-/** How far the tooltip sits from the pointer, across and down (vega-tooltip's `offsetX` / `offsetY`), in CSS pixels. */
-const TOOLTIP_OFFSET = 10
-
-/**
- * The room the tooltip has: the viewport, less a classic scrollbar (the document element's client box, where a document in
- * standards mode has one; a quirks-mode document's is the whole page, and a document with no layout reports 0).
- */
-function viewportOf(doc: Document): { width: number; height: number } {
-  const root = doc.documentElement
-  const win = doc.defaultView
-  const innerWidth = win?.innerWidth ?? root.clientWidth
-  const innerHeight = win?.innerHeight ?? root.clientHeight
-  return {
-    width: root.clientWidth > 0 ? Math.min(root.clientWidth, innerWidth) : innerWidth,
-    height: root.clientHeight > 0 ? Math.min(root.clientHeight, innerHeight) : innerHeight,
-  }
-}
-
-/**
- * Where the tooltip's box goes for a pointer at the client point (x, y), as vega-tooltip places it (its `anchor: 'cursor'`): the
- * first of below-right, below-left, above-right and above-left of the pointer, at the offset, where the whole box is in the
- * viewport; above-left when it fits nowhere.
- */
-function tooltipPlacement(
-  x: number, y: number, box: { width: number; height: number }, viewport: { width: number; height: number },
-): { left: number; top: number } {
-  const right = x + TOOLTIP_OFFSET
-  const left = x - TOOLTIP_OFFSET - box.width
-  const below = y + TOOLTIP_OFFSET
-  const above = y - TOOLTIP_OFFSET - box.height
-  const fits = (l: number, t: number): boolean => l >= 0 && t >= 0 && l + box.width <= viewport.width && t + box.height <= viewport.height
-  for (const [l, t] of [[right, below], [left, below], [right, above]] as const) {
-    if (fits(l, t)) return { left: l, top: t }
-  }
-  return { left, top: above }
-}
-
-/**
- * The tooltip of the item under the pointer. It reads the tooltip store on its own, so a pointer move renders it and not the chart.
- * The default tooltip shows the hovered item's `tooltip` channel value, as vega-tooltip does (null: no tooltip); vega-view hands the
- * handler `item.tooltip || null`, so a falsy value shows nothing.
- *
- * Where it renders, as vega-tooltip's element: a `position: fixed` box in the document's body (the fullscreen element while there is
- * one), through a portal, so the chart's ancestors neither clip it nor grow their scroll area with it; `container` puts it in another
- * element, and `null` in the chart's own element. The content stays in the chart's React tree (context reaches `renderTooltip`'s).
- *
- * Where it is placed (see `TooltipStore`): a pointer move places it in its render from the box's known size, its containing
- * block and the viewport -- one render, no layout read. Its size is its content's alone, wherever it is placed (`max-content`, at
- * most 240px and its containing block), so a box placed by the size of the content before is laid out at the size of the new one,
- * and the ResizeObserver that reports that size moves it, before the browser paints, when the size moves it. The first box in a
- * container renders hidden at the origin of its containing block, is read there, and is shown where it goes, before the browser paints.
- */
-function ChartTooltip({ store, renderTooltip, interaction, container }: {
-  store: TooltipStore
-  renderTooltip: ChartProps['renderTooltip']
-  interaction: InteractionCapability | undefined
-  container: HTMLElement | null | undefined
-}): React.ReactElement | null {
-  const tooltipInfo = React.useSyncExternalStore(store.subscribe, store.get, store.get)
-  const item = tooltipInfo?.item
-  const datum = tooltipInfo?.datum
-  // (the content depends on the item and its datum, not on where the pointer is: a move over the same item renders none of it again)
-  const tooltipShown = React.useMemo(
-    () => (item != null && renderTooltip == null && interaction != null
-      ? interaction.tooltipContent((item as { tooltip?: unknown }).tooltip || null)
-      : null),
-    [item, renderTooltip, interaction],
-  )
-  const content = React.useMemo(
-    () => (item == null || datum == null ? null
-      : renderTooltip != null
-        ? renderTooltip(datum, { tooltip: (item as { tooltip?: unknown }).tooltip, item })
-        : tooltipShown != null && ('text' in tooltipShown
-          ? tooltipShown.text
-          : <>
-              {tooltipShown.title != null && <div><strong>{tooltipShown.title}</strong></div>}
-              {tooltipShown.rows.map(([k, v]) => (
-                <div key={k}><strong>{k}:</strong> {v}</div>
-              ))}
-            </>)),
-    [item, datum, renderTooltip, tooltipShown],
-  )
-  const target = tooltipInfo == null ? null
-    : container === undefined ? (tooltipInfo.doc.fullscreenElement ?? tooltipInfo.doc.body) : container
-  const at = React.useSyncExternalStore(store.subscribe, () => store.place(tooltipInfo, target), () => null)
-  // The box's layout is read when the browser has laid it out (a ResizeObserver: its first frame, and each new size), and on a
-  // resize or a scroll of the page (the viewport, or where a transformed containing block is, changed under it: the chart's
-  // listeners call `read`). Without a ResizeObserver, it is read after each commit that gives it other content or another container.
-  const observe = React.useCallback((box: HTMLDivElement | null) => {
-    store.attach(box, target)
-    return () => store.attach(null, null)
-  }, [store, target])
-  React.useLayoutEffect(() => {
-    if (typeof ResizeObserver != 'function') store.read()
-  }, [store, content, target])
-  if (tooltipInfo == null || (renderTooltip == null && tooltipShown == null)) return null
-  const box = (
-    <div
-      ref={observe}
-      data-testid="chart-tooltip"
-      style={{
-        position: 'fixed',
-        left: at?.left ?? 0,
-        top: at?.top ?? 0,
-        ...(at == null ? { visibility: 'hidden' } : {}),
-        zIndex: 1000,
-        pointerEvents: 'none',
-        background: 'rgba(0,0,0,0.85)',
-        color: '#fff',
-        padding: '4px 8px',
-        borderRadius: 4,
-        fontSize: 12,
-        fontFamily: 'system-ui, sans-serif',
-        // (its content's width wherever it is placed: a box near the right edge is not narrowed by the room left of it there, so it
-        // has the size it was placed by; at most 240px and, padding included, its containing block)
-        width: 'max-content',
-        maxWidth: 'min(240px, 100% - 16px)',
-        // (long values wrap inside the box: a list with no spaces breaks anywhere rather than run past the background)
-        whiteSpace: 'normal',
-        overflowWrap: 'anywhere',
-      }}
-    >
-      {content}
-    </div>
-  )
-  return target == null ? box : createPortal(box, target)
 }
 
 /**
