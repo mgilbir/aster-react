@@ -1145,6 +1145,40 @@ async function hoverCostSuite(page: Page, renderer: Renderer): Promise<void> {
     }
   }
   check(shifted === 2, `hover cost${tag}: a chart moved by its page with no event is hovered where it now is, its tooltip beside the pointer (${shifted} of 2)`)
+
+  // A chart whose hover re-renders it, as Vega-Lite's hover rules do: a rule the pointer moves, put away when the pointer leaves an
+  // element (each move's pointerout renders the chart before its pointermove). Its moves force no layout either.
+  const ruled = {
+    ...spec,
+    signals: [{ name: 'hx', value: -10, on: [{ events: 'pointermove', update: 'x()' }, { events: 'pointerout', update: '-10' }] }],
+    marks: [...spec.marks, { type: 'rule', encode: { update: { x: { signal: 'hx' }, y: { value: 0 }, y2: { value: 400 }, stroke: { value: 'red' } } } }],
+  }
+  await page.mouse.move(1, 1)
+  await page.evaluate(([sp, pr]) => {
+    document.getElementById('root')!.style.cssText = 'position:fixed;right:0;bottom:0;width:370px;height:410px'
+    ;(window as never as { __mount: (...a: unknown[]) => void }).__mount(sp, pr, [], ['hx'], 'position:relative;width:370px;height:410px')
+  }, [ruled, { width: 370, height: 410, tooltip: true, ...R }] as const)
+  await page.waitForSelector(renderer === 'canvas' ? '#chart-host canvas' : '#chart-host svg .mark-rect path')
+  const ruledPoints: Pt[] = []
+  for (let i = 0; i < 20; i++) for (const fr of [4, 60]) ruledPoints.push(await barPoint(i, fr))
+  await page.mouse.move(ruledPoints[0]!.x, ruledPoints[0]!.y)
+  const cdp2 = await page.context().newCDPSession(page)
+  const trace2: typeof trace = []
+  cdp2.on('Tracing.dataCollected', (e) => { trace2.push(...(e.value as unknown as typeof trace)) })
+  const traced2 = new Promise((done) => cdp2.once('Tracing.tracingComplete', done))
+  await cdp2.send('Tracing.start', { categories: 'devtools.timeline,disabled-by-default-devtools.timeline,disabled-by-default-devtools.timeline.stack', transferMode: 'ReportEvents' })
+  for (const pt of ruledPoints.slice(1)) {
+    await page.mouse.move(pt.x, pt.y)
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(null))))
+  }
+  await cdp2.send('Tracing.end')
+  await traced2
+  await cdp2.detach()
+  const ruledLayouts = trace2.filter((e) => e.name === 'Layout' && e.ph === 'X')
+  const ruledForced = ruledLayouts.filter((e) => (e.args?.beginData?.stackTrace?.length ?? 0) > 0 && !e.args!.beginData!.stackTrace!.some((f) => f.functionName === 'asterCostProbe'))
+  const signalled = await page.evaluate(() => (window as never as { __log: Array<{ name: string }> }).__log.filter((r) => r.name === 'signal:hx').length)
+  check(signalled >= ruledPoints.length - 1 && ruledLayouts.length > 0 && ruledForced.length === 0,
+    `hover cost${tag}: ${ruledPoints.length - 1} moves over a chart that each move renders (${signalled} signal changes) force no layout (${ruledForced.length} of ${ruledLayouts.length} forced${ruledForced.length ? `: ${[...new Set(ruledForced.map((e) => e.args!.beginData!.stackTrace![0]!.functionName || '(anonymous)'))].join(', ')}` : ''})`)
   await page.mouse.move(1, 1)
   await page.evaluate(() => { delete (window as never as { __cost?: unknown }).__cost; document.getElementById('root')!.style.cssText = '' })
 }
