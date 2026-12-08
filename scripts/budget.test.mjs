@@ -77,6 +77,35 @@ describe('weigh: what an app weighs', () => {
   })
 })
 
+describe('weigh: a total counts what the app can fetch, and only that (maintainer, 2026-12-08)', () => {
+  const text = (seed) => Buffer.from(Array.from({ length: 4000 }, (_, i) => `${seed}${(i * 7919) % 1000}`).join(','))
+  const names = ['app', 'lazy', 'lazy-dep', 'lazy-later', 'orphan', 'orphan-dep']
+  const files = Object.fromEntries(names.map((n, i) => [`out/${n}.js`, text(String.fromCharCode(97 + i))]))
+  // (`orphan.js`: a chunk esbuild emits for an import() in code tree-shaking dropped: no edge of any output the app keeps reaches it.
+  // `lazy-later.js`: reached only through an import() inside a chunk an import() starts)
+  const outputs = {
+    'out/app.js': { imports: [{ kind: 'dynamic-import', path: 'out/lazy.js' }] },
+    'out/lazy.js': { imports: [{ kind: 'import-statement', path: 'out/lazy-dep.js' }, { kind: 'dynamic-import', path: 'out/lazy-later.js' }] },
+    'out/lazy-dep.js': { imports: [] },
+    'out/lazy-later.js': { imports: [] },
+    'out/orphan.js': { imports: [{ kind: 'import-statement', path: 'out/orphan-dep.js' }] },
+    'out/orphan-dep.js': { imports: [] },
+  }
+  const w = weigh(outputs, 'out/app.js', (o) => files[o])
+  const gz = (...ns) => ns.reduce((n, f) => n + gzipSync(files[`out/${f}.js`]).length, 0)
+
+  it('a chunk only an import() reaches is counted, with what it imports, statically or by a further import()', () => {
+    // (the rule that keeps a total honest: code moved behind an import() the app keeps still weighs)
+    expect(w.lazy.files).toBe(3)
+    expect(w.lazy.gz).toBe(gz('lazy', 'lazy-dep', 'lazy-later'))
+  })
+
+  it('a chunk no kept code imports is not counted, and is reported as unreached', () => {
+    expect(w.unreached).toBe(2)
+    expect(w.initial.gz + w.lazy.gz).toBe(gz('app', 'lazy', 'lazy-dep', 'lazy-later'))
+  })
+})
+
 describe('the stale-dist check reads what the build emits', () => {
   it('excludeTest reads tsconfig exclude patterns (a glob under src, a directory)', () => {
     const test = excludeTest('src/**/*.test.ts')

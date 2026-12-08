@@ -112,7 +112,7 @@ try {
       console.log(
         `${entry.name.padEnd(44)} min=${KB(base ? m.initial.min - base.min : m.initial.min).padStart(7)} kB  gzip=${KB(measured).padStart(7)} kB${base ? ' (marginal)' : '           '}` +
           `  ceiling=${KB(BUDGETS[entry.name]).padStart(7)} kB  headroom=${KB(verdict.headroom).padStart(5)} kB  ${verdict.ok ? 'PASS' : `FAIL (${verdict.why})`}` +
-          (total === null ? '' : `\n${''.padEnd(44)} total up front + on demand=${KB(total).padStart(7)} kB (${m.initial.files} + ${m.lazy.files} files, on demand ${KB(m.lazy.gz)} kB)  ceiling=${KB(TOTALS[entry.name]).padStart(7)} kB  headroom=${KB(totalVerdict.headroom).padStart(5)} kB  ${totalVerdict.ok ? 'PASS' : `FAIL (${totalVerdict.why})`}`),
+          (total === null ? '' : `\n${''.padEnd(44)} total up front + on demand=${KB(total).padStart(7)} kB (${m.initial.files} + ${m.lazy.files} files, on demand ${KB(m.lazy.gz)} kB${m.unreached ? `; ${m.unreached} emitted file(s) no kept code imports, not counted` : ''})  ceiling=${KB(TOTALS[entry.name]).padStart(7)} kB  headroom=${KB(totalVerdict.headroom).padStart(5)} kB  ${totalVerdict.ok ? 'PASS' : `FAIL (${totalVerdict.why})`}`),
       )
     }
   }
