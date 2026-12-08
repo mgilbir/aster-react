@@ -1,6 +1,6 @@
 import * as React from 'react'
 import { createPortal } from 'react-dom'
-import type { A11yNode, A11yOptions, ChartInfo, Logger, SceneItem, SceneRoot, VgSpec } from '@aster-charts/core'
+import type { A11yNode, A11yOptions, ChartInfo, Logger, SceneRoot, VgSpec } from '@aster-charts/core'
 // The engine as the shells use it: without the parts most charts never run, which `useAddons` loads for a spec that needs them
 // (see `@aster-charts/core/internal`).
 import {
@@ -33,6 +33,7 @@ import type { CursorTracker, SignalBinding } from '@aster-charts/core/signals'
 import type { CanvasCapability, InteractionCapability, PngCapability } from './capabilities.js'
 import type { ChartHandle, ChartProps } from './chart-types.js'
 import { tooltipContent } from './tooltip-content.js'
+import type { TooltipInfo, TooltipStore } from './tooltip-types.js'
 import { createSceneAnimator, loadTransitions, resolveTransition, type SceneAnimator } from './transition.js'
 import {
   baseDomainsOf,
@@ -1930,32 +1931,6 @@ function sameNode(a: A11yNode, b: A11yNode): boolean {
 
 // The chart's tooltip: it reaches the chart through the interaction capability (only a chart with hit testing shows tooltips), so a
 // bundle without that capability drops all of it.
-
-/** What the tooltip shows: the item under the pointer, its datum, the pointer's client point and the chart's document. */
-export interface TooltipInfo { datum: Record<string, unknown>; item: SceneItem; x: number; y: number; doc: Document }
-
-/**
- * The tooltip under the pointer (see `ChartTooltip`), told only of a tooltip that is not the one it holds; and its box's layout,
- * which places it. The layout is read where reading it forces nothing: at the start of a pointer event (the host calls `read` with
- * the event's timeStamp, before the move patches anything: once per event, the page as the browser laid it out last frame), and
- * when a ResizeObserver reports the box (laid out: on its first frame, and whenever its content gives it another size). A move then
- * places the box in its render, and a reading that moves the box renders it again before the browser paints (a store update React
- * commits in a microtask).
- */
-export interface TooltipStore {
-  get: () => TooltipInfo | null
-  subscribe: (listener: () => void) => () => void
-  set: (next: TooltipInfo | null) => void
-  /**
-   * Where the box goes in its containing block for this tooltip in `target`, or null while its layout there is not known (it then
-   * renders hidden at the origin of its containing block, to be read). The same object while the place is the same.
-   */
-  place: (info: TooltipInfo | null, target: Element | null) => { left: number; top: number } | null
-  /** The box on show, laid out in `target` (null: none): a ResizeObserver reads it when the browser has laid it out. */
-  attach: (box: HTMLElement | null, target: Element | null) => void
-  /** Reads the box's layout (once per event, given its timeStamp), and tells the tooltip when that is news. */
-  read: (at?: number) => void
-}
 
 export function createTooltipStore(): TooltipStore {
   let current: TooltipInfo | null = null
