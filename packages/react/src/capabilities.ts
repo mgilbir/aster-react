@@ -11,7 +11,7 @@ import type {
 import type { buildHitIndex } from '@aster-charts/core/hit'
 import type * as PngModule from '@aster-charts/core/png'
 import type { bindSceneSignals, createCursorTracker, sceneHasCursor } from '@aster-charts/core/signals'
-import type { ChartTooltip, createTooltipStore } from './tooltip.js'
+import type { ChartTooltip, createTooltipStore } from './ChartCore.js'
 
 /**
  * Capabilities are plain values handed to `ChartCore`; there is no registry and no side-effect
