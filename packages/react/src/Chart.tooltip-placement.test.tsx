@@ -62,9 +62,13 @@ function mount(el: React.ReactElement, parent: HTMLElement = document.body): Mou
  * A pointer move at a client point. The chart's element is stubbed at the origin of the viewport, so a client point is the point in
  * the chart: the tests move the pointer by moving the element's stubbed rect instead (see `placeAt`).
  */
+let moveStamp = 1000
 const move = (host: HTMLElement, x: number, y: number): void => {
   const target = host.querySelector('svg .mark-symbol path') ?? host
-  act(() => { target.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: x, clientY: y })) })
+  // (each move an input of its own, with its own timeStamp, as a browser's are: jsdom's are whole milliseconds, which two moves share)
+  const e = new MouseEvent('mousemove', { bubbles: true, clientX: x, clientY: y })
+  Object.defineProperty(e, 'timeStamp', { value: ++moveStamp })
+  act(() => { target.dispatchEvent(e) })
 }
 const rect = (left: number, top: number, width: number, height: number): DOMRect =>
   ({ left, top, width, height, right: left + width, bottom: top + height, x: left, y: top, toJSON: () => ({}) }) as DOMRect

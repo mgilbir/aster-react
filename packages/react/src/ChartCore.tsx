@@ -798,7 +798,7 @@ function ChartView({
   const canvasRef = React.useRef<HTMLCanvasElement>(null)
   // The pointer in the chart's own coordinates (the svg's user space, or the canvas's pixels; vega-scenegraph point()), read
   // through the svg's screen CTM, or the canvas's box past its border, so a CSS-scaled, bordered or transformed chart maps right.
-  // Measured once and reused (no layout read per move); forgotten by `invalidatePointer` on anything that can change it.
+  // Read once per pointer event, at its start (see the pointer events' start below), and shared by every reader of that event.
   const pointerMapper = React.useMemo(
     () => createPointMapper(() => canvasRef.current ?? svgHostRef.current?.querySelector('svg') ?? containerRef.current),
     [],
