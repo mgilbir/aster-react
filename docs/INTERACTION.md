@@ -425,10 +425,10 @@ It opens 10px right of and below the pointer's client point, and where the whole
 opens below-left, then above-right, then above-left of the pointer (above-left when it fits on no side), as vega-tooltip's
 `anchor: 'cursor'` placement does; the viewport leaves out a classic scrollbar. It follows the pointer on a scrolled page and in a
 scrolled box. Long values wrap inside the box (at most 240px wide plus its padding, and no wider than its containing block; a value with no spaces breaks anywhere), for
-the default content and `renderTooltip`'s alike. The box is placed before the browser paints, and a move renders the tooltip once, not the chart, and reads no layout:
-the box's size, its containing block and the viewport are read when the browser has laid the box out (a `ResizeObserver`: its
-first frame, hidden, and each new size of its content) and on a resize or a scroll, and a move places it from them; a new size
-that moves it moves it in the same frame. Its width is its content's wherever it is placed. Nothing is rendered on the server: the
+the default content and `renderTooltip`'s alike. The box is placed before the browser paints, and a move renders the tooltip once, not the chart, and forces no layout:
+where its containing block is and the viewport are read at the start of each move (before the move patches anything, on the page
+as the browser laid it out), its size when the browser has laid it out (a `ResizeObserver`: its first frame, hidden, and each new
+size of its content), and a new size that moves it moves it in the same frame. Its width is its content's wherever it is placed. Nothing is rendered on the server: the
 tooltip exists only after a hover. `tooltipContainer` chooses another place: an element to portal the box into (a modal
 `<dialog>` or a popover, whose top layer covers the body; a shadow root, whose styles do not reach the body), or `null` for
 inside the chart's own element. The box stays `position: fixed` and placed in the viewport; a transformed ancestor of the

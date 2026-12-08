@@ -62,9 +62,13 @@ function mount(el: React.ReactElement, parent: HTMLElement = document.body): Mou
  * A pointer move at a client point. The chart's element is stubbed at the origin of the viewport, so a client point is the point in
  * the chart: the tests move the pointer by moving the element's stubbed rect instead (see `placeAt`).
  */
+let moveStamp = 1000
 const move = (host: HTMLElement, x: number, y: number): void => {
   const target = host.querySelector('svg .mark-symbol path') ?? host
-  act(() => { target.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: x, clientY: y })) })
+  // (each move an input of its own, with its own timeStamp, as a browser's are: jsdom's are whole milliseconds, which two moves share)
+  const e = new MouseEvent('mousemove', { bubbles: true, clientX: x, clientY: y })
+  Object.defineProperty(e, 'timeStamp', { value: ++moveStamp })
+  act(() => { target.dispatchEvent(e) })
 }
 const rect = (left: number, top: number, width: number, height: number): DOMRect =>
   ({ left, top, width, height, right: left + width, bottom: top + height, x: left, y: top, toJSON: () => ({}) }) as DOMRect
@@ -124,7 +128,8 @@ forEachVariant(['svg', 'interaction'], (Chart: ChartComponent) => {
 
     it('is measured hidden at the origin of its containing block, then shown where it goes (before paint: one commit later)', () => {
       // (jsdom has no ResizeObserver: the box is read after a commit that gives it other content; with one, it is read when the
-      // observer reports it laid out -- Chart.tooltip-layout.test.tsx)
+      // observer reports it laid out -- Chart.tooltip-layout.test.tsx. Each move also reads it once, at its start, where it shows:
+      // where its containing block and the viewport are now)
       const { measured } = stubTooltipBox({ width: 120, height: 40 })
       const { host } = mount(<Chart spec={spec} width={400} height={300} tooltip />)
       placeAt(host, 0, 0)
@@ -132,14 +137,18 @@ forEachVariant(['svg', 'interaction'], (Chart: ChartComponent) => {
       expect(measured).toEqual([{ left: '0px', top: '0px', visibility: 'hidden' }])
       expect(tip()!.style.visibility).toBe('')
       expect([tip()!.style.left, tip()!.style.top]).toEqual([`${A.x + 10}px`, `${A.y + 10}px`])
-      // a move over the same item reads nothing; one with other content reads it once, where it shows
+      // a move over the same item reads it once, at its start; one with other content reads it again where it then shows
       move(host, A.x + 2, A.y + 1)
-      expect(measured.length).toBe(1)
       expect([tip()!.style.left, tip()!.style.top]).toEqual([`${A.x + 12}px`, `${A.y + 11}px`])
       move(host, C.x, C.y)
-      expect(measured).toEqual([{ left: '0px', top: '0px', visibility: 'hidden' }, { left: `${C.x + 10}px`, top: `${C.y + 10}px`, visibility: '' }])
+      expect(measured).toEqual([
+        { left: '0px', top: '0px', visibility: 'hidden' },
+        { left: `${A.x + 10}px`, top: `${A.y + 10}px`, visibility: '' },
+        { left: `${A.x + 12}px`, top: `${A.y + 11}px`, visibility: '' },
+        { left: `${C.x + 10}px`, top: `${C.y + 10}px`, visibility: '' },
+      ])
       move(host, C.x, C.y)
-      expect(measured.length).toBe(2)
+      expect(measured.length).toBe(5)
     })
 
     it('flips to the left of the pointer at the right edge of the viewport, above it at the bottom edge', () => {

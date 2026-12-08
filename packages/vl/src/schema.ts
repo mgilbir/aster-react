@@ -17,8 +17,20 @@
  * The walk does not look into inline data rows (`data.values`, `datasets`): they are data, not spec (InlineDataset).
  */
 import { ENUMS, EXPR_REF, INLINE_DATASET, NAMED, ROOT, SCHEMA_VERSION, SHAPES, TYPES } from './schema-table.js'
-import { VLCompileError, isObj } from './names.js'
-import { suggest } from './suggest.js'
+import type { Shared } from './check-shared.js'
+
+// What this module uses of the compiler's modules, bound when the check is installed (check-shared.ts). Nothing at the top level of
+// this module reads them.
+let VLCompileError: Shared[0]
+let isObj: Shared[1]
+let suggest: Shared[11]
+
+/** Bind what this module uses of the compiler's modules (check-impl.ts, once per install). */
+export function bindSchema(s: Shared): void {
+  VLCompileError = s[0]
+  isObj = s[1]
+  suggest = s[11]
+}
 
 /** Kinds mask bits (scripts/schema-table.mjs `K`). */
 const STRING = 1
@@ -96,7 +108,7 @@ function typeAt(i: number): Type {
     const s: readonly number[] = sh || NONE
     t = {
       mask,
-      enums: enumIds.length ? new Set(enumIds.flatMap((k) => ENUMS[k]!)) : undefined,
+      enums: enumIds.length ? new Set(enumIds.flatMap(enumAt)) : undefined,
       shapes: s,
       arrays: ar || NONE,
       maps: mp || NONE,
@@ -111,6 +123,37 @@ function typeAt(i: number): Type {
 
 const words = (s: string | undefined): string[] => (s ? s.split(' ') : [])
 
+/** An enumeration of the table, its runs (`name~N`: `name`, `name-3` ... `name-N`) and prefix references written out (scripts/schema-table.mjs). */
+function enumAt(k: number): (string | number | boolean | null)[] {
+  const e = ENUMS[k]!
+  // (["^<prefix>", j]: enumeration j with the prefix on every value)
+  if (e.length === 2 && typeof e[0] === 'string' && e[0].startsWith('^')) return enumAt(e[1] as number).map((v) => e[0]!.toString().slice(1) + v)
+  const out: (string | number | boolean | null)[] = []
+  for (const v of e) {
+    const at = typeof v === 'string' ? v.indexOf('~') : -1
+    if (at < 0) out.push(v)
+    else {
+      const name = (v as string).slice(0, at)
+      out.push(name)
+      for (let n = 3, last = Number((v as string).slice(at + 1)); n <= last; n++) out.push(`${name}-${n}`)
+    }
+  }
+  return out
+}
+
+/** The characters a list of type indices is written in, and how many of them stand for an index alone (scripts/schema-table.mjs). */
+export const DIGITS = '#$%&\'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[]^_`abcdefghijklmnopqrstuvwxyz{|}~'
+export const SMALL = 45
+/** A list of type indices as the table writes it. */
+function ints(s: string): number[] {
+  const out: number[] = []
+  for (let i = 0; i < s.length; ) {
+    const d = DIGITS.indexOf(s[i++]!)
+    out.push(d < SMALL ? d : SMALL + (d - SMALL) * DIGITS.length + DIGITS.indexOf(s[i++]!))
+  }
+  return out
+}
+
 function shapeAt(i: number): Shape {
   let s = shapes[i]
   if (s !== undefined) return s
@@ -119,14 +162,16 @@ function shapeAt(i: number): Shape {
   let tail: unknown[]
   if (typeof e[0] === 'number') {
     // (an earlier shape, with some properties removed and some added or retyped)
-    const [base, removed, added, addedTypes, ...rest] = e as [number, string, string, number[], ...unknown[]]
+    const [base, removed, added, addedTypes, ...rest] = e as [number, string, string, string, ...unknown[]]
     props = new Map(shapeAt(base).props)
     for (const p of words(removed)) props.delete(p)
-    words(added).forEach((p, k) => props.set(p, addedTypes[k]!))
+    const types = ints(addedTypes)
+    words(added).forEach((p, k) => props.set(p, types[k]!))
     tail = rest
   } else {
-    const [names, propTypes, ...rest] = e as [string, number[], ...unknown[]]
-    props = new Map(words(names).map((p, k) => [p, propTypes[k]!]))
+    const [names, propTypes, ...rest] = e as [string, string, ...unknown[]]
+    const types = ints(propTypes)
+    props = new Map(words(names).map((p, k) => [p, types[k]!]))
     tail = rest
   }
   s = { props, required: words(tail[0] as string | undefined), additional: (tail[1] as number | undefined) ?? -1, minProperties: (tail[2] as number | undefined) ?? 0 }

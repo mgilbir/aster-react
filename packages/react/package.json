@@ -38,6 +38,10 @@
       "types": "./dist/vl.d.ts",
       "default": "./dist/vl.js"
     },
+    "./vl/all": {
+      "types": "./dist/vl-all.d.ts",
+      "default": "./dist/vl-all.js"
+    },
     "./all": {
       "types": "./dist/all.d.ts",
       "default": "./dist/all.js"
@@ -45,6 +49,7 @@
   },
   "sideEffects": [
     "./dist/vl.js",
+    "./dist/vl-all.js",
     "./dist/worker-entry.js",
     "./dist/all.js"
   ],

@@ -43,7 +43,10 @@ export const ChartStream = React.forwardRef<ChartStreamHandle, ChartStreamProps>
     const size = useSizeBatch(width, height)
     const stableLimits = useStableContent(limits)
     const initialInput = useInitialInput(spec, signals, view)
-    const vgSpec = useNormalizedSpec(spec)
+    // (a Vega-Lite spec's wait for the compiler's check loads what the stream below will ask for: its `urlData`, `limits` and `random`)
+    const vgSpec = useNormalizedSpec(spec, urlData !== undefined ? urlData : streamOptions?.initial?.urlData, {
+      limits: (stableLimits ?? streamOptions?.limits) != null, random: (random ? random : streamOptions?.initial?.random) != null,
+    })
     // (the stream's evaluations report to the chart's logger, as <Chart>'s do, through a latest-ref)
     const logger = useStableLogger(chartProps.logger)
     const stream = useChartStream(vgSpec, {

@@ -3,7 +3,7 @@
  * expression that does the same cut on the fly (for a predicate, which compares a field with a value without a transform).
  */
 import { genName, guardedPathRef, replacePathInField } from './names.js'
-import { normalizeTimeUnit, type NormalTimeUnit } from './validate.js'
+import { normalizeTimeUnit, type NormalTimeUnit } from './validate-base.js'
 
 export type { NormalTimeUnit }
 export { normalizeTimeUnit }

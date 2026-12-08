@@ -40,7 +40,8 @@ import {
   type VgSpec,
 } from '@aster-charts/core'
 import { loadAddons, missingAddons, type AddonName } from '@aster-charts/core/addons'
-import { normalizeSpecResult, useStableContent, useStableSpec, toError } from './spec.js'
+import { useStableContent, useStableSpec, toError, type NormalizedSpec } from './spec.js'
+import { compileSpec, useVegaLiteCheck } from './addons.js'
 import { useLatest, useStableLogger } from './inputs.js'
 import { createProducerQueue, type ProducerQueue } from './producerQueue.js'
 import {
@@ -168,7 +169,10 @@ export function useChartWorkerStream(spec: VgSpec, options: ChartWorkerStreamOpt
   const stableSpec = useStableSpec(spec)
   // Normalized inside the guard: a value that is not a spec, a Vega-Lite spec without the compiler or one it refuses is the
   // result's `error` (and `<ChartWorkerStream>`'s `onStreamError`), never a throw from render; no stream starts for it.
-  const normalizedResult = React.useMemo(() => normalizeSpecResult(stableSpec), [stableSpec])
+  // (a Vega-Lite spec waits for the compiler's check first, in a browser build: useVegaLiteCheck. The engine this hook runs, in the worker
+  // or here, carries every part, so the wait loads nothing else)
+  const checkError = useVegaLiteCheck(stableSpec, undefined, null)
+  const normalizedResult = React.useMemo((): NormalizedSpec => (checkError !== null ? { spec: null, error: checkError } : compileSpec(stableSpec)), [stableSpec, checkError])
   const specError = normalizedResult.error
   const normalized = React.useMemo(() => normalizedResult.spec ?? ({} as VgSpec), [normalizedResult])
   const limits = useStableContent(options.limits)
