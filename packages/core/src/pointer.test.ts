@@ -4,7 +4,7 @@
  * point is over nothing (C532), not a client coordinate taken for a view coordinate.
  */
 import { describe, expect, it } from 'vitest'
-import { createPointMapper } from './pointer.js'
+import { clientToSvg, createPointMapper } from './pointer.js'
 import { buildHitIndex } from './hit.js'
 import { compileChart } from './compiler.js'
 import { evaluateChart } from './evaluate.js'
@@ -30,5 +30,34 @@ describe('createPointMapper', () => {
     mapper.invalidate()
     const [x, y] = mapper.map(5, 7)
     expect([x, y].every(Number.isFinite)).toBe(true)
+  })
+})
+
+describe('the mapper gives what clientToSvg gives, to the last bit', () => {
+  // (the signal loop maps its events through the host's mapper: vega's point() is clientToSvg's arithmetic, and a selection's brush
+  // compared with vega's must not differ in the 15th digit because the inverse was taken in another order)
+  const ctms = [
+    { a: 0.7314, b: 0, c: 0, d: 0.7314, e: 37.25, f: 18.5 },
+    { a: 1.3, b: 0.2, c: -0.15, d: 0.9, e: -12.125, f: 301.75 },
+  ]
+  for (const ctm of ctms) {
+    it(`a screen CTM ${JSON.stringify(ctm)}`, () => {
+      const el = { getScreenCTM: () => ctm } as unknown as Element
+      const mapper = createPointMapper(() => el as never)
+      for (let i = 0; i < 200; i++) {
+        const x = 3.17 + i * 2.913
+        const y = 400.31 - i * 1.777
+        expect(mapper.map(x, y)).toEqual(clientToSvg(el as never, x, y))
+      }
+    })
+  }
+  it('a box without a CTM (a canvas)', () => {
+    const el = { getBoundingClientRect: () => ({ left: 13.37, top: 7.71, width: 301.3, height: 157.9 }), offsetWidth: 412, offsetHeight: 216, clientLeft: 1, clientTop: 2 } as unknown as Element
+    const mapper = createPointMapper(() => el as never)
+    for (let i = 0; i < 200; i++) {
+      const x = 3.17 + i * 2.913
+      const y = 400.31 - i * 1.777
+      expect(mapper.map(x, y)).toEqual(clientToSvg(el as never, x, y))
+    }
   })
 })

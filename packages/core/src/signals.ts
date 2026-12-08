@@ -206,6 +206,12 @@ export interface SignalBindOptions {
    * `window:resize` handler would see a render behind.
    */
   containerSize?: () => [number | undefined, number | undefined]
+  /**
+   * A client point in the element's coordinates, as the host maps it (`createPointMapper`: the element's screen CTM read once and
+   * kept until the host forgets it). Without it the element's CTM is read at every event (`clientToSvg`), as vega reads its
+   * element's rect: a read of layout that forces one where the page changed since the browser laid it out.
+   */
+  point?: (clientX: number, clientY: number) => [number, number]
 }
 
 /** Which `window` and CSS-selector event sources the host lets a spec listen to (see `SignalBindOptions.eventSources`). */
@@ -1065,7 +1071,7 @@ function bindSignalEventsDefs(
   })
   /** A client point in view coordinates (the view's origin, inside its padding). */
   const viewPoint = (src: { clientX: number; clientY: number }): [number, number] => {
-    const [x, y] = clientToSvg(el, src.clientX, src.clientY)
+    const [x, y] = opts.point ? opts.point(src.clientX, src.clientY) : clientToSvg(el, src.clientX, src.clientY)
     return [x - originX, y - originY]
   }
   const clientPoint = (e: ExtEvent): { clientX: number; clientY: number } => {
@@ -2188,7 +2194,7 @@ export function bindSceneSignals(
   scene: SceneRoot,
   signals: Record<string, unknown>,
   hooks: SignalEventHooks = {},
-  opts: Pick<SignalBindOptions, 'pick' | 'data' | 'owner' | 'containerSize' | 'events' | 'eventSources' | 'hover'> = {},
+  opts: Pick<SignalBindOptions, 'pick' | 'data' | 'owner' | 'containerSize' | 'events' | 'eventSources' | 'hover' | 'point'> = {},
 ): SignalBinding {
   const chart = scene.compiled
   const runtime = scene.runtime
