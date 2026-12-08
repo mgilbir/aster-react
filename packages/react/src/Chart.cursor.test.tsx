@@ -41,6 +41,7 @@ forEachVariant(['svg'], (Chart, variant) => {
   const mounted: Array<() => void> = []
   afterEach(() => { while (mounted.length) mounted.pop()!(); document.body.innerHTML = '' })
 
+  let moveStamp = 1000
   function mount(props: Record<string, unknown>): { container: HTMLElement; rerender(p: Record<string, unknown>): void; move(p: [number, number]): void; renders(): number } {
     const host = document.createElement('div')
     document.body.appendChild(host)
@@ -55,7 +56,12 @@ forEachVariant(['svg'], (Chart, variant) => {
     return {
       container,
       rerender(p) { current = { ...current, ...p }; render() },
-      move([x, y]) { act(() => { container.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX: x, clientY: y })) }) },
+      // (each move an input of its own, with its own timeStamp, as a browser's are)
+      move([x, y]) {
+        const e = new MouseEvent('pointermove', { bubbles: true, clientX: x, clientY: y })
+        Object.defineProperty(e, 'timeStamp', { value: ++moveStamp })
+        act(() => { container.dispatchEvent(e) })
+      },
       renders: () => renders,
     }
   }
@@ -140,7 +146,7 @@ forEachVariant(['svg'], (Chart, variant) => {
       }
     })
 
-    variant.it(['interaction'], 'measures the container once, not per move, and again after a scroll, a resize, a pointer entering or a commit', () => {
+    variant.it(['interaction'], 'measures the container once per move, at its start, and sees it wherever it moved with no event', () => {
       const s = spec()
       const p = points(s)
       const m = mount({ spec: s })
@@ -151,35 +157,24 @@ forEachVariant(['svg'], (Chart, variant) => {
       svg.getBoundingClientRect = () => { reads++; return { left, top: 0, right: left + 216, bottom: 136, width: 216, height: 136 } as DOMRect }
       m.move(p.rect)
       expect(reads, 'the first move').toBe(1)
-      // (the cursor changed: that commit forgets the measure once)
-      m.move(p.rect)
       reads = 0
       for (let i = 0; i < 30; i++) m.move(p.rect)
-      expect(reads, 'reads for 30 more moves').toBe(0)
+      expect(reads, 'reads for 30 more moves: one each').toBe(30)
       expect(m.container.style.cursor).toBe('pointer')
-      // the page scrolls / an ancestor is moved: the same client point is now off the item
+      // the page moves the chart under the pointer (a scroll, an ancestor's style, content above it), with no event: the same client
+      // point is now off the item, and on it again
       left = 100
-      act(() => { window.dispatchEvent(new Event('scroll')) })
       m.move(p.rect)
-      expect(m.container.style.cursor, 'after a scroll').toBe('default')
+      expect(m.container.style.cursor, 'after the chart moved').toBe('default')
       left = 0
-      act(() => { window.dispatchEvent(new Event('resize')) })
       m.move(p.rect)
-      expect(m.container.style.cursor, 'after a resize').toBe('pointer')
-      left = 100
-      act(() => { m.container.dispatchEvent(new Event('pointerenter')) })
-      m.move(p.rect)
-      expect(m.container.style.cursor, 'after the pointer entered (a transformed ancestor)').toBe('default')
-      left = 0
-      m.rerender({ className: 'y' })
-      m.move(p.rect)
-      expect(m.container.style.cursor, 'after a commit').toBe('pointer')
+      expect(m.container.style.cursor, 'after it moved back').toBe('pointer')
     })
 
     it('listens to the pointer only when an item has a cursor or a cursor signal exists', () => {
       const added: string[] = []
       const orig = HTMLElement.prototype.addEventListener
-      HTMLElement.prototype.addEventListener = function (this: HTMLElement, type: string, ...rest: never[]) { if (type === 'pointermove' && this.hasAttribute('data-aster-view')) added.push(type); return (orig as (...a: unknown[]) => void).call(this, type, ...rest) } as never
+      HTMLElement.prototype.addEventListener = function (this: HTMLElement, type: string, ...rest: never[]) { if (type === 'pointermove' && this.hasAttribute('data-aster-view') && !(rest[1] as { capture?: boolean } | undefined)?.capture) added.push(type); return (orig as (...a: unknown[]) => void).call(this, type, ...rest) } as never
       try {
         const plain = spec({ legends: [], marks: [{ type: 'rect', encode: { update: { x: { value: 10 }, y: { value: 10 }, width: { value: 40 }, height: { value: 40 }, fill: { value: '#4c78a8' } } } }] })
         mount({ spec: plain })
