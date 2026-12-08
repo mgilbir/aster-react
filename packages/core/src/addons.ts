@@ -656,7 +656,7 @@ const partImporters: Record<Exclude<EnginePart, 'canvas' | 'hit' | 'signals'>, (
   curves: () => import('./part-curves.js'),
   color: () => import('./part-color.js'),
   scales: () => import('./part-scales.js'),
-  legend: () => import('./part-legend.js'),
+  legend: () => import('./legend-build.js'),
   layout: () => import('./part-layout.js'),
   pulse: () => import('./part-pulse.js'),
   selections: () => import('./part-selections.js'),

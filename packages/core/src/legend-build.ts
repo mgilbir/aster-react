@@ -1,6 +1,7 @@
 /**
- * How a scope's legends become scene groups (vega-parser legend.js and its encoders, as runtime.ts used to do inline): part of the
- * legend part of the engine (engine-parts.ts), so a chart without `legends` loads none of it. runtime.ts calls `legendGroup` through
+ * How a scope's legends become scene groups and are placed (vega-parser legend.js and its encoders, as runtime.ts used to do inline):
+ * the legend part of the engine (engine-parts.ts), so a chart without `legends` loads none of it. This module is the part's own:
+ * importing it fills the slot. runtime.ts calls `legendGroup` through
  * the part's slot; this module reads the evaluation's own helpers from runtime.ts.
  */
 import {
@@ -9,6 +10,8 @@ import {
   countingLogs, guideInstance, guideKeyOf, guideRecordOf, guidesKeepable, keepGuide, keptGuideRecord, recordGuide, reportEvalError, type GuideRecord,
   type AbortPoint, type EvalContext, type PassMemory,
 } from './runtime.js'
+import { installPart, type EngineParts } from './engine-parts.js'
+import './part-svgpath.js' // (a legend draws its gradient and its symbols from path data)
 import { buildLegend as buildLegendGuide, entriesRefusal, legendType, placeLegendStack, type GuideHost, type Sides } from './guide-legend.js'
 import { ExpressionFailure, isSignal, isUnencoded, itemAriaOf, type UserEncode } from './guide-encode.js'
 import { chartLocale } from './locale.js'
@@ -414,3 +417,6 @@ function guideNumber(ctx: EvalContext, value: unknown): number | undefined {
   }
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined
 }
+
+export const part: EngineParts['legend'] = { scopeLegends, legendType }
+installPart('legend', part)

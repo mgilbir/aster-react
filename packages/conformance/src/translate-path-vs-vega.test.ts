@@ -1,5 +1,5 @@
 /**
- * `translatePathData` (core dom.ts, a documented public export of `@aster-charts/core/dom`) against vega-scenegraph's own replay
+ * `translatePathData` (core addon-dom.ts, a documented public export of `@aster-charts/core/dom`) against vega-scenegraph's own replay
  * of path text: translating a path by (dx, dy) and drawing it must draw what vega draws of the original path moved by (dx, dy), for
  * every valid path text, however its numbers are written (a sign, a leading or trailing dot, an exponent, numbers run together,
  * `.5.5` as two numbers), packed arc flags, implicit repeats, relative and absolute commands, and a first moveto written `m`
@@ -7,7 +7,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import * as vega from 'vega'
-import { translatePathData } from '../../core/src/dom.js'
+import { translatePathData } from '../../core/src/addon-dom.js'
 import type { PathCommand } from '../../core/src/path-data.js'
 
 const vegaParse = (vega as unknown as { pathParse(d: string): PathCommand[] }).pathParse
