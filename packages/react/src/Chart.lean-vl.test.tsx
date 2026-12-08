@@ -18,12 +18,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { VgSpec } from '@aster-charts/core'
 
 /** How many times the shells handed `React.use` a promise that had not settled: each is one suspension of the chart. */
-const waits = vi.hoisted(() => ({ count: 0 }))
+const waits = vi.hoisted(() => ({ count: 0, first: null as PromiseLike<unknown> | null }))
 vi.mock('react', async (importOriginal) => {
   const R = await importOriginal<typeof import('react')>()
   const use = ((p: unknown) => {
     const t = p as { then?: unknown; status?: string }
-    if (t !== null && typeof t === 'object' && typeof t.then === 'function' && t.status !== 'fulfilled' && t.status !== 'rejected') waits.count++
+    if (t !== null && typeof t === 'object' && typeof t.then === 'function' && t.status !== 'fulfilled' && t.status !== 'rejected') {
+      waits.count++
+      waits.first ??= p as PromiseLike<unknown>
+    }
     return R.use(p as never)
   }) as typeof R.use
   return { ...R, default: { ...R, use }, use }
@@ -45,7 +48,7 @@ const { preloadParts } = await import('./preload')
 await import('./vl')
 const { registerVegaLiteCompiler } = await import('./vl-registry')
 const { withShellWait } = await import('./vl-wait')
-const { ENGINE_PARTS, loadParts, partLoaded, withdrawParts } = await import('@aster-charts/core/internal')
+const { ENGINE_PARTS, loadParts, partLoaded, specNeeds, withdrawParts } = await import('@aster-charts/core/internal')
 const { compile, loadVlCheck, vlCheckLoaded, withdrawVlCheck } = await import('@aster-charts/vl/internal')
 // (importing `@aster-charts/react/vl` starts fetching the check: let that land before the tests empty the slot)
 await loadVlCheck()
@@ -123,7 +126,7 @@ async function reportedWithEverything(el: (onError: (e: Error) => void) => React
   return errors[0]!
 }
 /** The page as it starts: no check, no part. */
-function fresh(): void { withdrawVlCheck(); withdrawParts(ENGINE_PARTS); waits.count = 0 }
+function fresh(): void { withdrawVlCheck(); withdrawParts(ENGINE_PARTS); waits.count = 0; waits.first = null }
 
 beforeEach(fresh)
 afterEach(async () => { await unmountAll(); await full() })
@@ -159,38 +162,34 @@ forEachVariant(['svg'], (Chart, variant) => describe(`Vega-Lite on the lean comp
     }
   })
 
-  // (the wait reads a <Chart>'s props as ChartView reads them for useAddons, in vl-wait.ts: if the two ever disagree, the chart waits
-  // once more than it does with the check already loaded. A canvas chart waits twice either way: its second wait is the canvas path's)
-  for (const [needs, name, props] of [
-    [[], 'limits', { limits: { maxRows: 1_000_000 } }],
-    [[], 'not interactive', { interactive: false }],
-    [['interaction'], 'a host listening to signals', { onSignal: () => {} }],
-    [['canvas'], 'renderer="canvas"', { renderer: 'canvas' }],
+  // (the wait reads a <Chart>'s props as ChartView reads them for useAddons, in vl-wait.ts: when the check's wait settles, everything
+  // useAddons will ask for is loaded, so the chart waits no more. Measured at that moment, not by counting waits: a canvas chart's own
+  // loader may wait once more whatever the check does)
+  for (const [needs, name, props, more, never] of [
+    [[], 'limits', { limits: { maxRows: 1_000_000 } }, [], ['canvas', 'signals']],
+    [[], 'not interactive', { interactive: false }, [], ['canvas', 'signals']],
+    [['interaction'], 'a host listening to signals', { onSignal: () => {} }, ['signals'], ['canvas']],
+    [['canvas'], 'renderer="canvas"', { renderer: 'canvas' }, ['canvas'], []],
   ] as const) {
-    variant.it(needs as never, `with ${name}, the check adds no wait: the chart waits as often as with the check already loaded`, async () => {
-      const drawn = (c: HTMLElement): boolean => c.querySelector(name === 'renderer="canvas"' ? 'canvas' : 'svg') !== null
-      // (a first mount primes the modules the props reach: the first canvas mount of a module's lifetime waits twice, the canvas path's
-      // own behaviour, which is not what this compares)
+    variant.it(needs as never, `with ${name}, the check's wait loads everything useAddons then asks for`, async () => {
+      const spec = LINES(name)
       await loadVlCheck()
-      mount(<Chart spec={LINES(`${name} (priming)`)} width={240} height={120} {...(props as object)} />)
-      await settle()
-      await unmountAll()
+      const parts = specNeeds(compile(spec as never) as VgSpec, { limits: 'limits' in props }).parts
       fresh()
-      // (with the check loaded: the waits the parts alone make)
-      await loadVlCheck()
-      waits.count = 0
-      const warm = mount(<Chart spec={LINES(name)} width={240} height={120} {...(props as object)} />)
+      const c = mount(<Chart spec={spec} width={240} height={120} {...(props as object)} />)
+      expect(c.innerHTML).toBe('<i id="fb"></i>')
+      expect(waits.first).not.toBeNull()
+      // (the check's wait settles only after everything it loads has loaded: what is in the slots the moment it settles is what it loaded,
+      // before React's retry can load anything more, which needs at least an import)
+      let atSettle: { check: boolean; missing: string[]; extra: string[] } | null = null
+      const seen = Promise.resolve(waits.first).then(() => {
+        atSettle = { check: vlCheckLoaded(), missing: [...parts, ...more].filter((p) => !partLoaded(p as never)), extra: [...never].filter((p) => partLoaded(p)) }
+      })
+      for (const p of pending.splice(0)) await p
+      await act(async () => { await seen })
+      expect(atSettle).toEqual({ check: true, missing: [], extra: [] })
       await settle()
-      expect(drawn(warm)).toBe(true)
-      const partsOnly = waits.count
-      expect(partsOnly).toBeGreaterThanOrEqual(1)
-      await unmountAll()
-      fresh()
-      const cold = mount(<Chart spec={LINES(name)} width={240} height={120} {...(props as object)} />)
-      expect(cold.innerHTML).toBe('<i id="fb"></i>')
-      await settle()
-      expect(drawn(cold)).toBe(true)
-      expect(waits.count).toBe(partsOnly)
+      expect(c.querySelector(name === 'renderer="canvas"' ? 'canvas' : 'svg')).not.toBeNull()
     })
   }
 
