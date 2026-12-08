@@ -524,6 +524,7 @@ with the change that adds it.
 | `[aster] not a part of the engine: ` | the same, from `preloadParts(names)` in `@aster-charts/react` |
 | `[aster] the canvas part is loaded by the canvas capability (` | `loadAddons` / `specNeeds` was asked for the canvas renderer, which the shells' capability loads |
 | `[aster] the signals part is loaded by the interaction capability (` | the same for the signal loop |
+| `[aster] the hit part is loaded by the interaction capability (` | the same for the hit index |
 | `[aster] no fetch implementation available; pass one via loadSpecData(spec, { fetch })` | `loadSpecData` found no `fetch` (an old Node, a sandbox) |
 | `[aster] allowOrigins: ` | an entry that is not an absolute URL with an origin |
 | `[aster] topojson data must be a Topology object` | a `topojson` dataset whose rows are no topology |

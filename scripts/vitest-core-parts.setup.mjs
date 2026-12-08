@@ -18,5 +18,6 @@ const testPath = expect.getState().testPath ?? ''
 if (/[\\/]packages[\\/](core[\\/]src|conformance)[\\/]/.test(testPath) && !/\bvi\.mock\(/.test(readFileSync(testPath, 'utf8'))) {
   await import('../packages/core/src/parts-all.ts')
   await import('../packages/core/src/part-canvas.ts')
+  await import('../packages/core/src/part-hit.ts')
   await import('../packages/core/src/part-signals.ts')
 }

@@ -13,19 +13,19 @@
  */
 import { renderSceneToCanvas } from '@aster-charts/core/canvas'
 import {
-  createChartSession, renderSceneToSvg, specNeeds, loadParts, partLoaded, withdrawParts, ENGINE_PARTS, type EnginePart,
+  createChartSession, renderSceneToSvg, sceneHasCursor, specNeeds, loadParts, partLoaded, withdrawParts, ENGINE_PARTS, type EnginePart,
 } from '@aster-charts/core/internal'
-import { buildHitIndex } from '@aster-charts/core/internal/hit'
+import { buildHitIndex } from '@aster-charts/core/hit'
 import { bindSceneSignals } from '@aster-charts/core/signals'
 import { loadSpecData, type LoadOptions } from '@aster-charts/core/load'
 import type { RuntimeInput, SceneRoot, VgSpec } from '@aster-charts/core'
 import { makeRecorder } from '../../core/src/canvas-record.testlib.js'
 
 /**
- * The parts a spec can make the engine read (the canvas renderer is asked for by `renderer="canvas"` and the signal loop by a chart
- * that binds it: `specNeeds(...).eventLoop`; this check draws with both, as `@aster-charts/core/canvas` and `/internal/signals` carry them).
+ * The parts a spec can make the engine read (the canvas renderer is asked for by `renderer="canvas"`, the hit index by what reads the
+ * pointer, and the signal loop by a chart that binds it: `specNeeds(...).eventLoop`; this check draws with both, as `@aster-charts/core/canvas` and `/internal/signals` carry them).
  */
-export const SPEC_PARTS = ENGINE_PARTS.filter((p) => p !== 'canvas' && p !== 'signals')
+export const SPEC_PARTS = ENGINE_PARTS.filter((p) => p !== 'canvas' && p !== 'hit' && p !== 'signals')
 export const MISSING = /the "(\w+)" part of the engine is not loaded/
 
 /** What the host gives each drawing: made fresh per drawing (a random source must start over each time). */
@@ -213,4 +213,23 @@ export async function checkLoad(specs: ReadonlyArray<{ name: string; spec: VgSpe
     }
   }
   return { wrong, loaded }
+}
+
+/**
+ * The item cursor the shells pick for (the hit index, loaded for `specNeeds(...).cursor`): every spec whose drawn scene has an item with
+ * a `cursor` must be one `specNeeds` says may have one. (After events the loop is bound, and it loads the index itself.)
+ */
+export function checkCursor(specs: ReadonlyArray<{ name: string; spec: VgSpec }>, inputOf: InputOf, around: Around = plainly): { missed: string[]; withCursor: number; named: number } {
+  const missed: string[] = []
+  let withCursor = 0
+  let named = 0
+  for (const { name, spec } of specs) {
+    let has: boolean
+    try { has = around(() => sceneHasCursor(createChartSession().evaluate(spec, inputOf()))) } catch { continue }
+    const says = specNeeds(spec).cursor
+    if (has) withCursor++
+    if (says) named++
+    if (has && !says) missed.push(name)
+  }
+  return { missed, withCursor, named }
 }

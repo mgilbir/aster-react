@@ -20,6 +20,8 @@ import type { buildLegend, entriesRefusal, legendType, placeLegendStack } from '
 import type { layoutFacet } from './trellis.js'
 import type { selectionIdTest, selectionResolve, selectionTest, selectionTuples } from './selections.js'
 import type { regexModel } from './regex-screen.js'
+import type { buildHitIndex } from './hit.js'
+import type * as LimitsPart from './limits-meter.js'
 import type { drawnPathCommands, renderSvgPath, svgPathCommands } from './path-data.js'
 import type { sceneIntersect } from './scene-intersect.js'
 import type { applyChangeset, newChangeset, planModify } from './modify.js'
@@ -111,6 +113,16 @@ export interface EngineParts {
   selections: { selectionTest: typeof selectionTest; selectionIdTest: typeof selectionIdTest; selectionResolve: typeof selectionResolve; selectionTuples: typeof selectionTuples }
   /** The static screen of regular expressions (regex-screen.ts), run under limits before any pattern is compiled. */
   regex: { regexModel: typeof regexModel }
+  /**
+   * What runs only under `limits` (limits-meter.ts): the check of a `limits` object, the meter of a scope, the pre-flight walk of the
+   * spec and the check of the scene, the regular-expression guard. Asked for by the host's `limits` (`specNeeds(spec, { limits })`),
+   * never by a spec.
+   */
+  limits: {
+    validateLimits: typeof LimitsPart.validateLimits; createLimitClock: typeof LimitsPart.createLimitClock; openMeter: typeof LimitsPart.openMeter
+    checkChartRegex: typeof LimitsPart.checkChartRegex; checkSpecLimits: typeof LimitsPart.checkSpecLimits
+    checkSceneLimits: typeof LimitsPart.checkSceneLimits; checkSvgLength: typeof LimitsPart.checkSvgLength
+  }
   /** The SVG path reader and vega's replay of it (path-data.ts): custom symbol shapes and the bounds of path strings. */
   svgpath: { svgPathCommands: typeof svgPathCommands; drawnPathCommands: typeof drawnPathCommands; renderSvgPath: typeof renderSvgPath }
   /** The scene intersection behind the `intersect()` expression function (scene-intersect.ts). */
@@ -126,6 +138,11 @@ export interface EngineParts {
     sceneImageUrls: typeof sceneImageUrls; loadImages: typeof loadImages; withSceneImages: typeof withSceneImages
   }
   /**
+   * The scene hit index (hit.ts) as the React shells pick with it: asked for by a chart that reads the pointer (a tooltip, a click's
+   * point selection, an item's cursor, the signal loop: the interaction capability's `loadHit`), never read by an evaluation.
+   */
+  hit: { buildHitIndex: typeof buildHitIndex }
+  /**
    * The signal event loop (signals.ts) as the React shells bind it: asked for by a chart that binds it (a spec that declares signals,
    * or a host that listens to them: `specNeeds(...).eventLoop`), never read by an evaluation.
    */
@@ -137,7 +154,7 @@ export type EnginePart = keyof EngineParts
 /** Every part, in the order `partsNeeded` lists them. */
 export const ENGINE_PARTS: readonly EnginePart[] = Object.freeze([
   'aggregate', 'window', 'reshape', 'time', 'curves', 'color', 'scales',
-  'legend', 'layout', 'pulse', 'selections', 'regex', 'svgpath', 'intersect', 'modify', 'timer', 'canvas', 'signals',
+  'legend', 'layout', 'pulse', 'selections', 'regex', 'limits', 'svgpath', 'intersect', 'modify', 'timer', 'canvas', 'hit', 'signals',
 ])
 
 const slots: Partial<EngineParts> = {}
@@ -161,9 +178,9 @@ export function partLoaded(name: EnginePart): boolean {
 export const CARRIED_BY: Readonly<Record<EnginePart, '@aster-charts/core' | '@aster-charts/core/signals' | null>> = {
   aggregate: '@aster-charts/core', window: '@aster-charts/core', reshape: '@aster-charts/core', time: '@aster-charts/core',
   curves: '@aster-charts/core', color: '@aster-charts/core', scales: '@aster-charts/core', legend: '@aster-charts/core',
-  layout: '@aster-charts/core', pulse: null, selections: '@aster-charts/core', regex: '@aster-charts/core', svgpath: '@aster-charts/core',
+  layout: '@aster-charts/core', pulse: null, selections: '@aster-charts/core', regex: '@aster-charts/core', limits: '@aster-charts/core', svgpath: '@aster-charts/core',
   intersect: '@aster-charts/core/signals', modify: '@aster-charts/core/signals', timer: '@aster-charts/core/signals',
-  canvas: null, signals: null,
+  canvas: null, hit: null, signals: null,
 }
 
 /** What to do about an empty slot: the entry that carries the part, or how else it gets loaded. */
@@ -171,6 +188,7 @@ function howToLoad(name: EnginePart): string {
   const entry = CARRIED_BY[name]
   if (entry !== null) return `load it before evaluating (loadPartsFor in @aster-charts/core/addons), or import ${entry}, which carries it`
   if (name === 'canvas') return 'it belongs to the canvas renderer, which <Chart renderer="canvas"> loads (the canvas capability); no entry of @aster-charts/core carries it'
+  if (name === 'hit') return 'it belongs to hit testing, which <Chart> loads for a chart that reads the pointer (the interaction capability); no entry of @aster-charts/core carries it'
   if (name === 'signals') return 'it belongs to the signal loop, which <Chart> loads for a chart that binds events (the interaction capability); no entry of @aster-charts/core carries it'
   return 'load it with loadParts in @aster-charts/core/addons; no entry of @aster-charts/core carries it'
 }

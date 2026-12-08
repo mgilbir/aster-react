@@ -121,6 +121,8 @@ interface Found {
   parts: Set<EnginePart>
   /** a scope declares signals */
   eventLoop: boolean
+  /** a key named `cursor` (an item's cursor channel, in an encode set, the config or a style) */
+  cursor: boolean
   /** the scale definitions met, read once the walk is over (with the signals and the config ranges they may read) */
   scales: Json[]
   /** every signal definition of any scope, by name */
@@ -235,7 +237,7 @@ function mentions(node: unknown, text: string): boolean {
  * order of the keys; on a cyclic spec each (node, key) pair is read once.
  */
 function walkSpec(spec: Json, refuseUrls: boolean, hostSignals?: Readonly<Record<string, unknown>>): Found {
-  const found: Found = { addons: new Set(), parts: new Set(), eventLoop: false, scales: [], signals: new Map() }
+  const found: Found = { addons: new Set(), parts: new Set(), eventLoop: false, cursor: false, scales: [], signals: new Map() }
   // (a scope's lists are read as the compiler reads them, vega-util `array()`: a single object is a one-element list)
   if (spec.projections != null && (!Array.isArray(spec.projections) || spec.projections.length > 0)) found.addons.add('geo')
   if (spec.layout != null) found.parts.add('layout')
@@ -311,6 +313,8 @@ function walkSpec(spec: Json, refuseUrls: boolean, hostSignals?: Readonly<Record
     // (and a named mark's, which edit its items the same way)
     if ((key === 'data' || key === 'marks') && Array.isArray(node.on) && node.on.length > 0) found.parts.add('modify')
     for (const k of Object.keys(node)) {
+      // (an item's cursor is written under this key wherever it comes from: a mark's or the view's encode set, the config, a style)
+      if (k === 'cursor') found.cursor = true
       // (`values` is read only when it is an expression: a `{signal}`, or the text of a data trigger's `values`, which the compiler
       // builds into the trigger's `modify(...)` call; rows and GeoJSON are data, whatever their fields are named)
       if (k === 'values') {
@@ -481,6 +485,12 @@ export interface SpecNeeds {
    * view hover runs in the loop). A host that listens to signals binds it whatever the spec says.
    */
   eventLoop: boolean
+  /**
+   * Whether an item of the scene may have a `cursor` (a `cursor` channel anywhere: an encode set, the config, a style): an interactive
+   * host then picks the item under the pointer to show it, through the hit index. Read from the keys alone, so it may say true for a
+   * chart whose items end up with none, never false for one that has one.
+   */
+  cursor: boolean
 }
 
 /** What the host gives an evaluation besides the spec that decides which parts it may need. */
@@ -497,7 +507,7 @@ export interface PartOptions extends AddonOptions {
 }
 
 const NO_PARTS: readonly EnginePart[] = Object.freeze([])
-const NO_NEEDS: SpecNeeds = Object.freeze({ addons: NONE, parts: NO_PARTS, eventLoop: false })
+const NO_NEEDS: SpecNeeds = Object.freeze({ addons: NONE, parts: NO_PARTS, eventLoop: false, cursor: false })
 
 /** The add-ons and the parts of the engine `spec` needs, from one walk of it (see `addonsNeeded` and `partsNeeded`). */
 export function specNeeds(spec: VgSpec, options?: PartOptions): SpecNeeds {
@@ -509,17 +519,19 @@ export function specNeeds(spec: VgSpec, options?: PartOptions): SpecNeeds {
   if (found.addons.has('geo')) addons.push('geo')
   if (found.addons.has('load')) addons.push('load')
   const parts = found.parts
-  // the regular-expression screen runs only under limits; without them no pattern is screened
+  // the regular-expression screen runs only under limits; without them no pattern is screened. Under limits, the meter and the
+  // checks of a scope (the limits part) run for every spec
   if (!options?.limits) parts.delete('regex')
+  else parts.add('limits')
   // a legend draws its gradient and its symbols from path data
   if (parts.has('legend')) parts.add('svgpath')
   // With an injected random source, which build of a dataset takes a pulse decides which numbers it draws (the pulse path draws
   // without a tape: runtime.ts `datasetsMayDraw`), so a chart whose datasets may draw has the pulse path from its first evaluation.
   if (options?.random && mayDrawRandom(collectData(spec))) parts.add('pulse')
   const partList = ENGINE_PARTS.filter((p) => parts.has(p))
-  return addons.length === 0 && partList.length === 0 && !found.eventLoop
+  return addons.length === 0 && partList.length === 0 && !found.eventLoop && !found.cursor
     ? NO_NEEDS
-    : { addons: addons.length ? Object.freeze(addons) : NONE, parts: partList.length ? Object.freeze(partList) : NO_PARTS, eventLoop: found.eventLoop }
+    : { addons: addons.length ? Object.freeze(addons) : NONE, parts: partList.length ? Object.freeze(partList) : NO_PARTS, eventLoop: found.eventLoop, cursor: found.cursor }
 }
 
 /** Every dataset definition of a spec, at any depth of nesting, without its rows (what may draw from a random source). */
@@ -636,7 +648,7 @@ type PartModule = { part: unknown }
  * (the canvas part is loaded by `<Chart>`'s canvas capability, through `@aster-charts/core/internal/canvas`, and the signal loop by the
  * interaction capability, through `@aster-charts/core/internal/signals`: no evaluation reads either)
  */
-const partImporters: Record<Exclude<EnginePart, 'canvas' | 'signals'>, () => Promise<PartModule>> = {
+const partImporters: Record<Exclude<EnginePart, 'canvas' | 'hit' | 'signals'>, () => Promise<PartModule>> = {
   aggregate: () => import('./part-aggregate.js'),
   window: () => import('./part-window.js'),
   reshape: () => import('./part-reshape.js'),
@@ -648,7 +660,8 @@ const partImporters: Record<Exclude<EnginePart, 'canvas' | 'signals'>, () => Pro
   layout: () => import('./part-layout.js'),
   pulse: () => import('./part-pulse.js'),
   selections: () => import('./part-selections.js'),
-  regex: () => import('./part-regex.js'),
+  regex: () => import('./regex-screen.js'),
+  limits: () => import('./limits-meter.js'),
   svgpath: () => import('./part-svgpath.js'),
   intersect: () => import('./part-intersect.js'),
   modify: () => import('./part-modify.js'),
@@ -659,6 +672,7 @@ const partsLoading = new Map<EnginePart, Promise<void>>()
 function loadPart(name: EnginePart): Promise<void> {
   if (partLoaded(name)) return Promise.resolve()
   if (name === 'canvas') return Promise.reject(new Error('[aster] the canvas part is loaded by the canvas capability (@aster-charts/core/internal/canvas)'))
+  if (name === 'hit') return Promise.reject(new Error('[aster] the hit part is loaded by the interaction capability (@aster-charts/core/internal/hit)'))
   if (name === 'signals') return Promise.reject(new Error('[aster] the signals part is loaded by the interaction capability (@aster-charts/core/internal/signals)'))
   let p = partsLoading.get(name)
   if (!p) {
@@ -702,21 +716,21 @@ export function loadPartsFor(spec: VgSpec, options?: PartOptions): Promise<void>
   return Promise.all([loadAddons(addons), loadParts(parts)]).then(() => undefined)
 }
 
-/** The parts a spec's evaluation can read: every part but the canvas renderer and the signal loop (the React capabilities load those). */
-const SPEC_PARTS: readonly EnginePart[] = ENGINE_PARTS.filter((p) => p !== 'canvas' && p !== 'signals')
+/** The parts a spec's evaluation can read: every part but the canvas renderer, the hit index and the signal loop (the React capabilities load those). */
+const SPEC_PARTS: readonly EnginePart[] = ENGINE_PARTS.filter((p) => p !== 'canvas' && p !== 'hit' && p !== 'signals')
 
 /**
  * Load parts of the engine ahead of time (every part a spec can name when no names are given): for an app on
  * `@aster-charts/core/internal` (the React shells in a browser build) that knows which families its charts use and would rather fetch them
  * before the first chart than when it renders. Resolves once they are all loaded; rejects, naming the part, when an import fails, and
- * with a TypeError for a name that is not such a part (`'canvas'` and `'signals'` are the React capabilities' to load: `preloadParts`
+ * with a TypeError for a name that is not such a part (`'canvas'`, `'hit'` and `'signals'` are the React capabilities' to load: `preloadParts`
  * of `@aster-charts/react` takes them too). A part already loaded is not fetched again. (`import '@aster-charts/react/all'` instead puts
  * every part in the app's bundle, so that none is ever fetched.)
  */
 export function preloadParts(names: readonly EnginePart[] = SPEC_PARTS): Promise<void> {
   const refused = names.filter((n) => !SPEC_PARTS.includes(n))
   if (refused.length) {
-    return Promise.reject(new TypeError(`[aster] not a part of the engine a spec reads: ${refused.map((n) => JSON.stringify(n)).join(', ')} (they are ${SPEC_PARTS.join(', ')}; the canvas renderer and the signal loop are preloaded by preloadParts of @aster-charts/react)`))
+    return Promise.reject(new TypeError(`[aster] not a part of the engine a spec reads: ${refused.map((n) => JSON.stringify(n)).join(', ')} (they are ${SPEC_PARTS.join(', ')}; the canvas renderer, the hit index and the signal loop are preloaded by preloadParts of @aster-charts/react)`))
   }
   return loadParts(names.filter((n) => !partLoaded(n)))
 }
