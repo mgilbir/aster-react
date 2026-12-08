@@ -12,6 +12,7 @@
  * The core code paths consult the registry and throw an actionable error when a
  * spec uses geo/contour without the addon loaded.
  */
+import type { SceneItem, SceneRoot } from './types.js'
 
 export interface ContourFeature {
   type: string
@@ -69,6 +70,15 @@ export type TransformFn = (rows: any[], params: Record<string, unknown>, ctx: an
  *   await import('@aster-charts/core/transforms')
  */
 export const transformRegistry = new Map<string, TransformFn>()
+
+/**
+ * How a mark's `force` layout continues the view an evaluation continues (force-layout.ts `continueForce`): set by the transforms add-on
+ * with the transform, read by the evaluation before the layout runs.
+ */
+export const forceContinuation: {
+  run?: (name: string | undefined, spec: Record<string, unknown>, items: SceneItem[], retainFrom: SceneRoot | undefined,
+    signal: (name: string) => unknown, fingerprint: (v: unknown) => string, datumText: (datum: unknown) => string) => 'settled' | 'continued' | undefined
+} = {}
 
 export function requireTransform(type: string): TransformFn {
   const fn = transformRegistry.get(type)
