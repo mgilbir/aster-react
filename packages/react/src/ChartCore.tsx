@@ -1639,12 +1639,23 @@ function ChartView(viewProps: ChartViewProps) {
     if (idleHitScene === null || !partLoaded('hit')) return
     const win = containerRef.current?.ownerDocument.defaultView as (Window & typeof globalThis) | null | undefined
     if (typeof win?.requestIdleCallback !== 'function') return
-    const handle = win.requestIdleCallback(() => {
-      // (a chart whose signal loop is not bound and that shows no tooltip, point selection or item cursor picks nothing)
-      if (!tooltipEnabled && onPointSelect == null && onSelectionChange == null && !watchCursor && signalBindingRef.current == null) return
-      hitIndexFor(idleHitScene)
+    // (asked for two frames after the commit: the frame that paints the chart and the one after it are the mount's, so the build is
+    // never part of the mount even when the page has idle time between them)
+    let frame = 0
+    let idle: number | undefined
+    frame = win.requestAnimationFrame(() => {
+      frame = win.requestAnimationFrame(() => {
+        idle = win.requestIdleCallback(() => {
+          // (a chart whose signal loop is not bound and that shows no tooltip, point selection or item cursor picks nothing)
+          if (!tooltipEnabled && onPointSelect == null && onSelectionChange == null && !watchCursor && signalBindingRef.current == null) return
+          hitIndexFor(idleHitScene)
+        })
+      })
     })
-    return () => win.cancelIdleCallback(handle)
+    return () => {
+      win.cancelAnimationFrame(frame)
+      if (idle !== undefined) win.cancelIdleCallback(idle)
+    }
   }, [idleHitScene, hitIndexFor, tooltipEnabled, onPointSelect, onSelectionChange, watchCursor])
   React.useEffect(() => {
     const el = containerRef.current
