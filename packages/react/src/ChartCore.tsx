@@ -12,7 +12,7 @@ import {
   createPointMapper,
   resolveCursor,
   consoleLogger,
-  checkChartRows, shareRowWatch, sceneScaleMap,
+  checkChartRows, shareRowWatch, sceneScaleMap, partLoaded,
 } from '@aster-charts/core/internal'
 import { isPromiseLike, normalizeSpecResult, useChartEpoch, useStableContent, useStableSpecRows, toError, type NormalizedSpec } from './spec.js'
 import { useAddons } from './addons.js'
@@ -1629,6 +1629,23 @@ function ChartView(viewProps: ChartViewProps) {
   // that reads the pointer (its gestures, tooltip, cursor or signal loop) listens.
   React.useLayoutEffect(() => { pointerMapper.invalidate() }, [viewProps, pointerMapper, scene?.width, scene?.height])
   const readsPointer = watchCursor || hasInteraction || tooltipEnabled || zoomEnabled || (interactive && interaction != null)
+  // The hit index of the scene on screen, built while the page is idle after it is drawn, so the first pointer move over the chart picks
+  // from an index instead of building it cold (a dense chart's index reads every path's outline). Only for a chart that picks with it
+  // (a tooltip, a click's point selection, an item cursor, a bound signal loop) once its part is in; never before the paint (an idle
+  // callback runs after it), and a scene replaced before the callback runs is not indexed (the callback is cancelled; `hitIndexFor`
+  // builds the index of the scene it is asked about in any case). Without `requestIdleCallback` nothing is built ahead.
+  const idleHitScene = interaction != null && displayScene != null && (tooltipEnabled || onPointSelect != null || onSelectionChange != null || watchCursor || interactive) ? displayScene : null
+  React.useEffect(() => {
+    if (idleHitScene === null || !partLoaded('hit')) return
+    const win = containerRef.current?.ownerDocument.defaultView as (Window & typeof globalThis) | null | undefined
+    if (typeof win?.requestIdleCallback !== 'function') return
+    const handle = win.requestIdleCallback(() => {
+      // (a chart whose signal loop is not bound and that shows no tooltip, point selection or item cursor picks nothing)
+      if (!tooltipEnabled && onPointSelect == null && onSelectionChange == null && !watchCursor && signalBindingRef.current == null) return
+      hitIndexFor(idleHitScene)
+    })
+    return () => win.cancelIdleCallback(handle)
+  }, [idleHitScene, hitIndexFor, tooltipEnabled, onPointSelect, onSelectionChange, watchCursor])
   React.useEffect(() => {
     const el = containerRef.current
     if (!readsPointer || !el) return
