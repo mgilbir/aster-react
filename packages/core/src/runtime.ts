@@ -61,7 +61,7 @@ import type {
 import { gradientDefOf, hash53, isGradientPaint } from './svg-defs.js'
 import { tickFormat, scaleGradient, scaleGradientStops, tickCount, validTicks } from './scale.js'
 import { compileChart } from './compiler.js'
-import { splitAccessPath, sameTuple, standFor, tupleOrigin, copyTuple, copyTupleWith, withTupleOrigins, dict, ownGet, pushAll, sortData, lerp, scopedSignalName, heldSignalName, isTuple, markTuple, markTuples, markTupleAlways, withTuples, tuplesRegistering, PRIMITIVE_TUPLE, tupleDatum } from './util.js'
+import { splitAccessPath, sameTuple, standFor, tupleOrigin, originRelinks, copyTuple, copyTupleWith, withTupleOrigins, dict, ownGet, pushAll, sortData, lerp, scopedSignalName, heldSignalName, isTuple, markTuple, markTuples, markTupleAlways, withTuples, tuplesRegistering, PRIMITIVE_TUPLE, tupleDatum } from './util.js'
 import { applyImageUrlPolicy, applyLinkUrlPolicy, bindSceneUrlPolicy, resolveImageUrl, type ImageUrlPolicy } from './url-policy.js'
 import { checkChartUrlData } from './url-data.js'
 import { publishRows, valueKey, valuesEqual } from './fingerprint.js'
@@ -166,6 +166,12 @@ interface TupleHistory {
   readonly rows: Row[]
   /** The order the tuples of `rows` were made in (vega's tuple ids, which break a sort's ties), when it is known. */
   readonly order: Float64Array | null
+  /**
+   * Made by `recordHistory` from a run over the input alone: the rows the pipeline was given and the rows it made, and the count of
+   * origin changes then (util.ts `originRelinks`). While all of them hold, `origins` and `order` are what a walk of the rows
+   * would find again, so a later evaluation that keeps the same build carries them (`recordHistory`).
+   */
+  readonly made?: readonly [given: Pin, rows: Pin, relinks: number]
 }
 
 /**
@@ -3445,8 +3451,9 @@ function canReuseMarkGroup(mark: CompiledMark, ctx: EvalContext, prevGroup: Scen
 
 /**
  * What a top-level group mark is made under besides its data and its scales (`markKeyOf` over the whole group definition: every
- * signal any mark, scale, dataset, axis, legend, title or layout inside it names, the view size, `extraFp` and the registry), and the
- * host's URL policy when something inside it is an image or a link.
+ * signal any mark, scale, dataset, axis, legend, title or layout inside it names, the view size, `extraFp` and the registry), the
+ * host's URL policy when something inside it is an image or a link, and the tick order of the view it continues when an axis is
+ * inside it.
  */
 function groupMarkKeyOf(mark: CompiledMark, ctx: EvalContext): string {
   const deps = groupDepsOf(mark, ctx.chart)
@@ -3454,7 +3461,9 @@ function groupMarkKeyOf(mark: CompiledMark, ctx: EvalContext): string {
   if (subtreeOf(mark).vets) key = `${key}\u0003${ctx.urlPolicy === undefined ? '' : dependencyKey(ctx.urlPolicy)}`
   // (the datasets its expressions read by name, by content: a selection's store; see `markKeyOf`)
   if (!deps.allData) for (const n of deps.exprData) key += `\u0004${n}=${datasetKey(ctx, n)}`
-  return key + encodeLogKey(mark, ctx) + retainKey(ctx)
+  // (only an axis inside it reads the view this evaluation continues: a subtree without one is made alike from a fresh view and
+  // from a continued one, so the first evaluation that continues the view a mount made keeps it)
+  return key + encodeLogKey(mark, ctx) + (subtreeOf(mark).axes ? retainKey(ctx) : '')
 }
 
 /**
@@ -3511,7 +3520,7 @@ function readsMarksIn(m: CompiledMark, known: ReadonlySet<string>, scoped: Reado
 }
 
 /** What a group mark's subtree holds that decides whether it may be kept (see `keptGroupMark`). */
-interface GroupSubtree { vets: boolean; refused: boolean }
+interface GroupSubtree { vets: boolean; refused: boolean; axes: boolean }
 const GROUP_SUBTREES = new WeakMap<CompiledMark, GroupSubtree>()
 /**
  * Transforms whose run writes what the evaluation shares beyond the subtree, or reads other marks: `identifier` numbers from the
@@ -3522,10 +3531,12 @@ const SHARED_STATE_TRANSFORMS = new Set(['identifier', 'force', 'stratify', 'nes
 function subtreeOf(mark: CompiledMark): GroupSubtree {
   let out = GROUP_SUBTREES.get(mark)
   if (out !== undefined) return out
-  out = { vets: false, refused: false }
+  out = { vets: false, refused: false, axes: false }
   const visit = (m: CompiledMark, depth: number): void => {
     if (depth > 64) { out!.refused = true; return }
     if (m.type === 'image' || encodesHref(m)) out!.vets = true
+    // (an axis of a group scope starts its ticks' order from the view this evaluation continues: see `retainKey`)
+    if (m.axes?.length) out!.axes = true
     // (a scope with signals of its own: their values are held under the scope's id, which no definition names)
     if (m.signalDefs?.length) out!.refused = true
     for (const t of [...(m.transform ?? []), ...(m.data ?? []).flatMap((d) => d.transform ?? [])] as Array<{ type?: unknown }>) {
@@ -4279,6 +4290,33 @@ function evaluateChartImpl(chart: CompiledChart, hostInput: RuntimeInput, txn: E
 }
 
 const HISTORIES_KEPT = new WeakMap<CompiledChart, boolean>()
+const DATUMS_LINKED = new WeakMap<CompiledChart, boolean>()
+
+/**
+ * How an item's `datum` is copied from its row, decided once per chart and asked once per mark, not per item. The copy records the
+ * tuple it stands for (util.ts `copyTuple`) only where something may ask which tuple an item's datum stands for: an expression that
+ * compares two objects (`comparesTuples`), or a step of a pipeline that keeps what vega's tuples carry (tuple-history.ts `vegaPlan`)
+ * reading a signal, which may hold a datum (runtime.ts `sameParam`). Elsewhere a chart keeps tuple histories for its rows alone, and
+ * recording one origin per item at every encode is work nothing reads.
+ */
+function datumCopier(chart: CompiledChart): (row: Row) => Row {
+  let linked = DATUMS_LINKED.get(chart)
+  if (linked === undefined) {
+    linked = chart.comparesTuples === true || chart.data.some((d) => vegaPlan(d.transform) !== null && d.transform.some((t) => (stepReadsOf(t)?.signals.length ?? 0) > 0))
+    DATUMS_LINKED.set(chart, linked)
+  }
+  return linked ? linkedDatum : plainDatum
+}
+const linkedDatum = (row: Row): Row => { const copy = copyTuple(row); markTuple(copy); return copy }
+const plainDatum = (row: Row): Row => { const copy = { ...row }; markTuple(copy); return copy }
+
+/** The item `encode` makes of `datum` (an item's datum, `datumCopier`) in this generation. */
+function encodedItem(encode: Record<string, EncodeValue | EncodeValue[]>, datum: Row, ctx: EvalContext, mark: CompiledMark, gen: number): SceneItem {
+  const res = resolveEncodeSet(encode, datum, ctx, mark.type, mark)
+  res.datum = datum
+  res.__gen = gen
+  return res
+}
 
 /**
  * Whether a dataset of the chart carries what vega's tuples carry from run to run (`historyRun`): its copies record the tuple they stand
@@ -5664,7 +5702,7 @@ function historyRun(
     // (the same tuples: the very input arrays, or rows the host's session found equal to the ones the evaluation before was given)
     const vouched = raw && inputs.length === 1 && ctx.unchanged?.has(name) === true && samePin(was.inputs[0], ctx.unchanged.get(name))
     if (!vouched && !samePins(was.inputs, inputs)) return undefined
-  } else if (!sameTuples(was.origins, given)) return undefined
+  } else if (!sameGivenTuples(was.origins, given)) return undefined
   const params = historyParams(ctx, transforms)
   if (params === null || params.length !== was.params.length) return undefined
   const changed = changedParams(params, was)
@@ -5725,14 +5763,31 @@ function relayed(plan: ReturnType<typeof vegaPlan> & object, fromSource: Readonl
 }
 
 /** The tuples rows stand for. */
-const originsOf = (rows: readonly Row[]): ReadonlySet<object> => new Set(rows.map((r) => tupleOrigin(r)))
+const originsOf = (rows: readonly Row[]): ReadonlySet<object> => {
+  stepCounts.historyRows += rows.length
+  return new Set(rows.map((r) => tupleOrigin(r)))
+}
 
 /** Whether `rows` stand for exactly the tuples `origins` holds. */
 function sameTuples(origins: ReadonlySet<object> | undefined, rows: readonly Row[]): boolean {
   if (origins === undefined || origins.size !== rows.length) return false
+  stepCounts.historyRows += rows.length
   for (const r of rows) if (!origins.has(tupleOrigin(r))) return false
   return true
 }
+
+/**
+ * `sameTuples(origins, given)`, found once per array: the rows a derived dataset is given are, on a signal-only change, the very array
+ * its source handed on before, unwritten, and no row's origin changed since (util.ts `originRelinks`), so the answer found then holds.
+ */
+function sameGivenTuples(origins: ReadonlySet<object> | undefined, given: readonly Row[]): boolean {
+  const memo = origins && SAME_GIVEN.get(origins), relinks = originRelinks()
+  if (memo !== undefined && memo[1] === relinks && samePin(memo[0], given)) return memo[2]
+  const same = sameTuples(origins, given)
+  if (origins) SAME_GIVEN.set(origins, [pin(given), relinks, same])
+  return same
+}
+const SAME_GIVEN = new WeakMap<object, [given: Pin, relinks: number, same: boolean]>()
 
 /** The values of the signals each step of a pipeline that `historyRun` evaluates reads now (`null`: a step's reads are not known, or it reads a dataset). */
 function historyParams(ctx: EvalContext, transforms: readonly CompiledTransform[]): unknown[][] | null {
@@ -5784,14 +5839,19 @@ function recordHistory(
   const plan = vegaPlan(transforms)
   const params = plan === null ? null : historyParams(ctx, transforms)
   if (plan === null || params === null) return
-  state.history = historyOf(inputs, source, rows, params, historyPlan(transforms) === null ? null : reorder(given, null, rows))
-  // (what this run modified, when its tuples are the ones before: a derived dataset may carry its own history over them)
   const was = prevDS?.history
+  // (the evaluation before kept the build this one keeps -- the same unwritten arrays, no origin changed since: its
+  // origins and order are the ones a walk would find again, and only what the steps read is new)
+  const made = was?.made, relinks = originRelinks()
+  state.history = made?.[2] === relinks && samePin(made[0], given) && samePin(made[1], rows)
+    ? { ...was!, inputs: pinAll(inputs), params }
+    : { ...historyOf(inputs, source, rows, params, historyPlan(transforms) === null ? null : reorder(given, null, rows)), made: [pin(given), pin(rows), relinks] }
+  // (what this run modified, when its tuples are the ones before: a derived dataset may carry its own history over them)
   const fromSource = source === undefined ? NO_FIELDS : ctx.modifiedFields.get(source) ?? null
   const upstream = fromSource === null ? null : relayed(plan, fromSource, given)
   if (ctx.modifiedFields.get(name) != null) return
   const same = was !== undefined && upstream !== null && !ctx.affected.has(name)
-    && (source === undefined ? samePins(was.inputs, inputs) : sameTuples(was.origins, given)) && was.params.length === params.length
+    && (source === undefined ? samePins(was.inputs, inputs) : sameGivenTuples(was.origins, given)) && was.params.length === params.length
   if (!same) return
   const changed = changedParams(params, was!)
   ctx.modifiedFields.set(name, rerunsOf(plan, changed, upstream!).modified)
@@ -5802,6 +5862,7 @@ function recordHistory(
  * when null): by the tuple each stands for; null when one is not among them.
  */
 function reorder(rows: readonly Row[], order: Float64Array | null, out: readonly Row[]): Float64Array | null {
+  stepCounts.historyRows += rows.length + out.length
   const made = new Map<object, number>()
   for (let i = 0; i < rows.length; i++) made.set(tupleOrigin(rows[i]!), order === null ? i : order[i]!)
   const next = new Float64Array(out.length)
@@ -6752,6 +6813,7 @@ function reencodeChannels(mark: CompiledMark, ctx: EvalContext, prevGroup: Scene
   const order = [...plan.plainKeys, ...plan.signalKeys].filter((k) => changed.includes(k))
   const binding = ctx.encodeBinding
   const gen = ctx.gen
+  let datumOf: ((row: Row) => Row) | undefined
   const out = new Array<SceneItem>(record.items.length)
   try {
     // (each channel's entry read once for the pass, not once per item: see channelResolver)
@@ -6773,12 +6835,7 @@ function reencodeChannels(mark: CompiledMark, ctx: EvalContext, prevGroup: Scene
       // (every channel evaluated again came out as it was: the item is the one before, as a kept item is)
       if (!whole && copy === undefined) { out[i] = before as unknown as SceneItem; continue }
       if (whole) {
-        const row = copyTuple(rows[i] as Row)
-        markTuple(row)
-        const res = resolveEncodeSet(encode, row, ctx, mark.type, mark)
-        res.datum = row
-        res.__gen = gen
-        out[i] = res
+        out[i] = encodedItem(encode, (datumOf ??= datumCopier(ctx.chart))(rows[i] as Row), ctx, mark, gen)
         continue
       }
       copy!.__gen = gen
@@ -7019,13 +7076,10 @@ function markItemsOf(
       // (an interactive mark's transparent items are marked `_hit` as they are encoded: an update touches only these)
       hitMarked = true
       const hittable = mark.interactive !== false
+      const datumOf = datumCopier(ctx.chart)
       const encodeAt = (i: number): SceneItem => {
         if (meter) meter.tick('mark encoding')
-        const row = copyTuple(rows[i] as Row)
-        markTuple(row)
-        const res = resolveEncodeSet(update, row, ctx, mark.type, mark)
-        res.datum = row
-        res.__gen = gen
+        const res = encodedItem(update, datumOf(rows[i] as Row), ctx, mark, gen)
         if (hittable && (res as { fill?: unknown }).fill === 'transparent') (res as unknown as Record<string, unknown>)._hit = true
         return res
       }
@@ -7090,15 +7144,11 @@ function markItemsOf(
       if (reencoded !== null) {
         items = reencoded
       } else {
+        const datumOf = datumCopier(ctx.chart)
         const encodeRow = (row: Row): SceneItem => {
-          const copy = copyTuple(row)
-          markTuple(copy)
+          const copy = datumOf(row)
           // (a primitive tuple is the primitive itself to its item, as in vega)
-          const datum = PRIMITIVE_TUPLE in copy ? tupleDatum(copy) as Row : copy
-          const res = resolveEncodeSet(update, datum, ctx, mark.type, mark)
-          res.datum = datum
-          res.__gen = gen
-          return res
+          return encodedItem(update, PRIMITIVE_TUPLE in copy ? tupleDatum(copy) as Row : copy, ctx, mark, gen)
         }
         if (meter) {
           // Same loop with the clock sampled every 1024 items (limits ON only).

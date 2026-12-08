@@ -646,6 +646,14 @@ const GUIDE_ENTRIES = { svg: new WeakMap<SceneGroup, KeptGuide>(), canvas: new W
 interface KeptGuide { frame: string; measurer: unknown; entries: Entry[]; runs: number[]; root: object; measures: Measure[] }
 const TOP_GUIDE_ROLES: ReadonlySet<string> = new Set(['axis', 'legend', 'title'])
 
+/**
+ * A group item's bounds as vega measured them (`groupLayoutBounds`), by the read of a scene they were measured in (`hitIndexOf`'s
+ * `read`), that scene, and the text measurer then set. A group of a scene the engine returned holds what it held (scene-registry.ts),
+ * so a later scene that kept it has the same bounds there: a pointer move that changes one mark does not measure every line and area
+ * of the others again. Only read, never written (the clips are made from them).
+ */
+const GROUP_BOUNDS = new WeakMap<SceneGroup, [read: object, root: object, measurer: unknown, bounds: Bounds]>()
+
 export function buildHitIndex(scene: SceneRoot, cell = DEFAULT_CELL, options: HitIndexOptions = {}): HitIndex {
   // (under what the scene was evaluated under: a text's box is measured with the scene's own measurer, scene-output.ts)
   return withSceneOutput(scene, () => hitIndexOf(scene, cell, options))
@@ -653,6 +661,9 @@ export function buildHitIndex(scene: SceneRoot, cell = DEFAULT_CELL, options: Hi
 
 function hitIndexOf(scene: SceneRoot, cell: number, options: HitIndexOptions): HitIndex {
   const canvas = options.renderer === 'canvas'
+  const measurer = getTextMetricsProvider()
+  /** This read of the scene (see `GROUP_BOUNDS`). */
+  const read = {}
   const strategy = options.strategy ?? 'auto'
   const keptEntries = canvas ? MARK_ENTRIES.canvas : MARK_ENTRIES.svg
   const entries: Entry[] = []
@@ -693,13 +704,18 @@ function hitIndexOf(scene: SceneRoot, cell: number, options: HitIndexOptions): H
     if (Number.isNaN(c.y1) || Number.isNaN(c.y2)) { c.y1 = -Infinity; c.y2 = Infinity }
     return c
   }
-  /** A group item's bounds (vega's: what it holds, its box unless `noBound`, its stroke) in scene coordinates. */
-  /** A group item's bounds as vega measured them, made once per index (the group item's own clip and its group mark's union ask them). */
-  const groupBounds = new Map<SceneGroup, Bounds>()
+  /**
+   * A group item's bounds as vega measured them (vega's: what it holds, its box unless `noBound`, its stroke), in scene coordinates:
+   * made once per index (the group item's own clip and its group mark's union ask them), and kept for a later scene that kept a group
+   * of a scene the engine returned, under the same text measurer (see `GROUP_BOUNDS`).
+   */
   const boundsOf = (group: SceneGroup): Bounds => {
-    let b = groupBounds.get(group)
-    if (b === undefined) groupBounds.set(group, (b = groupLayoutBounds(group, true)))
-    return b
+    let k = GROUP_BOUNDS.get(group)
+    if (k === undefined || (k[0] !== read && !(isEngineNode(group) && keptInto(k[1], scene) && k[2] === measurer))) {
+      derivedCounts.groupBounds++
+      GROUP_BOUNDS.set(group, (k = [read, scene, measurer, groupLayoutBounds(group, true)]))
+    }
+    return k[3]
   }
   /**
    * (tx, ty) is the frame the bounds are asked in: the pointer in it is the pointer less (tx, ty), and a frame that is not a number
@@ -919,7 +935,6 @@ function hitIndexOf(scene: SceneRoot, cell: number, options: HitIndexOptions): H
   // nothing is picked outside the plot when the view clips to it (nor outside the view's surface: see `find`)
   const keptGuides = canvas ? GUIDE_ENTRIES.canvas : GUIDE_ENTRIES.svg
   const frame = `${padX},${padY},${plotW},${plotH},${scene.frameClip ? 1 : 0}`
-  const measurer = getTextMetricsProvider()
   // (the view's clip as the renderers draw it, rounded when the view has a corner radius: render.ts `frameClipDef`)
   const viewClip = scene.frameClip ? frameClipDef(scene, plotW, plotH) : null
   // The view's frame: the root group item, a group item with a fill (a transparent one too) or a stroke, which vega's pick finds where
