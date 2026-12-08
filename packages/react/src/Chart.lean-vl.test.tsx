@@ -32,7 +32,11 @@ vi.mock('react', async (importOriginal) => {
   return { ...R, default: { ...R, use }, use }
 })
 vi.mock('@aster-charts/core/internal', async () => await import('../../core/dist/lean.js'))
-vi.mock('@aster-charts/core/internal/hit', async () => await import('../../core/dist/hit.js'))
+// (outside a browser build `/internal/hit` IS part-hit.js: mocked by what the deferred module does, loading the real one when asked,
+// as Chart.lean.test.tsx does)
+vi.mock('@aster-charts/core/internal/hit', async (importOriginal) => ({
+  loadHitPart: async () => (await importOriginal<{ loadHitPart: () => Promise<void> }>()).loadHitPart(),
+}))
 vi.mock('@aster-charts/core/internal/signals', async () => ({
   loadSignalsPart: async () => (await import('../../core/dist/part-signals.js')).loadSignalsPart(),
 }))
@@ -54,8 +58,10 @@ const { compile, loadVlCheck, vlCheckLoaded, withdrawVlCheck } = await import('@
 await loadVlCheck()
 const { loadCanvasPart } = await vi.importActual<{ loadCanvasPart: () => Promise<void> }>('@aster-charts/core/internal/canvas')
 const { loadSignalsPart } = await import('@aster-charts/core/internal/signals')
+const { loadHitPart } = await vi.importActual<{ loadHitPart: () => Promise<void> }>('@aster-charts/core/internal/hit')
 
-const SPEC_PARTS = ENGINE_PARTS.filter((p) => p !== 'canvas' && p !== 'signals')
+// (the canvas renderer, the hit index and the signal loop are the capabilities' to load, as in Chart.lean.test.tsx)
+const SPEC_PARTS = ENGINE_PARTS.filter((p) => p !== 'canvas' && p !== 'hit' && p !== 'signals')
 /** The compiler as `@aster-charts/react/vl` registers it. */
 const registerLean = (): void => registerVegaLiteCompiler((spec) => compile(spec as never) as VgSpec, withShellWait({ loaded: vlCheckLoaded, load: loadVlCheck }))
 
@@ -105,7 +111,7 @@ async function unmountAll(): Promise<void> {
   document.body.innerHTML = ''
 }
 /** Everything loaded: the check and every part. */
-async function full(): Promise<void> { await loadVlCheck(); await loadParts(SPEC_PARTS); await loadCanvasPart(); await loadSignalsPart() }
+async function full(): Promise<void> { await loadVlCheck(); await loadParts(SPEC_PARTS); await loadCanvasPart(); await loadHitPart(); await loadSignalsPart() }
 /** What `el` shows with everything loaded, as markup. */
 async function drawnWithEverything(el: React.ReactElement): Promise<string> {
   await full()
@@ -168,7 +174,9 @@ forEachVariant(['svg'], (Chart, variant) => describe(`Vega-Lite on the lean comp
   for (const [needs, name, props, more, never] of [
     [[], 'limits', { limits: { maxRows: 1_000_000 } }, [], ['canvas', 'signals']],
     [[], 'not interactive', { interactive: false }, [], ['canvas', 'signals']],
-    [['interaction'], 'a host listening to signals', { onSignal: () => {} }, ['signals'], ['canvas']],
+    [['interaction'], 'a host listening to signals', { onSignal: () => {} }, ['signals', 'hit'], ['canvas']],
+    // (the hit index: what picks the item under the pointer, loaded by the interaction capability, as useAddons asks for it)
+    [['interaction'], 'a tooltip', { tooltip: true }, ['hit'], ['canvas']],
     [['canvas'], 'renderer="canvas"', { renderer: 'canvas' }, ['canvas'], []],
   ] as const) {
     variant.it(needs as never, `with ${name}, the check's wait loads everything useAddons then asks for`, async () => {

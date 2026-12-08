@@ -145,11 +145,17 @@ export function loadNeeded(spec: VgSpec, urlData: UrlDataMode | undefined, input
   }
   const canvas = input?.canvas
   const eventLoop = input?.eventLoop
+  const hit = input?.hit
   const addons = notLoaded(needed.addons)
   const parts = partsNotLoaded(needed.parts)
   const loadCanvas = canvas !== undefined && !partLoaded('canvas') ? canvas.load : undefined
-  const loadLoop = eventLoop !== undefined && (needed.eventLoop || eventLoop.listeners || eventLoop.always === true) && !partLoaded('signals') ? eventLoop.load : undefined
-  return addons.length === 0 && parts.length === 0 && loadCanvas === undefined && loadLoop === undefined ? null : settle(addons, parts, loadCanvas, loadLoop)
+  // (as `useAddons` decides them: the loop when it binds, the hit index when something picks, the spec gives a cursor, or the loop binds)
+  const bindsLoop = eventLoop !== undefined && (needed.eventLoop || eventLoop.listeners || eventLoop.always === true)
+  const loadLoop = bindsLoop && !partLoaded('signals') ? eventLoop.load : undefined
+  const loadHit = hit !== undefined && (hit.wanted || needed.cursor || bindsLoop) && !partLoaded('hit') ? hit.load : undefined
+  return addons.length === 0 && parts.length === 0 && loadCanvas === undefined && loadLoop === undefined && loadHit === undefined
+    ? null
+    : settle(addons, parts, loadCanvas, loadLoop, loadHit)
 }
 
 /** The names of the host's signal values that are not numbers (nor booleans, null or undefined), joined: '' when there are none. */
