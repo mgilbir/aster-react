@@ -177,11 +177,8 @@ function enterView(scene: SceneRoot, ctx: CanvasLike, opts: RenderCanvasOptions,
     paintPath(ctx, frameSegs, frameItem(scene), scene.defs, 'auto')
   }
   if (scene.frameClip) {
-    const clip = frameClipDef(scene, plotW, plotH)
-    ctx.beginPath()
-    if ('d' in clip) tracePath(ctx, parsePathData(clip.d))
-    else ctx.rect(clip.x, clip.y, clip.w, clip.h)
-    ctx.clip()
+    const clip = frameClipDef(scene, plotW, plotH) as { d?: string; x: number; y: number; w: number; h: number }
+    clipTo(ctx, clip.d, 0, 0, clip.x, clip.y, clip.w, clip.h)
   }
 }
 
@@ -595,10 +592,7 @@ function renderGroup(group: SceneGroup, ctx: CanvasLike, scene: SceneRoot, plotW
     try {
       // vega's mark-level `clip`: the mark container is clipped to the ENCLOSING group's frame, or to the shape the clip is
       if (group.markClip === true) {
-        ctx.beginPath()
-        if (group.markClipPathD !== undefined) tracePath(ctx, parsePathData(group.markClipPathD), 0, 0)
-        else ctx.rect(0, 0, plotW, plotH)
-        ctx.clip()
+        clipTo(ctx, group.markClipPathD, 0, 0, 0, 0, plotW, plotH)
       }
       // (vega's group draw: `translate(x || 0, y || 0)`, the item's values as they are: the canvas itself drops one that is not finite)
       if (group.x != null || group.y != null) ctx.translate((group.x || 0) as number, (group.y || 0) as number)
@@ -606,14 +600,11 @@ function renderGroup(group: SceneGroup, ctx: CanvasLike, scene: SceneRoot, plotW
       const gw = frameSize(group, 'width', plotW)
       const gh = frameSize(group, 'height', plotH)
       if (group.clip === true) {
-        ctx.beginPath()
-        if (group.clipPathD !== undefined) tracePath(ctx, parsePathData(group.clipPathD), group.x ?? 0, group.y ?? 0)
-        else ctx.rect(0, 0, gw, gh)
-        ctx.clip()
+        clipTo(ctx, group.clipPathD, group.x ?? 0, group.y ?? 0, 0, 0, gw, gh)
       }
       // (a gradient on the group's own box is laid over the group's bounds -- the box, the stroke, what it holds -- as vega's canvas does;
       // a guide's box carries the bounds of its group item, see `leafGradientBox`)
-      const bgBox = (group.items ?? []).some((it) => (it as { _bg?: boolean; _itemBounds?: unknown })._bg === true && (it as { _itemBounds?: unknown })._itemBounds === undefined && (isGradientPaint(it.fill) || isGradientPaint(it.stroke)))
+      const bgBox = (group.items ?? []).some((it) => (it as { _bg?: boolean; _itemBounds?: unknown })._bg === true && (it as { _itemBounds?: unknown })._itemBounds === undefined && paintsGradient(it))
         ? groupGradientBox(group)
         : undefined
       // (an axis's leaves hold the half-pixel shift its group item has in vega; vega draws them in the frame of its group item, which the
@@ -625,7 +616,7 @@ function renderGroup(group: SceneGroup, ctx: CanvasLike, scene: SceneRoot, plotW
       // after; as vega draws a group item's box, only when it has a fill or a stroke)
       const box = group.box !== undefined && (group.box.fill || group.box.stroke) ? group.box : undefined
       const boxFg = group.boxFg !== undefined && group.boxFg.stroke ? group.boxFg : undefined
-      const guideBox = box !== undefined && (box as { _itemBounds?: unknown })._itemBounds === undefined && (isGradientPaint(box.fill) || isGradientPaint(box.stroke) || (boxFg !== undefined && isGradientPaint(boxFg.stroke))) ? groupGradientBox(group) : undefined
+      const guideBox = box !== undefined && (box as { _itemBounds?: unknown })._itemBounds === undefined && (paintsGradient(box) || (boxFg !== undefined && isGradientPaint(boxFg.stroke))) ? groupGradientBox(group) : undefined
       // (vega draws a group item's box in the frame of the group around it, which is where a gradient it paints as a pattern sits)
       const outer = { x: -(group.x ?? 0), y: -(group.y ?? 0) }
       if (box !== undefined) renderLeafItem(box, ctx, scene, guideBox, 0, outer)
@@ -636,7 +627,7 @@ function renderGroup(group: SceneGroup, ctx: CanvasLike, scene: SceneRoot, plotW
         for (const item of scopeInPaintOrder(group.items ?? [])) {
           const isBg = (item as { _bg?: boolean })._bg === true
           if (clipBox !== undefined && !isBg && !clipped) {
-            ctx.save(); clipped = true; ctx.beginPath(); ctx.rect(clipBox.x ?? 0, clipBox.y ?? 0, clipBox.w, clipBox.h); ctx.clip()
+            ctx.save(); clipped = true; clipTo(ctx, undefined, 0, 0, clipBox.x ?? 0, clipBox.y ?? 0, clipBox.w, clipBox.h)
           } else if (clipped && isBg) { clipped = false; ctx.restore() }
           if (isGroup(item)) renderGroup(item, ctx, scene, gw, gh, opts)
           // (a leaf whose bounds the pass never measured: vega's canvas draws only what meets the view's bounds, see `_unmeasured`)
@@ -659,10 +650,7 @@ function renderGroup(group: SceneGroup, ctx: CanvasLike, scene: SceneRoot, plotW
   if (group.clip === true) {
     ctx.save()
     try {
-      ctx.beginPath()
-      if (group.clipPathD !== undefined) tracePath(ctx, parsePathData(group.clipPathD), group.x ?? 0, group.y ?? 0)
-      else ctx.rect(0, 0, plotW, plotH)
-      ctx.clip()
+      clipTo(ctx, group.clipPathD, group.x ?? 0, group.y ?? 0, 0, 0, plotW, plotH)
       renderMark(type, measured(group), ctx, scene, opts)
     } finally {
       ctx.restore()
@@ -670,6 +658,20 @@ function renderGroup(group: SceneGroup, ctx: CanvasLike, scene: SceneRoot, plotW
     return
   }
   renderMark(type, measured(group), ctx, scene, opts)
+}
+
+/** Clip to the path `d` moved by (tx, ty), or, with none, to the box (x, y, w, h). */
+function clipTo(ctx: CanvasLike, d: string | undefined, tx: number, ty: number, x: number, y: number, w: number, h: number): void {
+  ctx.beginPath()
+  if (d !== undefined) tracePath(ctx, parsePathData(d), tx, ty)
+  else ctx.rect(x, y, w, h)
+  ctx.clip()
+}
+
+/** The definition a `url(#id)` paint (or `url(#p_id)`, a radial gradient's pattern) names in the scene's defs. */
+function urlDef(p: string, defs: SceneDefs[] | undefined): SceneDef | undefined {
+  const m = /^url\(#(?:p_)?([^)]+)\)$/.exec(p)
+  return m === null ? undefined : defs?.find((d) => d.id === m[1])
 }
 
 /** Resolve a paint value; `{gradient: id}` resolves through scene defs. */
@@ -680,24 +682,11 @@ function resolvePaint(
   bbox: { x1: number; y1: number; x2: number; y2: number } | null,
 ): unknown {
   if (paint == null) return undefined
-  let def: SceneDef | undefined
-  let id: string | undefined
-  if (isGradientObject(paint)) {
-    // a gradient object (vega's own paint): its definition is a function of it
-    def = gradientDefOf(paint)
-    id = def.id
-  } else {
-    if (typeof paint === 'string') {
-      // Scene items reference gradients as `url(#gradient_N)` (matching the SVG
-      // serialization); resolve through the scene defs.
-      const mm = /^url\(#(?:p_)?([^)]+)\)$/.exec(paint)
-      if (!mm) return paint
-      id = mm[1]!
-    } else {
-      id = (paint as { gradient: string }).gradient
-    }
-    def = defs?.find((d) => d.id === id)
-  }
+  // (a gradient object, vega's own paint: its definition is a function of it; a string is a color, or a gradient referenced as
+  // `url(#gradient_N)`, matching the SVG serialization; `{gradient: id}` names its definition)
+  const def: SceneDef | undefined = isGradientObject(paint) ? gradientDefOf(paint)
+    : typeof paint === 'string' ? urlDef(paint, defs)
+    : defs?.find((d) => d.id === (paint as { gradient: string }).gradient)
   if (!def || !bbox) {
     // Dangling gradient reference (no def): pass the reference through so the
     // record matches the SVG serialization.
@@ -740,7 +729,7 @@ function resolvePaint(
   }
   for (const stop of def.colorStops) g.addColorStop(stop.offset, stop.color)
   // (the reference an svg paint writes for it: a radial gradient is reached through its pattern)
-  ;(g as unknown as { __gradId?: string }).__gradId = (def.kind === 'radial' ? 'p_' : '') + id
+  ;(g as unknown as { __gradId?: string }).__gradId = (def.kind === 'radial' ? 'p_' : '') + def.id
   return g
 }
 
@@ -779,15 +768,18 @@ function placedAt(g: SceneGroup): boolean {
  * and paths) -- or, for a line / area / trail, the bounds of the whole mark, held by its first item.
  */
 function gradientBox(it: SceneItem, mark?: SceneGroup, miter = true): Bbox | undefined {
-  if (!(isGradientPaint(it.fill) || isGradientPaint(it.stroke))) return undefined
+  if (!paintsGradient(it)) return undefined
   const b = mark ? boundTypedMark(new Bounds(), mark) : boundLeaf(new Bounds(), it, miter)
-  return b.empty() ? undefined : { x1: b.x1, y1: b.y1, x2: b.x2, y2: b.y2 }
+  return boxOf(b)
 }
+
+/** A box of bounds: none when they are empty. */
+const boxOf = (b: Bounds): Bbox | undefined => (b.empty() ? undefined : { x1: b.x1, y1: b.y1, x2: b.x2, y2: b.y2 })
 
 /** The bounds of a group item in its own frame (its origin where its content starts): what a gradient on its box is laid over. */
 function groupGradientBox(group: SceneGroup): Bbox | undefined {
   const b = boundLeaf(new Bounds(), { ...group, x: 0, y: 0 } as unknown as SceneItem, true)
-  return b.empty() ? undefined : { x1: b.x1, y1: b.y1, x2: b.x2, y2: b.y2 }
+  return boxOf(b)
 }
 
 /**
@@ -798,7 +790,7 @@ function groupGradientBox(group: SceneGroup): Bbox | undefined {
  * leaf, whose gradient is laid in its turned frame, it comes back out.
  */
 function leafGradientBox(it: SceneItem, bake = 0): Bbox | undefined {
-  if (!(isGradientPaint(it.fill) || isGradientPaint(it.stroke))) return undefined
+  if (!paintsGradient(it)) return undefined
   const own = (it as unknown as Record<string, unknown>)._itemBounds as Bbox | undefined
   if (own !== undefined) {
     const x = it.x ?? 0
@@ -810,9 +802,8 @@ function leafGradientBox(it: SceneItem, bake = 0): Bbox | undefined {
     : it.path == null && it.text == null && it.shape == null ? boundLeaf(new Bounds(), { ...it, _kind: 'rule' } as SceneItem, false, 'rule')
     : part === 'symbol' ? boundLeaf(new Bounds(), it, true, 'symbol')
     : boundLeaf(new Bounds(), it, true)
-  if (b.empty()) return undefined
-  if (bake && itemAngle(it)) b.translate(-bake, -bake)
-  return { x1: b.x1, y1: b.y1, x2: b.x2, y2: b.y2 }
+  if (bake && itemAngle(it) && !b.empty()) b.translate(-bake, -bake)
+  return boxOf(b)
 }
 
 /** A legend's strip or band, a rect item (drawn as the path of its box at its position): its box and its stroke, no miter. */
@@ -870,47 +861,60 @@ function paintPath(
   if (opacity === 0) return
   const fill = op === 'stroke' ? undefined : it.fill
   const stroke = op === 'fill' ? undefined : it.stroke
-  const isGradient = (p: unknown): boolean =>
-    (typeof p === 'string' && p.startsWith('url(#')) || (p != null && typeof p === 'object' && 'gradient' in (p as object))
   // Gradient resolution is the only consumer of the bbox; skip the segment walk
   // for the common solid-paint case (thousands of symbols per frame).
-  const bb = bbox ?? (isGradient(fill) || isGradient(stroke) ? segsBbox(typeof segs === 'function' ? segs() : segs) : null)
+  const bb = bbox ?? (isGradientPaint(fill) || isGradientPaint(stroke) ? segsBbox(typeof segs === 'function' ? segs() : segs) : null)
   const rec = it as unknown as Record<string, unknown>
   if (rec.blend != null) ctx.globalCompositeOperation = String(rec.blend)
   // (vega's canvas draws a paint only when it is truthy: an empty string is none, while its SVG writes the attribute)
-  if (isPaint(fill)) {
-    const a = opacity * (it.fillOpacity == null ? 1 : (it.fillOpacity as number))
-    if (a > 0) {
-      ctx.globalAlpha = a
-      const paint = resolvePaint(fill, ctx, defs, bb)
-      // Dangling references and non-string paints serialize as their string form.
-      ctx.fillStyle = (paint !== undefined ? paint : String(fill)) as string
-      if (path === undefined) ctx.fill()
-      else ctx.fill(path)
-    }
+  if (isPaint(fill) && fillWith(ctx, it, fill, opacity, defs, bb)) {
+    if (path === undefined) ctx.fill()
+    else ctx.fill(path)
   }
-  if (isPaint(stroke)) {
-    const lw = it.strokeWidth != null ? (it.strokeWidth as number) : 1
-    const a = opacity * (it.strokeOpacity == null ? 1 : (it.strokeOpacity as number))
-    if (lw > 0 && a > 0) {
-      ctx.globalAlpha = a
-      const paint = resolvePaint(stroke, ctx, defs, bb)
-      if (paint !== undefined) ctx.strokeStyle = paint
-      ctx.lineWidth = lw
-      ctx.lineCap = it.strokeCap || 'butt'
-      ctx.lineJoin = it.strokeJoin || 'miter'
-      ctx.miterLimit = it.strokeMiterLimit != null ? it.strokeMiterLimit : 4
-      ctx.setLineDash((it.strokeDash as number[] | undefined) ?? [])
-      if (ctx.lineDashOffset !== undefined || it.strokeDashOffset != null) ctx.lineDashOffset = it.strokeDashOffset || 0
-      if (path === undefined) ctx.stroke()
-      else ctx.stroke(path)
-      ctx.setLineDash([])
-    }
+  if (isPaint(stroke) && strokeWith(ctx, it, stroke, opacity, defs, bb)) {
+    if (path === undefined) ctx.stroke()
+    else ctx.stroke(path)
+    ctx.setLineDash([])
   }
   if (rec.blend != null) ctx.globalCompositeOperation = 'source-over'
   ctx.globalAlpha = 1
 }
 
+
+/**
+ * Set the alpha and style an item's fill paints with (dangling references and non-string paints as their string form); false, with
+ * nothing set, when it paints nothing (no alpha). Both the path and the text painters fill so.
+ */
+function fillWith(ctx: CanvasLike, it: SceneItem, fill: unknown, opacity: number, defs: SceneDefs[] | undefined, box: Bbox | null): boolean {
+  const a = opacity * (it.fillOpacity == null ? 1 : (it.fillOpacity as number))
+  if (!(a > 0)) return false
+  ctx.globalAlpha = a
+  const paint = resolvePaint(fill as Parameters<typeof resolvePaint>[0], ctx, defs, box)
+  ctx.fillStyle = (paint !== undefined ? paint : String(fill)) as string
+  return true
+}
+
+/** The same for a stroke: its alpha, style and line style; false when it paints nothing (no width or no alpha). */
+function strokeWith(ctx: CanvasLike, it: SceneItem, stroke: unknown, opacity: number, defs: SceneDefs[] | undefined, box: Bbox | null): boolean {
+  const lw = it.strokeWidth != null ? (it.strokeWidth as number) : 1
+  const a = opacity * (it.strokeOpacity == null ? 1 : (it.strokeOpacity as number))
+  if (!(lw > 0 && a > 0)) return false
+  ctx.globalAlpha = a
+  const paint = resolvePaint(stroke as Parameters<typeof resolvePaint>[0], ctx, defs, box)
+  if (paint !== undefined) ctx.strokeStyle = paint
+  lineStyle(ctx, it, lw)
+  return true
+}
+
+/** An item's line style, as both the path and the text painters set it before a stroke. */
+function lineStyle(ctx: CanvasLike, it: SceneItem, lw: number): void {
+  ctx.lineWidth = lw
+  ctx.lineCap = it.strokeCap || 'butt'
+  ctx.lineJoin = it.strokeJoin || 'miter'
+  ctx.miterLimit = it.strokeMiterLimit != null ? it.strokeMiterLimit : 4
+  ctx.setLineDash((it.strokeDash as number[] | undefined) ?? [])
+  if (ctx.lineDashOffset !== undefined || it.strokeDashOffset != null) ctx.lineDashOffset = it.strokeDashOffset || 0
+}
 
 const itemAngle = (it: SceneItem): number | undefined => (it as Record<string, unknown>).angle as number | undefined
 
@@ -926,9 +930,7 @@ function paintsPattern(p: unknown, defs: SceneDefs[] | undefined): boolean {
   let def: SceneDef | undefined
   if (isGradientObject(p)) def = gradientDefOf(p)
   else if (typeof p === 'string') {
-    const m = /^url\(#(?:p_)?([^)]+)\)$/.exec(p)
-    if (m === null) return false
-    def = defs?.find((d) => d.id === m[1])
+    def = urlDef(p, defs)
   }
   if (def === undefined || def.kind === 'radial' || (def.x1 == null && def.y1 == null && def.x2 == null && def.y2 == null)) return false
   return (def.x1 ?? 0) !== (def.x2 ?? 1) && (def.y1 ?? 0) !== (def.y2 ?? 0)
@@ -937,15 +939,36 @@ function paintsPattern(p: unknown, defs: SceneDefs[] | undefined): boolean {
 /**
  * Build the path of a symbol of `shape` and radius `r` at (x, y), turned by `angle` degrees, at full precision, as vega's canvas draws a
  * symbol: a circle as one full-turn arc about the item's origin (the same curve as two half turns, rasterized a pixel or two
- * differently by WebKit), any other shape from its own segments. Returns the segments the paint reads.
+ * differently by WebKit and Firefox), any other shape from its own segments. Returns the segments the paint reads. `inFrame`: any
+ * shape is built in the item's frame, and a circle of no radius is its segments' lone point. `plain`: neither paint is a gradient.
  */
-function traceSymbol(ctx: CanvasLike, shape: string | undefined, r: number, x: number, y: number, angle: number): PathSeg[] {
-  const segs = symbolSegs(shape, r)
-  if (shape == null || shape === 'circle') buildInItemFrame(ctx, x, y, angle, 1, 1, () => { ctx.moveTo(r, 0); ctx.arc(0, 0, r, 0, 2 * Math.PI, false) })
-  else if (angle) buildInItemFrame(ctx, x, y, angle, 1, 1, () => tracePath(ctx, segs))
-  else { ctx.beginPath(); tracePath(ctx, segs, x, y) }
+function traceSymbol(ctx: CanvasLike, shape: string | undefined, r: number, x: number, y: number, angle: number, inFrame?: boolean, plain?: boolean): PathSeg[] {
+  const arc = (shape == null || shape === 'circle') && (r > 0 || !inFrame)
+  // (an arc-drawn circle's segments are read only for a gradient's box)
+  const segs = arc && plain ? NO_SEGS : symbolSegs(shape, r)
+  if (arc) buildInItemFrame(ctx, x, y, angle, 1, 1, r)
+  else traceSegs(ctx, segs, x, y, angle, inFrame)
   return segs
 }
+
+/** Trace `segs` at (x, y): built in the frame turned by `angle` when it turns, or when `inFrame`; else moved there. */
+function traceSegs(ctx: CanvasLike, segs: PathSeg[], x: number, y: number, angle: number, inFrame?: boolean): void {
+  if (angle || inFrame) buildInItemFrame(ctx, x, y, angle, 1, 1, segs)
+  else { ctx.beginPath(); tracePath(ctx, segs, x, y) }
+}
+
+/**
+ * Draw and paint one symbol item (`traceSymbol`; vega's canvas draws it at `item.x || 0`, `item.y || 0`: a NaN or missing position is
+ * 0). `inFrame`, `plain`: see `traceSymbol` (the caller knows no paint is a gradient: no gradient box is looked for).
+ */
+function paintSymbol(ctx: CanvasLike, it: SceneItem, defs: SceneDefs[] | undefined, inFrame?: boolean, plain?: boolean): void {
+  const rec = it as Record<string, unknown>
+  paintPath(ctx, traceSymbol(ctx, rec.shape as string | undefined, radiusOfSize(it), it.x || 0, it.y || 0, (rec.angle as number) || 0, inFrame, plain), it,
+    defs, 'auto', plain ? undefined : gradientBox(it))
+}
+
+/** A symbol item's radius, from its size (an area). */
+const radiusOfSize = (it: SceneItem): number => Math.sqrt((it.size as number) ?? SYMBOL_DEFAULT_SIZE) / 2
 
 function renderLeafItem(it: SceneItem, ctx: CanvasLike, scene: SceneRoot, box?: Bbox, bake = 0, frame?: Frame): void {
   const defs = scene.defs
@@ -984,19 +1007,14 @@ function renderLeafItem(it: SceneItem, ctx: CanvasLike, scene: SceneRoot, box?: 
     const clip = (it as unknown as Record<string, unknown>)._clip as { x?: number; y?: number; w: number; h: number } | undefined
     if (clip) {
       ctx.save()
-      ctx.beginPath()
-      ctx.rect(clip.x ?? 0, clip.y ?? 0, clip.w, clip.h)
-      ctx.clip()
+      clipTo(ctx, undefined, 0, 0, clip.x ?? 0, clip.y ?? 0, clip.w, clip.h)
     }
     try {
       if (symbolRadius !== undefined) {
         traceSymbol(ctx, rec._symbolShape as string | undefined, symbolRadius, tx, ty, itemAngle(it) ?? 0)
-      } else if (itemAngle(it)) {
-        // the SVG element carries translate(x,y) rotate(angle): build in that frame
-        buildInItemFrame(ctx, tx, ty, itemAngle(it)!, 1, 1, () => tracePath(ctx, segs))
       } else {
-        ctx.beginPath()
-        tracePath(ctx, segs, tx, ty)
+        // (turned, the SVG element carries translate(x,y) rotate(angle): built in that frame)
+        traceSegs(ctx, segs, tx, ty, itemAngle(it) || 0)
       }
       paintPath(ctx, segs, it, defs, 'auto', box ?? leafGradientBox(it))
     } finally {
@@ -1010,7 +1028,7 @@ function renderLeafItem(it: SceneItem, ctx: CanvasLike, scene: SceneRoot, box?: 
   if (it.shape != null && it.radius != null) {
     const segs = leafCircleSegs(it.radius)
     if (itemAngle(it)) {
-      buildInItemFrame(ctx, it.x ?? 0, it.y ?? 0, itemAngle(it)!, 1, 1, () => tracePath(ctx, segs))
+      traceSegs(ctx, segs, it.x ?? 0, it.y ?? 0, itemAngle(it)!)
       paintPath(ctx, segs, it, defs, 'auto')
       return
     }
@@ -1031,15 +1049,19 @@ function renderLeafItem(it: SceneItem, ctx: CanvasLike, scene: SceneRoot, box?: 
     return
   }
   // Line items (rules)
+  if (it.stroke != null) paintRule(ctx, it, defs, leafGradientBox(it))
+}
+
+/** A rule item: the line from (x, y) to (x2, y2) (a missing end is its start), stroked; `box`: what a gradient is laid over. */
+function paintRule(ctx: CanvasLike, it: SceneItem, defs: SceneDefs[] | undefined, box: Bbox | undefined): void {
   const x = it.x ?? 0
   const y = it.y ?? 0
   const x2 = it.x2 ?? x
   const y2 = it.y2 ?? y
-  if (it.stroke == null) return
   ctx.beginPath()
   ctx.moveTo(x, y)
   ctx.lineTo(x2, y2)
-  paintPath(ctx, [{ cmd: 'M', x, y }, { cmd: 'L', x: x2, y: y2 }] as PathSeg[], it, defs, 'stroke', leafGradientBox(it))
+  paintPath(ctx, [{ cmd: 'M', x, y }, { cmd: 'L', x: x2, y: y2 }] as PathSeg[], it, defs, 'stroke', box)
 }
 
 /**
@@ -1059,14 +1081,6 @@ function leafCircleSegs(r: number): PathSeg[] {
     { cmd: 'A', rx: v, ry: v, rot: 0, large: 1, sweep: 1, x: -v + 0, y: 0 },
     { cmd: 'A', rx: v, ry: v, rot: 0, large: 1, sweep: 1, x: v, y: 0 },
   ]
-}
-
-/** Paint for arc-drawn symbols (bbox computed analytically). */
-function paintPathArc(ctx: CanvasLike, it: SceneItem, defs: SceneDefs[] | undefined): void {
-  const cx = it.x ?? 0
-  const cy = it.y ?? 0
-  const r = it.radius ?? 0
-  paintPath(ctx, [], it, defs, 'auto', { x1: cx - r, y1: cy - r, x2: cx + r, y2: cy + r })
 }
 
 /**
@@ -1104,38 +1118,17 @@ function renderTextItem(it: SceneItem, ctx: CanvasLike, defs: SceneDefs[] | unde
     for (let i = 0; i < d.lines.length; i++) {
       const str = d.lines[i]!
       const ly = i === 0 ? y : y + i * d.lineHeight
-      if (fillOk) {
-        const a = opacity * (it.fillOpacity == null ? 1 : (it.fillOpacity as number))
-        if (a > 0) {
-          ctx.globalAlpha = a
-          const paint = resolvePaint(it.fill, ctx, defs, box)
-          ctx.fillStyle = (paint !== undefined ? paint : String(it.fill)) as string
-          // No fourth (maxWidth) argument: a real CanvasRenderingContext2D coerces
-          // `false` to 0 and can suppress the glyphs.
-          ctx.fillText(str, x, ly)
-        }
-      }
-      if (strokeOk && ctx.strokeText) {
-        const lw = it.strokeWidth != null ? (it.strokeWidth as number) : 1
-        const a = opacity * (it.strokeOpacity == null ? 1 : (it.strokeOpacity as number))
-        if (lw > 0 && a > 0) {
-          ctx.globalAlpha = a
-          const paint = resolvePaint(it.stroke, ctx, defs, box)
-          if (paint !== undefined) ctx.strokeStyle = paint
-          ctx.lineWidth = lw
-          ctx.lineCap = it.strokeCap || 'butt'
-          ctx.lineJoin = it.strokeJoin || 'miter'
-          ctx.miterLimit = it.strokeMiterLimit != null ? it.strokeMiterLimit : 4
-          ctx.setLineDash((it.strokeDash as number[] | undefined) ?? [])
-          if (ctx.lineDashOffset !== undefined || it.strokeDashOffset != null) ctx.lineDashOffset = it.strokeDashOffset || 0
-          ctx.strokeText(str, x, ly)
-        }
-      }
+      // No fourth (maxWidth) argument: a real CanvasRenderingContext2D coerces `false` to 0 and can suppress the glyphs.
+      if (fillOk && fillWith(ctx, it, it.fill, opacity, defs, box)) ctx.fillText(str, x, ly)
+      if (strokeOk && ctx.strokeText && strokeWith(ctx, it, it.stroke, opacity, defs, box)) ctx.strokeText(str, x, ly)
     }
   } finally {
     ctx.restore()
   }
 }
+
+/** Whether an item's fill or stroke is a gradient. */
+const paintsGradient = (it: SceneItem): boolean => isGradientPaint(it.fill) || isGradientPaint(it.stroke)
 
 function isGradientPaint(p: unknown): boolean {
   return (typeof p === 'string' && p.startsWith('url(#'))
@@ -1146,28 +1139,47 @@ function isGradientPaint(p: unknown): boolean {
  * Build a path in an item's own frame the way vega's mark `draw` does: translate to
  * (x, y), rotate by `angle`, scale (path marks), build, and let the transform go
  * BEFORE the caller fills/strokes (a canvas path is stored in device space, so the
- * stroke width is not rotated or scaled).
+ * stroke width is not rotated or scaled). `build`: what builds the path, as a function, as segments to trace, or as a circle's
+ * radius (no closure per item for the commonest two).
  */
-function buildInItemFrame(ctx: CanvasLike, x: number, y: number, angle: number, sx: number, sy: number, build: () => void): void {
+function buildInItemFrame(ctx: CanvasLike, x: number, y: number, angle: number, sx: number, sy: number, build: (() => void) | PathSeg[] | number): void {
   ctx.save()
   try {
     ctx.translate(x, y)
     if (angle) ctx.rotate((angle * Math.PI) / 180)
     if (sx !== 1 || sy !== 1) ctx.scale(sx, sy)
     ctx.beginPath()
-    build()
+    // (segments are traced at the origin; a number is a circle's radius: one full-turn arc about the origin)
+    if (typeof build === 'number') { ctx.moveTo(build, 0); ctx.arc(0, 0, build, 0, 2 * Math.PI, false) }
+    else if (Array.isArray(build)) tracePath(ctx, build)
+    else build()
   } finally {
     ctx.restore()
   }
 }
 
-function symbolPaintKey(it: SceneItem): string {
-  const rec = it as Record<string, unknown>
-  return [
-    rec.shape ?? 'circle', it.size, it.fill, it.stroke, it.strokeWidth,
-    rec.angle, rec.opacity, rec.fillOpacity, rec.strokeOpacity, rec.strokeDash, it.strokeCap, it.strokeJoin, it.strokeDashOffset, it.strokeMiterLimit, rec.blend,
-  ].map((v) => (v == null ? '' : Array.isArray(v) ? v.join(',') : String(v))).join('|')
+/**
+ * Whether `b` may join a batched run whose items are like `a`: the same shape (none is a circle), size and paint. A field is compared
+ * as its text in a run key would be (none as nothing, an array as its items joined by commas, anything else as its string), the text
+ * written only when the two values are not the same value, two numbers, or two arrays of the same items.
+ */
+function sameRun(a: SceneItem, b: SceneItem): boolean {
+  const ra = a as Record<string, unknown>
+  const rb = b as Record<string, unknown>
+  return alike(a.size, b.size) && alike(a.fill, b.fill) && alike(ra.shape ?? 'circle', rb.shape ?? 'circle') && alike(a.stroke, b.stroke)
+    && alike(a.strokeWidth, b.strokeWidth) && alike(ra.angle, rb.angle) && alike(ra.opacity, rb.opacity) && alike(ra.fillOpacity, rb.fillOpacity)
+    && alike(ra.strokeOpacity, rb.strokeOpacity) && alike(ra.strokeDash, rb.strokeDash) && alike(a.strokeCap, b.strokeCap)
+    && alike(a.strokeJoin, b.strokeJoin) && alike(a.strokeDashOffset, b.strokeDashOffset) && alike(a.strokeMiterLimit, b.strokeMiterLimit)
+    && alike(ra.blend, rb.blend)
 }
+
+/** Two run-key fields that read the same (`sameRun`; an array's string is its items joined by commas). */
+const alike = (u: unknown, v: unknown): boolean => u === v
+  || (typeof u === 'number' && typeof v === 'number' ? u !== u && v !== v
+    : (Array.isArray(u) && Array.isArray(v) && u.length === v.length && u.every((x, i) => x === v[i])) || String(u ?? '') === String(v ?? ''))
+
+/** No segments: what a painter that reads none is given. */
+const NO_SEGS: PathSeg[] = []
 
 /** A path object a run of symbols can be assembled in (`Path2D`). */
 interface RunPath extends PathSink {
@@ -1196,39 +1208,32 @@ function runPath(ctx: CanvasLike): RunPath | null {
  * repaint is one fill/stroke per run instead of one per item.
  */
 function renderSymbolRuns(items: SceneItem[], ctx: CanvasLike, defs: SceneDefs[] | undefined): void {
-  let run: SceneItem[] = []
-  let key = ''
-  const paintEach = (its: SceneItem[]): void => {
-    for (const it of its) {
-      const x = it.x || 0
-      const y = it.y || 0
-      const r = Math.sqrt((it.size as number) ?? SYMBOL_DEFAULT_SIZE) / 2
-      const segs = symbolSegs((it as Record<string, unknown>).shape as string | undefined, r)
-      buildInItemFrame(ctx, x, y, ((it as Record<string, unknown>).angle as number) || 0, 1, 1, () => tracePath(ctx, segs))
-      paintPath(ctx, segs, it, defs, 'auto', gradientBox(it))
-    }
+  // (`its[from, to)` each in its own frame; `plain`: no paint of theirs is a gradient)
+  const paintEach = (its: readonly SceneItem[], plain: boolean, from = 0, to = its.length): void => {
+    for (let k = from; k < to; k++) paintSymbol(ctx, its[k]!, defs, true, plain)
   }
-  /** `its`, items of one paint, as one path and one fill / stroke. */
-  const paintAsOne = (its: SceneItem[]): void => {
-    const first = its[0]!
+  /** `its[from, to)`, items of one paint, as one path and one fill / stroke. */
+  const paintAsOne = (its: readonly SceneItem[], from = 0, to = its.length): void => {
+    const first = its[from]!
     const shape0 = (first as Record<string, unknown>).shape as string | undefined
-    const radiusOf = (it: SceneItem): number => Math.sqrt((it.size as number) ?? SYMBOL_DEFAULT_SIZE) / 2
-    const closed = shape0 != null && shape0 !== 'circle' && symbolSegs(shape0, radiusOf(first)).some((sg) => sg.cmd === 'Z' || sg.cmd === 'z')
+    const closed = shape0 != null && shape0 !== 'circle' && symbolSegs(shape0, radiusOfSize(first)).some((sg) => sg.cmd === 'Z')
     const whole = closed ? runPath(ctx) : null
     if (whole !== null) {
-      for (const it of its) {
+      for (let k = from; k < to; k++) {
+        const it = its[k]!
         const one = runPath(ctx)!
-        tracePath(one, symbolSegs(shape0, radiusOf(it)), it.x || 0, it.y || 0)
+        tracePath(one, symbolSegs(shape0, radiusOfSize(it)), it.x || 0, it.y || 0)
         whole.addPath(one)
       }
       paintPath(ctx, [], first, defs, 'auto', undefined, whole)
       return
     }
     ctx.beginPath()
-    for (const it of its) {
+    for (let k = from; k < to; k++) {
+      const it = its[k]!
       const x = it.x || 0
       const y = it.y || 0
-      const r = radiusOf(it)
+      const r = radiusOfSize(it)
       const shape = (it as Record<string, unknown>).shape as string | undefined
       if (shape == null || shape === 'circle') {
         ctx.moveTo(x + r, y)
@@ -1239,64 +1244,55 @@ function renderSymbolRuns(items: SceneItem[], ctx: CanvasLike, defs: SceneDefs[]
     }
     paintPath(ctx, [], first, defs, 'auto')
   }
-  const flush = (): void => {
-    if (!run.length) return
-    const its = run
-    run = []
-    const first = its[0]!
+  // (the runs `items[from, to)`: consecutive items alike in shape, size and paint, `sameRun`)
+  for (let from = 0, to = 1; from < items.length; to++) {
+    if (to < items.length && sameRun(items[from]!, items[to]!)) continue
+    const first = items[from]!
+    let own = !!first.angle
+    for (let k = from; k < to && !own; k++) own = paintsGradient(items[k]!)
     // (one path per run only where it paints what one path per item paints: an opaque, unblended run that fills or strokes, not
-    // both -- render.ts `batchablePaint`, as the SVG batches; a run shares its paint key, so its first item speaks for it. A run
-    // that is not, goes in stretches of items whose ink is apart, one path a stretch, in order: overlap-batch.ts `ordered`)
-    if (first.angle || its.some((it) => isGradientPaint(it.fill) || isGradientPaint(it.stroke))) paintEach(its)
-    else if (batchablePaint(first)) paintAsOne(its)
+    // both -- render.ts `batchablePaint`, as the SVG batches; a run shares its paint, so its first item speaks for it. A run that
+    // is not, goes in stretches of items whose ink is apart, one path a stretch, in order: overlap-batch.ts `ordered`. A run of one
+    // is its item, as a stretch of one is, and a run of two one stretch when the two are apart, else each alone, without a grid)
+    if (own) paintEach(items, false, from, to)
+    else if (batchablePaint(first)) paintAsOne(items, from, to)
+    else if (to - from < 2) paintEach(items, true, from, to)
     else {
-      let layers = new SymbolLayers(undefined, true)
-      let from = 0
-      for (let i = 0; i <= its.length; i++) {
-        if (i < its.length && layers.add(its[i]!) >= 0) continue
+      let ls = new SymbolLayers(undefined, true)
+      let start = from
+      for (let i = from; i <= to; i++) {
+        if (i < to && ls.add(items[i]!) >= 0) continue
         // (the layers of the items so far, in order; then a symbol the layers cannot hold -- its ink unbounded, or too large for the
         // grid -- alone where it stands)
         const byLayer: SceneItem[][] = []
-        layers.layerOf.forEach((l, k) => (byLayer[l] ??= []).push(its[from + k]!))
+        ls.layerOf.forEach((l, k) => (byLayer[l] ??= []).push(items[start + k]!))
         for (const layer of byLayer) {
           if (layer.length > 1) paintAsOne(layer)
-          else paintEach(layer)
+          else paintEach(layer, true)
         }
-        if (i < its.length) paintEach([its[i]!])
-        layers = new SymbolLayers(undefined, true)
-        from = i + 1
+        if (i < to) paintEach(items, true, i, i + 1)
+        ls = new SymbolLayers(undefined, true)
+        start = i + 1
       }
     }
+    from = to
   }
-  for (const it of items) {
-    const k = symbolPaintKey(it)
-    if (run.length && k !== key) flush()
-    key = k
-    run.push(it)
-  }
-  flush()
 }
 
 function renderMark(type: string, group: SceneGroup, ctx: CanvasLike, scene: SceneRoot, opts: RenderCanvasOptions = {}): void {
   const defs = scene.defs
   switch (type) {
-    case 'line': {
-      const geometry = lineGeometry(group.items ?? [])
-      if (geometry === null || geometry.empty) return
-      ctx.beginPath()
-      drawCurveExact(geometry, ctx)
-      // vega draws a line mark from its first item with the full fill + stroke
-      // paint (closed lines can be filled); stroke width defaults to 2 with a stroke.
-      const first = { ...group.items![0]!, strokeWidth: lineStrokeWidth(group.items![0]!) ?? group.items![0]!.strokeWidth } as SceneItem
-      paintPath(ctx, () => curveExactSegs(geometry), first, defs, 'auto', gradientBox(first, group))
-      return
-    }
+    case 'line':
     case 'area': {
-      const geometry = areaGeometry(group.items ?? [])
+      const geometry = (type === 'line' ? lineGeometry : areaGeometry)(group.items ?? [])
       if (geometry === null || geometry.empty) return
       ctx.beginPath()
       drawCurveExact(geometry, ctx)
-      paintPath(ctx, () => curveExactSegs(geometry), group.items![0]!, defs, 'auto', gradientBox(group.items![0]!, group))
+      // vega draws a line or area mark from its first item with the full fill + stroke paint (closed lines can be filled); a line's
+      // stroke width defaults to 2 with a stroke
+      const it0 = group.items![0]!
+      const first = type === 'line' ? { ...it0, strokeWidth: lineStrokeWidth(it0) ?? it0.strokeWidth } as SceneItem : it0
+      paintPath(ctx, () => curveExactSegs(geometry), first, defs, 'auto', gradientBox(first, group))
       return
     }
     case 'symbol': {
@@ -1304,26 +1300,19 @@ function renderMark(type: string, group: SceneGroup, ctx: CanvasLike, scene: Sce
       if (opts.batchSymbols !== false && items.length >= 256) {
         renderSymbolRuns(items, ctx, defs)
       } else {
-        for (const it of items) {
-          // vega's canvas draws a symbol at `item.x || 0`, `item.y || 0`: a NaN or missing position is 0
-          const x = it.x || 0
-          const y = it.y || 0
-          const size = (it.size as number) ?? SYMBOL_DEFAULT_SIZE
-          const r = Math.sqrt(size) / 2
-          const shape = (it as Record<string, unknown>).shape as string | undefined
-          const segs = traceSymbol(ctx, shape, r, x, y, ((it as Record<string, unknown>).angle as number) || 0)
-          paintPath(ctx, segs, it, defs, 'auto', gradientBox(it))
-        }
+        for (const it of items) paintSymbol(ctx, it, defs)
       }
       return
     }
     case 'circle': {
       for (const it of paintOrder(group.items ?? [])) {
         if (it.x == null || it.y == null) continue
-        const r = it.radius != null ? it.radius : Math.sqrt((it.size as number) ?? SYMBOL_DEFAULT_SIZE) / 2
+        const { x, y } = it
+        const r = it.radius != null ? it.radius : radiusOfSize(it)
         ctx.beginPath()
-        ctx.arc(it.x, it.y, r, 0, 2 * Math.PI, false)
-        paintPathArc(ctx, { ...it, radius: r }, defs)
+        ctx.arc(x, y, r, 0, 2 * Math.PI, false)
+        // (its box, for a gradient, from its centre and radius)
+        paintPath(ctx, [], it, defs, 'auto', { x1: x - r, y1: y - r, x2: x + r, y2: y + r })
       }
       return
     }
@@ -1340,16 +1329,8 @@ function renderMark(type: string, group: SceneGroup, ctx: CanvasLike, scene: Sce
     }
     case 'rule': {
       for (const it of paintOrder(group.items ?? [])) {
-        if (it.stroke == null) continue
-        const x = it.x ?? 0
-        const y = it.y ?? 0
-        const x2 = it.x2 ?? x
-        const y2 = it.y2 ?? y
-        ctx.beginPath()
-        ctx.moveTo(x, y)
-        ctx.lineTo(x2, y2)
         // (a gradient is laid over the item's bounds, the stroke width included, as vega's canvas does)
-        paintPath(ctx, [{ cmd: 'M', x, y }, { cmd: 'L', x: x2, y: y2 }] as PathSeg[], it, defs, 'stroke', gradientBox(it))
+        if (it.stroke != null) paintRule(ctx, it, defs, gradientBox(it))
       }
       return
     }
@@ -1402,7 +1383,7 @@ function renderMark(type: string, group: SceneGroup, ctx: CanvasLike, scene: Sce
         const sx = (rec.scaleX as number) || 1
         const sy = (rec.scaleY as number) || 1
         const segs = parsePathData(it.path)
-        buildInItemFrame(ctx, it.x || 0, it.y || 0, angle, sx, sy, () => tracePath(ctx, segs))
+        buildInItemFrame(ctx, it.x || 0, it.y || 0, angle, sx, sy, segs)
         paintPath(ctx, segs, it, defs, 'auto', gradientBox(it))
       }
       return
