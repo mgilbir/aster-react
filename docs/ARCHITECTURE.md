@@ -471,7 +471,7 @@ the compiler's size, and since 2026-12-01 a browser build loads it on demand, th
   slot throws (`[aster/vl] the Vega-Lite check is not loaded, so no Vega-Lite spec is compiled`), so a missed load refuses the spec and
   never compiles one unchecked. What the compile itself needs of the check's helpers (a `timeUnit`'s reading, the refusal helpers) is
   `validate-base.ts`, in every build.
-- **Two entries.** `@aster-charts/vl` imports `part-check.ts`, which fills the slot: `compile` works synchronously wherever it is imported.
+- **Two entries.** `@aster-charts/vl` imports `part-check.ts`, which fills the slot (`makeCheck` of `check-impl.ts`): `compile` works synchronously wherever it is imported.
   `@aster-charts/vl/internal` (internal), which `@aster-charts/react/vl` imports, resolves under the `browser` condition to `lean.ts`,
   the compiler with the slot empty and `loadVlCheck()` to fill it, and anywhere else to `lean-full.ts`, which fills it.
 - **The wait.** `@aster-charts/react/vl` registers the compiler with its check's loader (`vl-registry.ts`). Before a shell compiles a
@@ -481,9 +481,16 @@ the compiler's size, and since 2026-12-01 a browser build loads it on demand, th
   and the worker stream hook wait this way; `useChartWorker`'s fallback without a Worker, and the worker entry, load it before they
   handle the request (`handleWorkerMessageWithAddons`). A failed import is the chart's error.
 - **No wait.** `import '@aster-charts/react/vl/all'` instead of `/vl` bundles the check up front (`@aster-charts/vl/internal/all`), and
-  `preloadParts(['vlcheck'])` (or `preloadParts()`) fetches it ahead of time. `@aster-charts/react/all` stays the engine's parts: it
-  does not bring the Vega-Lite check into a Vega-only app. The synchronous calls (`renderChartToStaticMarkup`, `hydrateChart`, `compile`
-  of `@aster-charts/react/vl`) need the check loaded in a browser build, as they need the add-ons, and throw the error above otherwise.
+  `preloadParts(['vlcheck'])` (or `preloadParts()`) fetches it ahead of time; `import '@aster-charts/react/vl'` itself starts the fetch.
+  `@aster-charts/react/all` stays the engine's parts: it does not bring the Vega-Lite check into a Vega-only app.
+- **Synchronous routes.** `compile` and `normalizeChartSpec` of `@aster-charts/react/vl` reach the check through
+  `@aster-charts/vl/internal/compile` (`compile-full.ts`), a module with no effect of its own that puts the check in its slot the first
+  time they run: synchronous in every build, and the check in the bundle only of an app that calls them. `renderChartToStaticMarkup`
+  and `hydrateChart` need the check loaded in a browser build (a documented breaking change, 2026-12) and throw the error above
+  otherwise.
+- **No shared chunk.** The check (`check-impl.ts`: validate.ts, schema.ts, the table) imports nothing of the compiler: what it uses of the
+  compiler's modules (`VLCompileError`, `isObj`, the refusal helpers, `suggest`, ...) is handed to `makeCheck` when it is installed
+  (`check-shared.ts`). Imported, every module the two share would be split into a third chunk an app fetches up front as one more file.
 - Tests: `packages/react/src/Chart.lean-vl.test.tsx` (the browser variants: one wait for the check and the parts, one compile, the
   same chart and the same refusals as the full compiler, a failed import, `preloadParts`, `/vl/all`, the worker paths);
   `parts-needed.test.ts` and its gallery twin (the check is named for every Vega-Lite spec, which the compiler reads it for, and for

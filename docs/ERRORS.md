@@ -550,7 +550,7 @@ with the change that adds it.
 | `[aster] a urlPolicy with allow/onDeny functions cannot be sent to a worker; ` | a function policy with a Worker: register hooks by name (`registerWorkerUrlPolicy`) |
 | `[aster] timeoutMs must be a finite number of milliseconds above 0; got ` | a worker deadline that is no deadline |
 | `[aster/vl] mark type not supported yet: ` | a Vega-Lite mark the compiler does not know (`VLCompileError`) |
-| `[aster/vl] the Vega-Lite check is not loaded, so no Vega-Lite spec is compiled` | in a browser build of `@aster-charts/react/vl`, a synchronous compile (`renderChartToStaticMarkup`, `hydrateChart`, `compile` of `/vl`) before the check that refuses specs has loaded; `await preloadParts(['vlcheck'])` first, or import `@aster-charts/react/vl/all` (a plain `Error`: the spec is not compiled unchecked) |
+| `[aster/vl] the Vega-Lite check is not loaded, so no Vega-Lite spec is compiled` | in a browser build of `@aster-charts/react/vl`, `hydrateChart` or `renderChartToStaticMarkup` given a Vega-Lite spec before the check that refuses specs has loaded (a breaking change of 2026-12; `compile` and `normalizeChartSpec` of `/vl` are synchronous and never throw it); import `@aster-charts/react/vl/all` instead of `/vl`, or `await preloadParts(['vlcheck'])` first (a plain `Error`: the spec is not compiled unchecked) |
 
 ## Worker errors
 

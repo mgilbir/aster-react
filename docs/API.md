@@ -41,7 +41,7 @@ Aster ships three public packages:
 | `@aster-charts/core` | `@aster-charts/core` | compile/evaluate/render a Vega spec to SVG; limits, streams, a11y tree |
 | `@aster-charts/core/…` | `/addons`, `/dom`, `/canvas`, `/png`, `/hit`, `/signals`, `/transition`, `/load`, `/geo`, `/transforms` | `/addons` says which add-ons a spec needs and loads them on demand; `/transition` interpolates between two scenes; `/png` encodes a scene as a PNG; the others are opt-in add-ons (tree-shaking boundaries) |
 | `@aster-charts/react` | `@aster-charts/react` | `<Chart>`, `useChart`, streams, SSR/hydration, worker hooks |
-| `@aster-charts/react/…` | `/lite`, `/interaction`, `/png`, `/vl`, `/vl/all`, `/all`, `/worker`, `/worker-entry`, `/ssr` | `/lite` is the SVG-only `<SvgChart>`; `/interaction` is the `interaction` capability that adds tooltips, point selection and `signal.on` streams to it; `/png` is the `png` capability that gives it `getPng`; `/vl` registers the Vega-Lite compiler (and exports `compile`, `isVegaLiteSpec`, `normalizeChartSpec`); `/vl/all` is `/vl` with the compiler's check in the bundle up front, so no Vega-Lite chart waits for it; `/all` puts every part of the engine in the app's bundle, so no chart waits for one; `/worker` has the worker registries and protocol; `/worker-entry` is a ready worker script; `/ssr` is the string/hydration pair |
+| `@aster-charts/react/…` | `/lite`, `/interaction`, `/png`, `/vl`, `/vl/all`, `/all`, `/worker`, `/worker-entry`, `/ssr` | `/lite` is the SVG-only `<SvgChart>`; `/interaction` is the `interaction` capability that adds tooltips, point selection and `signal.on` streams to it; `/png` is the `png` capability that gives it `getPng`; `/vl` registers the Vega-Lite compiler (and exports `compile`, `isVegaLiteSpec`, `normalizeChartSpec`; `compile` and `normalizeChartSpec` are synchronous in every build, and bring the compiler's check into the bundle up front); `/vl/all` is `/vl` with the compiler's check in the bundle up front, so no Vega-Lite chart waits for it; `/all` puts every part of the engine in the app's bundle, so no chart waits for one; `/worker` has the worker registries and protocol; `/worker-entry` is a ready worker script; `/ssr` is the string/hydration pair |
 | `@aster-charts/vl` | `@aster-charts/vl` | from-scratch Vega-Lite → Vega compiler |
 
 `@aster-charts/core` takes Vega specs only. Vega-Lite goes through `@aster-charts/vl` (or `@aster-charts/react/vl`).
@@ -901,15 +901,17 @@ gzip to the bundle (`<Chart>` 225.9 kB, `<Chart>` + `@aster-charts/react/vl` 367
 import (in `<Chart>`'s error state and `onError`, `useChart`'s `error`; not thrown). Vega specs need no extra import. Worker hosts must import `@aster-charts/react/vl` in the worker entry as well,
 since compilation happens there.
 
-**The Vega-Lite check loads like a part.** The compiler checks every spec before it compiles it (what Aster does not implement, then the
-Vega-Lite JSON schema's verdict), and in a browser build that check, most of the compiler's size, is not in the bundle up front: the first
-Vega-Lite chart on the page suspends while it loads, in the same wait as the parts of the engine its compiled spec needs, and then draws,
-or is refused, exactly as with the check bundled. A Vega chart never loads it. `import '@aster-charts/react/vl/all'` instead of
-`@aster-charts/react/vl` bundles the check (no Vega-Lite chart waits for it; with `@aster-charts/react/all` too, no chart waits at all),
-and `preloadParts(['vlcheck'])` fetches it ahead of time. In a browser build the synchronous calls (`renderChartToStaticMarkup`,
-`hydrateChart`, and `compile` re-exported by `@aster-charts/react/vl`) need it loaded first, and otherwise throw the error that says so
-(`[aster/vl] the Vega-Lite check is not loaded`); a server, a test runner under Node's default conditions, `@aster-charts/vl` itself and
-the worker entry always have it or load it themselves ([ADR 0011](adr/0011-engine-parts-load-on-demand-in-browser-builds.md),
+**The Vega-Lite check loads like a part (breaking, 2026-12).** The compiler checks every spec before it compiles it (what Aster does not
+implement, then the Vega-Lite JSON schema's verdict), and in a browser build that check, most of the compiler's size, is not in the
+bundle up front: importing `@aster-charts/react/vl` starts fetching it, and a Vega-Lite chart that renders before it arrives suspends,
+in the same wait as the parts of the engine its compiled spec needs, and then draws, or is refused, exactly as with the check bundled.
+A Vega chart never loads it. `compile` and `normalizeChartSpec` exported by `@aster-charts/react/vl` stay synchronous in every build (an
+app that imports either carries the check up front). In a browser build the other synchronous routes do not find the check there:
+`hydrateChart` and `renderChartToStaticMarkup` given a Vega-Lite spec throw `[aster/vl] the Vega-Lite check is not loaded, ...`, and
+`import '@aster-charts/react/all'` bundles the parts of the engine, not the check. The routes to have it there: `import
+'@aster-charts/react/vl/all'` instead of `@aster-charts/react/vl` (the check in the bundle; with `/all` too, no chart waits at all), or
+`await preloadParts(['vlcheck'])` before the first synchronous call. A server, a test runner under Node's default conditions,
+`@aster-charts/vl` itself and the worker entry always have it or load it themselves ([ADR 0011](adr/0011-engine-parts-load-on-demand-in-browser-builds.md),
 amendment of 2026-12-01).
 
 **Props.** `spec` (compared by content: an equal inline literal does no work; the one exception is a dataset's inline `values` array, which is compared by identity, so a re-created but equal rows array is a new input, which the session's row diff finds unchanged and applies as a no-op; the streaming components keep the full content comparison, so a spec rebuilt every render does not restart a stream), `data` and `dataChanges` (the rows are treated as immutable: pass a new array, or the same one with `dataChanges` naming what changed; see [Rows are treated as immutable](#rows-are-treated-as-immutable)), `width`,
@@ -1318,7 +1320,8 @@ console.log(html.includes('<svg'), svg.startsWith('<svg'))
 
 `renderChartToStaticMarkup(spec, input?)` and `hydrateChart(container, spec, input?)` (also exported from `@aster-charts/react/ssr`) accept either grammar
 (a Vega-Lite spec needs `import '@aster-charts/react/vl'`, or the call throws the error that names the missing import, and in a browser build
-its check loaded: `@aster-charts/react/vl/all` or `await preloadParts(['vlcheck'])` first) and apply `limits` like the client.
+its check loaded: `@aster-charts/react/vl/all` or `await preloadParts(['vlcheck'])` first; a breaking change of 2026-12, see
+[the Vega-Lite check](#chart)) and apply `limits` like the client.
 The `input` is a `RuntimeInput` (`HydrateChartOptions`): `width`, `height`, `data`, `limits`, ... There is no `tooltips` option: `hydrateChart` binds no
 tooltip, event loop or hit index, so it has nothing to switch on (an interactive chart is `<Chart>`).
 
