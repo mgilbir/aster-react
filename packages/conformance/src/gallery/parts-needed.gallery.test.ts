@@ -5,13 +5,16 @@
  * datasets (Vega-Lite through @aster-charts/vl, as `<Chart>` compiles it), is drawn with every part and from empty slots
  * (parts-needed.testlib.ts: evaluation, svg, canvas, picks, and the signal loop answering a user's pointer), with the gate's seeded
  * random source and frozen clock: every part the drawing reads must be named by `specNeeds`, and a drawing with just the named parts
- * must equal one with all of them.
+ * must equal one with all of them. And the Vega-Lite check (@aster-charts/vl's check-slot.ts) is named for every Vega-Lite gallery spec,
+ * which the compiler reads it for, and for no Vega one.
  */
 import { describe, expect, it } from 'vitest'
 import '@aster-charts/core/geo'
 import '@aster-charts/core/transforms'
 import { loadSpecData, TRUSTED_LOAD_OPTIONS } from '@aster-charts/core/load'
 import { compile } from '@aster-charts/vl'
+import { isVegaLiteSpec } from '@aster-charts/react'
+import { compile as compileVl, withdrawVlCheck } from '@aster-charts/vl/internal'
 import type { VgSpec } from '@aster-charts/core'
 import { checkCursor, checkLoad, checkParts } from '../parts-needed.testlib.js'
 import { BASE_URL, fileFetch, listGallery, readSpec } from './lib.js'
@@ -29,6 +32,28 @@ describe('specNeeds names every part the engine reads, over the galleries', asyn
       specs.push({ name: g.id, spec: await loadSpecData(JSON.parse(JSON.stringify(vg)) as never, { ...TRUSTED_LOAD_OPTIONS, fetch: fileFetch, baseURL: BASE_URL }) as VgSpec })
     } catch { /* a spec that does not compile or load is the static path's to report, not a case of parts */ }
   }
+
+  it('names the Vega-Lite check for every Vega-Lite gallery spec, and for no Vega one', () => {
+    const restore = withdrawVlCheck()
+    const wrong: string[] = []
+    let vlCount = 0
+    try {
+      for (const g of gallery) {
+        const src = readSpec(g)
+        const named = isVegaLiteSpec(src)
+        if (g.kind !== 'vl') {
+          if (named) wrong.push(`${g.id}: a Vega spec the shells would load the Vega-Lite check for`)
+          continue
+        }
+        vlCount++
+        let readsCheck = false
+        try { compileVl(JSON.parse(JSON.stringify(src)) as never) } catch (e) { readsCheck = /the Vega-Lite check is not loaded/.test(String((e as Error).message)) }
+        if (!readsCheck || !named) wrong.push(`${g.id}: ${readsCheck ? 'the compiler reads the check, the shells do not wait for it' : 'compiled without reading the check'}`)
+      }
+    } finally { restore() }
+    expect(wrong.slice(0, 20)).toEqual([])
+    expect(vlCount).toBeGreaterThan(300)
+  })
 
   it('covers the galleries', () => {
     expect(gallery.length).toBeGreaterThan(700)

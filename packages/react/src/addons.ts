@@ -22,7 +22,8 @@ import {
   loadAddonsFor as leanLoadAddonsFor, checkUrlData, loadAddons, loadParts, notLoaded, partLoaded, partsNotLoaded, setUpShell, specNeeds,
   type AddonName, type EnginePart, type PartOptions, type SpecNeeds,
 } from '@aster-charts/core/internal'
-import { toError } from './spec.js'
+import { normalizeSpecResult, toError, type NormalizedSpec } from './spec.js'
+import { vegaLiteCheck } from './vl-registry.js'
 
 /**
  * One promise per set of add-ons and parts: what resolves to `null` (loaded) or the error that stopped it. A load that succeeded is
@@ -109,6 +110,48 @@ export function useAddons(spec: VgSpec | null, urlData?: UrlDataMode, input?: Ad
     ? NOTHING_TO_LOAD
     : settle(addons, parts, loadCanvas, loadLoop, loadHit))
 }
+
+/**
+ * Make sure the Vega-Lite check is loaded before a Vega-Lite spec is compiled (`@aster-charts/react/vl` registers a compiler whose
+ * check a browser build loads on demand: see `VegaLiteCheck` in vl-registry.ts). Returns `null` when there is nothing to wait for, the
+ * error when its import failed (the chart's error, as for an add-on); suspends while it loads. The wait is `@aster-charts/react/vl`'s
+ * (vl-wait.ts), the `React.use` included: without it, this is a read of the registry and nothing else, so an app without Vega-Lite
+ * carries no more of it. (`use`, unlike a hook, may be called conditionally; once `/vl` has registered its wait it is called on every
+ * render, so a render React replays never skips it.) The wait also compiles the spec and loads the parts of the engine the compiled
+ * spec needs, what `useAddons` will ask for given `urlData` and `input` (or, for `<Chart>`, its props `chart`), so a chart waits once;
+ * `compileSpec` then takes that compile.
+ */
+export const useVegaLiteCheck = (spec: unknown, urlData?: UrlDataMode, input?: AddonInput | null, chart?: object): Error | null =>
+  vegaLiteCheck()?.wait?.(spec, urlData, input, chart) ?? null
+
+/** `normalizeSpecResult(spec)`, or the compile `useVegaLiteCheck`'s wait did for it. */
+export const compileSpec = (spec: unknown): NormalizedSpec => vegaLiteCheck()?.take?.(spec) ?? normalizeSpecResult(spec)
+
+/**
+ * The add-ons and parts `useAddons` would load for `spec` with these inputs (its computation, for `@aster-charts/react/vl`'s wait:
+ * vl-wait.ts), loading (the settled promise `useAddons` will meet), or `null` when there is nothing to load or the spec is refused
+ * (`useAddons` reports the refusal). Kept beside `useAddons`, which it must follow: Chart.lean-vl.test.tsx fails when a chart that
+ * waited for the check waits again.
+ */
+export function loadNeeded(spec: VgSpec, urlData: UrlDataMode | undefined, input: AddonInput | undefined): Promise<Error | null> | null {
+  let needed: SpecNeeds
+  try {
+    checkUrlData(spec, urlData)
+    const textual = nonNumericSignals(input?.signals)
+    const options: PartOptions = { urlData, limits: input?.limits === true, random: input?.random === true, ...(textual ? { signals: Object.fromEntries(textual.split('\u0001').map((n) => [n, ''])) } : {}) }
+    needed = specNeeds(spec, options)
+  } catch {
+    return null
+  }
+  const canvas = input?.canvas
+  const eventLoop = input?.eventLoop
+  const addons = notLoaded(needed.addons)
+  const parts = partsNotLoaded(needed.parts)
+  const loadCanvas = canvas !== undefined && !partLoaded('canvas') ? canvas.load : undefined
+  const loadLoop = eventLoop !== undefined && (needed.eventLoop || eventLoop.listeners || eventLoop.always === true) && !partLoaded('signals') ? eventLoop.load : undefined
+  return addons.length === 0 && parts.length === 0 && loadCanvas === undefined && loadLoop === undefined ? null : settle(addons, parts, loadCanvas, loadLoop)
+}
+
 /** The names of the host's signal values that are not numbers (nor booleans, null or undefined), joined: '' when there are none. */
 function nonNumericSignals(signals: Readonly<Record<string, unknown>> | undefined): string {
   if (!signals) return ''
@@ -121,7 +164,7 @@ function nonNumericSignals(signals: Readonly<Record<string, unknown>> | undefine
 }
 
 /** A promise `React.use` reads synchronously: it is marked fulfilled the way React marks the thenables it has seen settle. */
-const NOTHING_TO_LOAD: Promise<Error | null> = Object.assign(Promise.resolve(null), { status: 'fulfilled', value: null })
+export const NOTHING_TO_LOAD: Promise<Error | null> = Object.assign(Promise.resolve(null), { status: 'fulfilled', value: null })
 const NOTHING: SpecNeeds = { addons: [], parts: [], eventLoop: false, cursor: false }
 const LIMITS_ONLY: SpecNeeds = { addons: [], parts: ['limits'], eventLoop: false, cursor: false }
 

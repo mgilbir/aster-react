@@ -14,8 +14,8 @@ import {
   consoleLogger,
   checkChartRows, shareRowWatch, sceneScaleMap,
 } from '@aster-charts/core/internal'
-import { isPromiseLike, normalizeSpecResult, useChartEpoch, useStableContent, useStableSpecRows, toError, type NormalizedSpec } from './spec.js'
-import { useAddons } from './addons.js'
+import { isPromiseLike, useChartEpoch, useStableContent, useStableSpecRows, toError, type NormalizedSpec } from './spec.js'
+import { compileSpec, useAddons, useVegaLiteCheck } from './addons.js'
 import { useUrlData } from './urlData.js'
 import { validateDataChanges } from './dataChanges.js'
 import { SCALE_INFO_KEY, scalesFromSerialized, type SerializedScale } from './serialScales.js'
@@ -278,9 +278,10 @@ function AsyncChart({ spec, chartRef, ...props }: Omit<ChartCoreProps, 'spec'> &
 const suspendedNormalized = new WeakMap<object, NormalizedSpec>()
 
 function normalizedOnce(spec: unknown): NormalizedSpec {
-  if (spec === null || typeof spec !== 'object') return normalizeSpecResult(spec)
+  // (`compileSpec`: the compile `useVegaLiteCheck`'s wait made, when it made one; kept here in case a later load suspends the chart again)
+  if (spec === null || typeof spec !== 'object') return compileSpec(spec)
   let out = suspendedNormalized.get(spec)
-  if (out === undefined) suspendedNormalized.set(spec, (out = normalizeSpecResult(spec)))
+  if (out === undefined) suspendedNormalized.set(spec, (out = compileSpec(spec)))
   return out
 }
 
@@ -302,9 +303,12 @@ function SpecChart({ spec: rawSpec, loadError, chartRef, ...props }: Omit<ChartC
   // Content-stable: a parent that rebuilds an inline spec literal every render
   // neither recompiles (Vega-Lite) nor re-evaluates.
   const stableSpec = useStableSpecRows(rawSpec as VgSpec)
+  // (a Vega-Lite spec waits for the compiler's check, in a browser build, and for the parts of the engine its compiled spec needs in the
+  // same wait: see useVegaLiteCheck. A rejected spec promise compiles nothing)
+  const checkError = useVegaLiteCheck(loadError !== undefined ? null : stableSpec, props.urlData, undefined, props)
   const normalized = React.useMemo(
-    () => (loadError !== undefined ? { spec: null, error: loadError } : normalizedOnce(stableSpec)),
-    [stableSpec, loadError],
+    () => (loadError !== undefined ? { spec: null, error: loadError } : checkError !== null ? { spec: null, error: checkError } : normalizedOnce(stableSpec)),
+    [stableSpec, loadError, checkError],
   )
   // (committed: the memo above holds it from now on, so the entry kept for a suspended first render goes)
   React.useEffect(() => { if (stableSpec !== null && typeof stableSpec === 'object') suspendedNormalized.delete(stableSpec) }, [stableSpec])

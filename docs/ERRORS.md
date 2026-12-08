@@ -522,6 +522,7 @@ with the change that adds it.
 | `[aster] not an add-on: ` | a name that is not `geo`, `transforms` or `load`, given to `loadAddons` |
 | `[aster] not a part of the engine a spec reads: ` | a name `specNeeds` / `preloadParts` does not know (a `TypeError`; the canvas renderer and the signal loop are preloaded by `preloadParts` of `@aster-charts/react`) |
 | `[aster] not a part of the engine: ` | the same, from `preloadParts(names)` in `@aster-charts/react` |
+| `[aster] preloadParts([` | `preloadParts(['vlcheck'])` with no Vega-Lite compiler registered: `@aster-charts/react/vl` is not imported, so there is no check to load |
 | `[aster] the canvas part is loaded by the canvas capability (` | `loadAddons` / `specNeeds` was asked for the canvas renderer, which the shells' capability loads |
 | `[aster] the signals part is loaded by the interaction capability (` | the same for the signal loop |
 | `[aster] the hit part is loaded by the interaction capability (` | the same for the hit index |
@@ -550,6 +551,7 @@ with the change that adds it.
 | `[aster] a urlPolicy with allow/onDeny functions cannot be sent to a worker; ` | a function policy with a Worker: register hooks by name (`registerWorkerUrlPolicy`) |
 | `[aster] timeoutMs must be a finite number of milliseconds above 0; got ` | a worker deadline that is no deadline |
 | `[aster/vl] mark type not supported yet: ` | a Vega-Lite mark the compiler does not know (`VLCompileError`) |
+| `[aster/vl] the Vega-Lite check is not loaded, so no Vega-Lite spec is compiled` | in a browser build of `@aster-charts/react/vl`, `hydrateChart` or `renderChartToStaticMarkup` given a Vega-Lite spec before the check that refuses specs has loaded (a breaking change of 2026-12; `compile` and `normalizeChartSpec` of `/vl` are synchronous and never throw it); import `@aster-charts/react/vl/all` instead of `/vl`, or `await preloadParts(['vlcheck'])` first (a plain `Error`: the spec is not compiled unchecked) |
 
 ## Worker errors
 

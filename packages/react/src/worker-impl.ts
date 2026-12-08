@@ -34,7 +34,8 @@ import {
   type StreamOptions, type StreamPolicy, type StreamStats, type TextMetricsProvider, type UrlDataMode, type VgSpec,
 } from '@aster-charts/core'
 import { loadAddons, missingAddons, type AddonName } from '@aster-charts/core/addons'
-import { normalizeChartSpec, useStableContent, useStableSpec, toError } from './spec.js'
+import { isVegaLiteSpec, normalizeChartSpec, useStableContent, useStableSpec, toError } from './spec.js'
+import { pendingVegaLiteCheck, type VegaLiteCheck } from './vl-registry.js'
 import { useDataInput } from './inputs.js'
 import { SCALE_INFO_KEY, serializeScales } from './serialScales.js'
 
@@ -505,24 +506,41 @@ export function useChartWorker(spec: VgSpec, options: ChartWorkerOptions & {
     if (w == null) {
       // No Worker: the request is handled here, so the add-ons the spec needs must be loaded in this realm first. A chart that
       // needs none (the common case) is handled in this very effect, as before; one that does applies when they arrive.
-      let missing: readonly AddonName[] = []
-      try {
-        if (localSpec === undefined) throw new Error('the spec does not compile')
-        const vega = localSpec
-        request = { ...request, spec: vega }
-        // a refused url dataset imports nothing: the handler reports the refusal
-        checkUrlData(vega, urlData)
-        missing = missingAddons(vega, { urlData })
-      } catch { /* the request handler reports it */ }
-      if (missing.length === 0) {
-        apply(handleChartWorkerRequest(request))
-        return
-      }
       let cancelled = false
-      loadAddons(missing).then(
-        () => { if (!cancelled) apply(handleChartWorkerRequest(request)) },
-        (e: unknown) => { if (!cancelled) fail(toError(e)) },
-      )
+      const handle = (vegaSpec: VgSpec | undefined): void => {
+        let missing: readonly AddonName[] = []
+        try {
+          if (vegaSpec === undefined) throw new Error('the spec does not compile')
+          const vega = vegaSpec
+          request = { ...request, spec: vega }
+          // a refused url dataset imports nothing: the handler reports the refusal
+          checkUrlData(vega, urlData)
+          missing = missingAddons(vega, { urlData })
+        } catch { /* the request handler reports it */ }
+        if (missing.length === 0) {
+          apply(handleChartWorkerRequest(request))
+          return
+        }
+        loadAddons(missing).then(
+          () => { if (!cancelled) apply(handleChartWorkerRequest(request)) },
+          (e: unknown) => { if (!cancelled) fail(toError(e)) },
+        )
+      }
+      // (a Vega-Lite spec whose compiler's check is not loaded yet, in a browser build, did not compile above: the check is loaded
+      // here first, and the spec compiled once it is; see VegaLiteCheck in vl-registry.ts)
+      const check = localSpec === undefined && isVegaLiteSpec(stableSpec) ? pendingVegaLiteCheck() : undefined
+      if (check === undefined) handle(localSpec)
+      else {
+        check.load().then(
+          () => {
+            if (cancelled) return
+            let vega: VgSpec | undefined
+            try { vega = normalizeChartSpec(stableSpec) } catch { /* the request handler reports it */ }
+            handle(vega)
+          },
+          (e: unknown) => { if (!cancelled) fail(toError(e)) },
+        )
+      }
       return () => { cancelled = true }
     }
     let deadline: number
@@ -869,17 +887,39 @@ export async function handleWorkerMessageWithAddons(
   missing: readonly AddonName[],
   streams: Map<number, ChartStream>,
 ): Promise<ChartWorkerResponse | ChartWorkerStreamResponse | null> {
+  // (a Vega-Lite spec `prepareWorkerMessage` could not compile because the compiler's check is not loaded yet, in a browser build of
+  // the worker: the check is loaded, and the message prepared again, which compiles it and finds the add-ons it needs)
+  const check = vegaLiteCheckFor(data)
+  if (check !== undefined) {
+    try {
+      await check.load()
+    } catch (error) {
+      return failedLoad(data, error)
+    }
+    ;({ data, missing } = prepareWorkerMessage(data))
+  }
   if (missing.length) {
     try {
       await loadAddons(missing)
     } catch (error) {
-      if (!isRecord(data) || !isId(data.id)) return null
-      return data.kind === 'stream' && isId(data.streamId)
-        ? { kind: 'stream', id: data.id, streamId: data.streamId, error: wireError(error) }
-        : { id: data.id, error: wireError(error) }
+      return failedLoad(data, error)
     }
   }
   return handleWorkerMessage(data, streams)
+}
+
+/** The answer to a message whose import failed (an add-on, the Vega-Lite check); `null` for one with no id to answer. */
+function failedLoad(data: unknown, error: unknown): ChartWorkerResponse | ChartWorkerStreamResponse | null {
+  if (!isRecord(data) || !isId(data.id)) return null
+  return data.kind === 'stream' && isId(data.streamId)
+    ? { kind: 'stream', id: data.id, streamId: data.streamId, error: wireError(error) }
+    : { id: data.id, error: wireError(error) }
+}
+
+/** The Vega-Lite check a message's spec waits for: a Vega-Lite spec the registered compiler cannot compile until its check is loaded. */
+function vegaLiteCheckFor(data: unknown): VegaLiteCheck | undefined {
+  if (!isRecord(data) || (data.kind === 'stream' && data.op !== 'init') || !isVegaLiteSpec(data.spec)) return undefined
+  return pendingVegaLiteCheck()
 }
 
 /**
@@ -912,7 +952,7 @@ export function createWorkerDispatcher(
   }
   return (message) => {
     const { data, missing } = prepareWorkerMessage(message)
-    if (waiting === 0 && missing.length === 0) {
+    if (waiting === 0 && missing.length === 0 && vegaLiteCheckFor(data) === undefined) {
       const response = handleWorkerMessage(data, streams)
       if (response != null) deliver(response)
       return
