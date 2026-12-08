@@ -15,6 +15,8 @@
  */
 import { compile as leanCompile, loadVlCheck, vlCheckLoaded } from '@aster-charts/vl/internal'
 import type { compile as publicCompile } from '@aster-charts/vl'
+import { compile as compileWithCheck, ensureVlCheck } from '@aster-charts/vl/internal/compile'
+import { normalizeChartSpec as normalizeWithRegistry } from './spec.js'
 import type { VgSpec } from '@aster-charts/core'
 import { registerVegaLiteCompiler } from './vl-registry.js'
 import { withShellWait } from './vl-wait.js'
@@ -30,9 +32,19 @@ registerVegaLiteCompiler((spec) => leanCompile(spec as never) as VgSpec, withShe
 loadVlCheck().catch(() => {})
 
 /**
- * `compile` of `@aster-charts/vl`, as this entry carries it: in a browser build it needs the Vega-Lite check loaded first (it is, once
- * a chart has waited for it, after `preloadParts(['vlcheck'])`, or with `@aster-charts/react/vl/all`), and otherwise throws the error
- * that says so; elsewhere it is `@aster-charts/vl`'s.
+ * `compile` of `@aster-charts/vl`, synchronous in every build: it reaches the Vega-Lite check by a static import (put in its slot the
+ * first time it runs), so an app that calls it carries the check up front, and one that imports this module for its registration alone
+ * does not (`@aster-charts/vl/internal/compile` has no effect of its own).
  */
-export const compile: typeof publicCompile = leanCompile
-export { isVegaLiteSpec, normalizeChartSpec } from './spec.js'
+export const compile: typeof publicCompile = compileWithCheck
+
+/**
+ * `normalizeChartSpec` of `@aster-charts/react`, synchronous in every build for a Vega-Lite spec as `compile` above is (the base entry's,
+ * which compiles through the registered compiler, needs the check loaded first in a browser build).
+ */
+export function normalizeChartSpec(spec: VgSpec): VgSpec {
+  ensureVlCheck()
+  return normalizeWithRegistry(spec)
+}
+
+export { isVegaLiteSpec } from './spec.js'

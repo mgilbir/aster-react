@@ -59,6 +59,11 @@
       "types": "./dist/not-public.d.ts",
       "default": "./dist/lean-all.js"
     },
+    "./internal/compile": {
+      "aster-internal": "./dist/compile-full.d.ts",
+      "types": "./dist/not-public.d.ts",
+      "default": "./dist/compile-full.js"
+    },
     "./package.json": "./package.json"
   },
   "sideEffects": [
