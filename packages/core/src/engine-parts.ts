@@ -16,8 +16,8 @@
  *
  * Only types are imported here: this module is in every bundle, the parts are not.
  */
-import type { legendType, placeLegendStack } from './guide-legend.js'
-import type { legendGroup } from './legend-build.js'
+import type { legendType } from './guide-legend.js'
+import type { scopeLegends } from './legend-build.js'
 import type { layoutFacet } from './trellis.js'
 import type { selectionIdTest, selectionResolve, selectionTest, selectionTuples } from './selections.js'
 import type { regexModel } from './regex-screen.js'
@@ -105,7 +105,7 @@ export interface EngineParts {
     quantileScale: typeof quantileScale; quantize: typeof quantize; threshold: typeof threshold; binOrdinal: typeof binOrdinal
   }
   /** The legend builder (guide-legend.ts, and the scene groups of legend-build.ts): a spec with `legends`. */
-  legend: { legendGroup: typeof legendGroup; legendType: typeof legendType; placeLegendStack: typeof placeLegendStack }
+  legend: { scopeLegends: typeof scopeLegends; legendType: typeof legendType }
   /** The grid layout of a group's children (trellis.ts): a spec with a `layout`. */
   layout: { layoutFacet: typeof layoutFacet }
   /** The pulse path of the incremental engine (incremental-engine.ts): a dataset re-derived from a change of its rows. */

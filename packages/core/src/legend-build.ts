@@ -6,13 +6,15 @@
 import {
   axisObjectParam, chartGuides, compareInstances, encodeReadsLateScale, evalCode, failGuide, failPass, guideHost, guideScalar, guideStyles,
   guideTitle, NO_PROPS, paramsFailure, pointerOf, scaleNamedIsLate, takeLegendSlot, vetGuideLinks, within, withGuideGradients,
+  countingLogs, guideInstance, guideKeyOf, guideRecordOf, guidesKeepable, keepGuide, keptGuideRecord, recordGuide, reportEvalError, type GuideRecord,
   type AbortPoint, type EvalContext, type PassMemory,
 } from './runtime.js'
-import { buildLegend as buildLegendGuide, entriesRefusal, legendType, type GuideHost } from './guide-legend.js'
+import { buildLegend as buildLegendGuide, entriesRefusal, legendType, placeLegendStack, type GuideHost, type Sides } from './guide-legend.js'
 import { ExpressionFailure, isSignal, isUnencoded, itemAriaOf, type UserEncode } from './guide-encode.js'
 import { chartLocale } from './locale.js'
 import { LEGEND_SCALES } from './legend-scales.js'
-import { objectProperty } from './object-property.js'
+import { holdsSignal, objectProperty } from './object-property.js'
+import { valueKey } from './fingerprint.js'
 import type { CompiledLegend, EncodeValue, SceneGroup } from './types.js'
 
 
@@ -269,4 +271,146 @@ function entryGridRan(scopePath: readonly number[], slot: number, point: AbortPo
   if (point.layout !== undefined && within(cut, own)) return true
   if (cut.length > own.length && own.every((v, i) => cut[i] === v)) return false
   return compareInstances([...own, 0], cut) < 0
+}
+
+type LegendProps = { orient?: unknown; offset?: unknown; x?: unknown; y?: unknown }
+
+/**
+ * The legends of a scope (runtime.ts `buildAxisAndLegend`, for a scope that has any): each built (or kept, all of them together, as the
+ * evaluation before placed them) and placed as a block per orient against the anchors -- the plot widened by the guides beside it.
+ */
+export function scopeLegends(
+  ctx: EvalContext, legends: readonly CompiledLegend[], keep: boolean, anchorsOf: () => { xb: Sides; yb: Sides }, layoutW: number, layoutH: number,
+): SceneGroup[] {
+  const groups: SceneGroup[] = []
+  // What placing the legends reads besides the legends themselves: the anchors, the plot's size and whether they are laid out.
+  // `config.legend.layout`, as vega reads it (`objectProperty`): signals at any depth, the value they hold now
+  const resolvedLayout = resolvedLegendLayout(ctx)
+  const legendLayout = resolvedLayout.layout
+  const placement = keep && legends.length > 0 && guidesKeepable(ctx) ? legendPlacementKey(anchorsOf(), layoutW, layoutH, ctx.rawGuides === true || ctx.legendsRaw === true) + '\u0001' + (resolvedLayout.key ?? valueKey(legendLayout)) : null
+  // Every legend of the scope kept as the evaluation before placed it, when each is kept and they are placed against the same: the
+  // placement of one depends on the others of its orient, so they are kept together or made again together (see `keptLegends`).
+  const keptGroups = placement !== null ? keptLegends(ctx, legends, placement) : undefined
+  const made = keptGroups ?? legends.map((legend, legendIndex) => {
+    const key = keep ? guideKeyOf(legend, ctx) : null
+    return recordGuide(legend, ctx, key, () => legendGroup(legend, ctx, legendIndex))
+  })
+  const built = made
+    .map((group, i) => ({ legend: legends[i]!, group, props: ((group as unknown as { legendProps?: LegendProps } | null)?.legendProps ?? {}) as LegendProps }))
+    .filter((x): x is { legend: CompiledLegend; group: SceneGroup; props: LegendProps } => x.group !== null)
+    // A legend whose entries failed to build (an invalid tickCount interval
+    // string) degenerates to a zero-size group with no items: vega still
+    // creates it, but it renders nothing and takes no layout space.
+    // (a legend only waiting for its entries is a group like any other)
+    .filter((x) => (x.group as unknown as { _entriesPending?: boolean })._entriesPending === true || !(x.group.width === 0 && x.group.height === 0 && (x.group.items?.length ?? 0) === 0))
+
+  // (placing a legend logs nothing it could log again: an `orient: none` legend's x and y are read, and logged, as it is placed, so
+  // a placement that logged is not recorded)
+  const placeLegends = (): void => {
+    const { xb, yb } = anchorsOf()
+    // group legends by orient ('none' skips the grid: vega leaves the item
+    // at its unlayouted position, which is the origin)
+    const byOrient = new Map<string, { legend: CompiledLegend; group: SceneGroup; props: LegendProps }[]>()
+    for (const x of built) {
+      // (vega: `item.orient || 'right'`)
+      const orient = String(x.props.orient || 'right')
+      // (a legend whose entries were never made has nothing to lay out: it stays where its encode put it)
+      if ((x.group as unknown as { _entriesPending?: boolean })._entriesPending) continue
+      if (orient === 'none') {
+        // legendLayout leaves an `orient: none` legend where its x / y encode put it
+        // (legendX / legendY); every other orient is zeroed and placed by the grid
+        const lx = guideNumber(ctx, x.props.x)
+        const ly = guideNumber(ctx, x.props.y)
+        if (lx !== undefined) x.group.x = lx
+        if (ly !== undefined) x.group.y = ly
+        if (lx === undefined || ly === undefined) (x.group as unknown as { unplaced?: { x: boolean; y: boolean } }).unplaced = { x: lx === undefined, y: ly === undefined }
+        continue
+      }
+      const list = byOrient.get(orient) ?? []
+      list.push(x)
+      byOrient.set(orient, list)
+    }
+
+    for (const [orient, list] of byOrient) {
+      // Raw-guide mode skips the legend grid: the groups stay at (0,0) (the built legends are pushed unpositioned below).
+      if (ctx.rawGuides || ctx.legendsRaw) continue
+      placeLegendStack(orient, list.map((x) => x.group), list.map((x) => x.props.offset), legendLayout, xb, yb, layoutW, layoutH)
+    }
+  }
+  const placed = built.length && keptGroups === undefined ? countingLogs(ctx, placeLegends).logged === 0 : true
+  // (the legends this pass made and recorded are placed now: what they were placed against goes with them)
+  if (placement !== null && keptGroups === undefined && placed && guidesKeepable(ctx)) {
+    const instance = guideInstance(ctx)
+    legends.forEach((legend, i) => {
+      const record = guideRecordOf(ctx.draft, legend, instance)
+      if (record !== undefined && record.group === made[i]) record.placement = placement
+    })
+  }
+  for (const x of built) groups.push(x.group)
+  return groups
+}
+
+
+/** What the legends of a scope are placed against (see `buildAxisAndLegend`), as a key: the anchors, the plot's size, the raw mode. */
+const NO_LAYOUT: Record<string, unknown> = {}
+/** (`valueKey` of the empty layout, which is the layout of nearly every chart: not computed on each evaluation) */
+const NO_LAYOUT_KEY = valueKey(NO_LAYOUT)
+
+/** A legend layout as the evaluation reads it, and its `valueKey` when it is the same on every evaluation. */
+interface ResolvedLayout { layout: Record<string, unknown>; key: string | undefined }
+const NO_RESOLVED: ResolvedLayout = { layout: NO_LAYOUT, key: NO_LAYOUT_KEY }
+const STATIC_LAYOUTS = new WeakMap<object, ResolvedLayout>()
+
+/**
+ * `config.legend.layout` with the signals in it (at any depth, or the whole of it) resolved; none when it is no object. One that holds no
+ * signal is resolved, and keyed, once: it is the same on every evaluation.
+ */
+function resolvedLegendLayout(ctx: EvalContext): ResolvedLayout {
+  const raw = ctx.chart.legendLayout
+  if (raw === undefined) return NO_RESOLVED
+  const fixed = STATIC_LAYOUTS.get(raw)
+  if (fixed !== undefined) return fixed
+  const v = objectProperty(raw, (code) => {
+    try { return evalCode(ctx, code) } catch (e) { reportEvalError(ctx, e); return undefined }
+  })
+  const layout = v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : NO_LAYOUT
+  if (holdsSignal(raw)) return { layout, key: undefined }
+  const resolved = { layout, key: valueKey(layout) }
+  STATIC_LAYOUTS.set(raw, resolved)
+  return resolved
+}
+
+function legendPlacementKey(anchors: { xb: Sides; yb: Sides }, w: number, h: number, raw: boolean): string {
+  const { xb, yb } = anchors
+  return `${xb.x1},${xb.y1},${xb.x2},${xb.y2}\u0001${yb.x1},${yb.y1},${yb.x2},${yb.y2}\u0001${w}x${h}\u0001${raw ? 1 : 0}`
+}
+
+/**
+ * The groups of every legend of the scope as the evaluation before made and placed them, when each is kept (`keptGuideRecord`) and
+ * was placed against what the legends are placed against now: the same anchors (the bounds of the content and the axes beside the
+ * plot), plot size and raw mode, beside the same other legends (each kept too). A legend's place is then the place it has, and
+ * nothing is placed. What making a legend wrote besides its group is written again: the instance slot of a symbol legend.
+ * Undefined: they are all made again (and placed), every one of them.
+ */
+function keptLegends(ctx: EvalContext, legends: readonly CompiledLegend[], placement: string): SceneGroup[] | undefined {
+  const records: GuideRecord[] = []
+  for (const legend of legends) {
+    const record = keptGuideRecord(legend, ctx, guideKeyOf(legend, ctx))
+    if (record === undefined || record.placement !== placement) return undefined
+    records.push(record)
+  }
+  return legends.map((legend, i) => {
+    const record = records[i]!
+    if (record.slotted === true) takeLegendSlot(ctx)
+    return keepGuide(legend, ctx, record)
+  })
+}
+
+
+/** A guide number that may be a `{signal}` (undefined when absent or not a number). */
+function guideNumber(ctx: EvalContext, value: unknown): number | undefined {
+  if (value && typeof value === 'object' && typeof (value as { signal?: unknown }).signal === 'string') {
+    try { value = evalCode(ctx, (value as { signal: string }).signal) } catch { return undefined }
+  }
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined
 }
