@@ -28,11 +28,11 @@ export interface VegaLiteCheck {
   loaded: () => boolean
   load: () => Promise<void>
   /**
-   * The shells' wait for a spec (vl-wait.ts): `undefined` when there is nothing to wait for (the check is loaded, or the spec is not
-   * Vega-Lite), else the check, then the spec compiled and the parts it needs loaded, in one promise per spec; `null` input: the spec
-   * is compiled but not evaluated, no part is loaded for it.
+   * The shells' wait for a spec, called during render (vl-wait.ts): it calls `React.use` on every call, with a settled promise when there
+   * is nothing to wait for (the check is loaded, or the spec is not Vega-Lite), else with the check, then the spec compiled and the parts
+   * it needs loaded, in one promise per spec; `null` input: the spec is compiled but not evaluated, no part is loaded for it.
    */
-  wait?: (spec: unknown, urlData: UrlDataMode | undefined, input: AddonInput | null | undefined, chart?: object) => Promise<Error | null> | undefined
+  wait?: (spec: unknown, urlData: UrlDataMode | undefined, input: AddonInput | null | undefined, chart?: object) => Error | null
   /** The compile a wait did for `spec`, taken once (`compileSpec`). */
   take?: (spec: unknown) => NormalizedSpec | undefined
 }

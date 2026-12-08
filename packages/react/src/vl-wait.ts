@@ -6,8 +6,9 @@
  * (`loadNeeded`: what `useAddons` will ask for, which it then finds loaded), so a Vega-Lite chart that needs parts of the engine suspends
  * once, not twice; and the compile is kept for the render that resumes (`take`), which does not compile again.
  */
+import * as React from 'react'
 import type { UrlDataMode } from '@aster-charts/core'
-import { loadNeeded, type AddonInput } from './addons.js'
+import { NOTHING_TO_LOAD, loadNeeded, type AddonInput } from './addons.js'
 import { isVegaLiteSpec, normalizeSpecResult, toError, type NormalizedSpec } from './spec.js'
 import type { VegaLiteCheck } from './vl-registry.js'
 import type { ChartCoreProps } from './ChartCore.js'
@@ -31,38 +32,35 @@ export function chartInput(p: ChartCoreProps): AddonInput | null {
 /** The check `loaded` / `load` describe, with the shells' wait over it. */
 export function withShellWait(check: Pick<VegaLiteCheck, 'loaded' | 'load'>): VegaLiteCheck {
   /**
-   * The wait of each spec (React asks again for the same promise when it retries the render). A wait that failed is kept, as a failed
-   * load of a part is, so that the retried render meets the settled error instead of starting a load that never settles; one that
-   * succeeded is not (the check is loaded: the render asks for nothing).
+   * Per spec, its wait while it is one (React asks again for the same promise when it retries the render), then the compile the wait did,
+   * for the render it resumes (taken once). A wait that failed is kept, as a failed load of a part is, so that the retried render meets
+   * the settled error instead of starting a load that never settles.
    */
-  const waits = new WeakMap<object, Promise<Error | null>>()
-  /** The compile a wait did, for the render it resumes; taken once. */
-  const compiled = new WeakMap<object, NormalizedSpec>()
-  const wait = (raw: unknown, urlData: UrlDataMode | undefined, given: AddonInput | null | undefined, chart?: object): Promise<Error | null> | undefined => {
-    if (check.loaded() || !isVegaLiteSpec(raw)) return undefined
+  const state = new WeakMap<object, Promise<Error | null> | NormalizedSpec>()
+  const wait = (raw: unknown, urlData: UrlDataMode | undefined, given: AddonInput | null | undefined, chart?: object): Error | null => {
+    if (check.loaded() || !isVegaLiteSpec(raw)) return React.use(NOTHING_TO_LOAD)
     const spec = raw as object
-    let p = waits.get(spec)
-    if (p === undefined) {
+    let p = state.get(spec)
+    if (!(p instanceof Promise)) {
       const input = chart !== undefined ? chartInput(chart as ChartCoreProps) : given
       p = check.load().then(
         () => {
-          waits.delete(spec)
           const result = normalizeSpecResult(spec)
-          compiled.set(spec, result)
+          state.set(spec, result)
           // (a refusal, or a failed import of a part, is `useAddons`' to report: it meets the same refusal, and the same settled promise)
           const loading = result.spec === null || input === null ? null : loadNeeded(result.spec, urlData, input)
           return loading === null ? null : loading.then(() => null)
         },
         (e: unknown) => toError(e),
       )
-      waits.set(spec, p)
+      state.set(spec, p)
     }
-    return p
+    return React.use(p)
   }
   const take = (spec: unknown): NormalizedSpec | undefined => {
-    if (spec === null || typeof spec !== 'object') return undefined
-    const done = compiled.get(spec)
-    if (done !== undefined) compiled.delete(spec)
+    const done = state.get(spec as object)
+    if (done === undefined || done instanceof Promise) return undefined
+    state.delete(spec as object)
     return done
   }
   return { ...check, wait, take }

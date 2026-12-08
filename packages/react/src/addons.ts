@@ -103,16 +103,16 @@ export function useAddons(spec: VgSpec | null, urlData?: UrlDataMode, input?: Ad
 
 /**
  * Make sure the Vega-Lite check is loaded before a Vega-Lite spec is compiled (`@aster-charts/react/vl` registers a compiler whose
- * check a browser build loads on demand: see `VegaLiteCheck` in vl-registry.ts). Returns `null` at once when there is nothing to load
- * (a Vega spec, a check already loaded, no compiler registered: compiling then reports the missing import), the error when its import
- * failed (the chart's error, as for an add-on); suspends while it loads. The wait itself is `@aster-charts/react/vl`'s (vl-wait.ts), so
- * that an app without Vega-Lite carries none of it: it also compiles the spec and loads the parts of the engine the compiled spec needs,
- * what `useAddons` will ask for given `urlData` and `input` (or, for `<Chart>`, its props `chart`, which vl-wait.ts reads as ChartView
- * does), so a chart waits once; `compileSpec` then takes that compile.
+ * check a browser build loads on demand: see `VegaLiteCheck` in vl-registry.ts). Returns `null` when there is nothing to wait for, the
+ * error when its import failed (the chart's error, as for an add-on); suspends while it loads. The wait is `@aster-charts/react/vl`'s
+ * (vl-wait.ts), the `React.use` included: without it, this is a read of the registry and nothing else, so an app without Vega-Lite
+ * carries no more of it. (`use`, unlike a hook, may be called conditionally; once `/vl` has registered its wait it is called on every
+ * render, so a render React replays never skips it.) The wait also compiles the spec and loads the parts of the engine the compiled
+ * spec needs, what `useAddons` will ask for given `urlData` and `input` (or, for `<Chart>`, its props `chart`), so a chart waits once;
+ * `compileSpec` then takes that compile.
  */
-export function useVegaLiteCheck(spec: unknown, urlData?: UrlDataMode, input?: AddonInput | null, chart?: object): Error | null {
-  return React.use(vegaLiteCheck()?.wait?.(spec, urlData, input, chart) ?? NOTHING_TO_LOAD)
-}
+export const useVegaLiteCheck = (spec: unknown, urlData?: UrlDataMode, input?: AddonInput | null, chart?: object): Error | null =>
+  vegaLiteCheck()?.wait?.(spec, urlData, input, chart) ?? null
 
 /** `normalizeSpecResult(spec)`, or the compile `useVegaLiteCheck`'s wait did for it. */
 export const compileSpec = (spec: unknown): NormalizedSpec => vegaLiteCheck()?.take?.(spec) ?? normalizeSpecResult(spec)
@@ -154,7 +154,7 @@ function nonNumericSignals(signals: Readonly<Record<string, unknown>> | undefine
 }
 
 /** A promise `React.use` reads synchronously: it is marked fulfilled the way React marks the thenables it has seen settle. */
-const NOTHING_TO_LOAD: Promise<Error | null> = Object.assign(Promise.resolve(null), { status: 'fulfilled', value: null })
+export const NOTHING_TO_LOAD: Promise<Error | null> = Object.assign(Promise.resolve(null), { status: 'fulfilled', value: null })
 const NOTHING: SpecNeeds = { addons: [], parts: [], eventLoop: false }
 
 /** `@aster-charts/core/addons`' `loadAddonsFor` (see its declaration there), as the browser build of the engine runs it: the add-ons a spec names, and the parts it needs. */
