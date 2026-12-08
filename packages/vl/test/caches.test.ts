@@ -5,6 +5,8 @@
  * cache past its bound and checks that it started again, or that what was too large was never kept (docs/PERFORMANCE.md).
  */
 import { describe, expect, it } from 'vitest'
+// (the check's modules are bound to the compiler's when it is installed: check-impl.ts)
+import '../src/part-check.js'
 import { checkSchema, planTries } from '../src/schema.js'
 import { tokenize } from '../src/expr-tokens.js'
 import { namesReadCount, refuseUndeclaredNames } from '../src/declared.js'

@@ -4,6 +4,7 @@
  * with the error that says so.
  */
 import { installVlCheck, vlCheckLoaded } from './check-slot.js'
+import { shared } from './check-shared.js'
 
 export { compile, VLCompileError } from './compile.js'
 export type { VLSpec } from './compile.js'
@@ -17,9 +18,9 @@ let loading: Promise<void> | undefined
  */
 export function loadVlCheck(): Promise<void> {
   if (vlCheckLoaded()) return Promise.resolve()
-  loading ??= import('./part-check.js').then(
+  loading ??= import('./check-impl.js').then(
     (m) => {
-      installVlCheck(m.part)
+      installVlCheck(m.makeCheck(shared))
       loading = undefined
     },
     (e: unknown) => {

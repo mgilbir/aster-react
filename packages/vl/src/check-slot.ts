@@ -42,9 +42,8 @@ export function vlCheckLoaded(): boolean {
 export function vlCheck(): VlCheck {
   if (slot === undefined) {
     throw new Error(
-      '[aster/vl] the Vega-Lite check is not loaded, so no Vega-Lite spec is compiled: import `@aster-charts/vl`, which carries it; '
-      + 'in a browser build of `@aster-charts/react/vl`, `await preloadParts([\'vlcheck\'])` (from `@aster-charts/react`) or import '
-      + '`@aster-charts/react/vl/all` first',
+      "[aster/vl] the Vega-Lite check is not loaded, so no Vega-Lite spec is compiled: import '@aster-charts/react/vl/all' instead of "
+      + "'@aster-charts/react/vl', or await preloadParts(['vlcheck']) first",
     )
   }
   return slot

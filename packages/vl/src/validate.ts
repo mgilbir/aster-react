@@ -16,17 +16,39 @@
  * compile.ts implements it and the conformance corpus pins it against
  * vega-lite 6.4.3.
  */
-import { VLCompileError, isObj, splitAccessPath } from './names.js'
-import { markChannelCompatible, spansAChannel } from './channels.js'
-import { isTimerSelect, validateTimerSelection } from './animation.js'
-import { parseEventSelectorString } from './event-selector.js'
-import { dateTimePartProblem } from './predicate.js'
-import { CALENDAR_PARTS } from './calendar.js'
-import { ignoredMarkProps } from './mark-props.js'
-import { suggest } from './suggest.js'
 import { checkSchema, schemaProperties } from './schema.js'
-import { fail, keysOf, mustBe, normalizeTimeUnit, set, unknown } from './validate-base.js'
-import { ignore } from './consume.js'
+import type { Shared } from './check-shared.js'
+
+// What this module uses of the compiler's modules, bound when the check is installed (check-shared.ts: imported, they would make a
+// chunk of their own in a browser build). Nothing at the top level of this module reads them.
+let VLCompileError: Shared[0]
+let isObj: Shared[1]
+let splitAccessPath: Shared[2]
+let markChannelCompatible: Shared[3]
+let spansAChannel: Shared[4]
+let isTimerSelect: Shared[5]
+let validateTimerSelection: Shared[6]
+let parseEventSelectorString: Shared[7]
+let dateTimePartProblem: Shared[8]
+let CALENDAR_PARTS: Shared[9]
+let ignoredMarkProps: Shared[10]
+let suggest: Shared[11]
+let fail: Shared[12]
+let keysOf: Shared[13]
+let mustBe: Shared[14]
+let normalizeTimeUnit: Shared[15]
+let unknown: Shared[16]
+let ignore: Shared[17]
+
+/** Bind what this module uses of the compiler's modules (check-impl.ts, once per install). */
+export function bindValidate(s: Shared): void {
+  ;[
+    VLCompileError, isObj, splitAccessPath, markChannelCompatible, spansAChannel, isTimerSelect, validateTimerSelection, parseEventSelectorString,
+    dateTimePartProblem, CALENDAR_PARTS, ignoredMarkProps, suggest, fail, keysOf, mustBe, normalizeTimeUnit, unknown, ignore,
+  ] = s
+}
+
+const set = (s: string): ReadonlySet<string> => new Set(s.split(/\s+/).filter(Boolean))
 
 type Obj = Record<string, unknown>
 

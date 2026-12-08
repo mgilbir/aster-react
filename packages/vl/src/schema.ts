@@ -17,8 +17,20 @@
  * The walk does not look into inline data rows (`data.values`, `datasets`): they are data, not spec (InlineDataset).
  */
 import { ENUMS, EXPR_REF, INLINE_DATASET, NAMED, ROOT, SCHEMA_VERSION, SHAPES, TYPES } from './schema-table.js'
-import { VLCompileError, isObj } from './names.js'
-import { suggest } from './suggest.js'
+import type { Shared } from './check-shared.js'
+
+// What this module uses of the compiler's modules, bound when the check is installed (check-shared.ts). Nothing at the top level of
+// this module reads them.
+let VLCompileError: Shared[0]
+let isObj: Shared[1]
+let suggest: Shared[11]
+
+/** Bind what this module uses of the compiler's modules (check-impl.ts, once per install). */
+export function bindSchema(s: Shared): void {
+  VLCompileError = s[0]
+  isObj = s[1]
+  suggest = s[11]
+}
 
 /** Kinds mask bits (scripts/schema-table.mjs `K`). */
 const STRING = 1
@@ -111,10 +123,13 @@ function typeAt(i: number): Type {
 
 const words = (s: string | undefined): string[] => (s ? s.split(' ') : [])
 
-/** An enumeration of the table, its runs (`name~N`: `name`, `name-3` ... `name-N`) written out (scripts/schema-table.mjs). */
+/** An enumeration of the table, its runs (`name~N`: `name`, `name-3` ... `name-N`) and prefix references written out (scripts/schema-table.mjs). */
 function enumAt(k: number): (string | number | boolean | null)[] {
+  const e = ENUMS[k]!
+  // (["^<prefix>", j]: enumeration j with the prefix on every value)
+  if (e.length === 2 && typeof e[0] === 'string' && e[0].startsWith('^')) return enumAt(e[1] as number).map((v) => e[0]!.toString().slice(1) + v)
   const out: (string | number | boolean | null)[] = []
-  for (const v of ENUMS[k]!) {
+  for (const v of e) {
     const at = typeof v === 'string' ? v.indexOf('~') : -1
     if (at < 0) out.push(v)
     else {

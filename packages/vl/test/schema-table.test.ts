@@ -12,6 +12,8 @@
 import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
+// (the check's modules are bound to the compiler's when it is installed: check-impl.ts)
+import '../src/part-check.js'
 import { DIGITS, SMALL, checkSchema, isLiteralValue } from '../src/schema.js'
 import { schemaOracle } from './schema-oracle.js'
 import { DIGITS as GENERATED_DIGITS, EXTENSIONS, SMALL as GENERATED_SMALL, extendedSchema, generate, pinnedSchema } from '../scripts/schema-table.mjs'
