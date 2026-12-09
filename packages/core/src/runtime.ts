@@ -5684,6 +5684,10 @@ function recordHistory(
   state.history = made?.[2] === relinks && samePin(made[0], given) && samePin(made[1], rows)
     ? { ...was!, inputs: pinAll(inputs), params }
     : { ...historyOf(inputs, source, rows, params, historyPlan(transforms) === null ? null : reorder(given, null, rows)), made: [pin(given), pin(rows), relinks] }
+  // (what `sameGivenTuples` finds of these rows, known without a walk: every row made stands for a row given -- the order was found --
+  // and as many tuples as rows given were made, so the given rows stand for exactly these tuples, each once)
+  const h = state.history
+  if (h.origins !== undefined && h.order !== null && h.origins.size === given.length && !SAME_GIVEN.has(h.origins)) SAME_GIVEN.set(h.origins, [pin(given), relinks, true])
   // (what this run modified, when its tuples are the ones before: a derived dataset may carry its own history over them)
   const fromSource = source === undefined ? NO_FIELDS : ctx.modifiedFields.get(source) ?? null
   const upstream = fromSource === null ? null : relayed(plan, fromSource, given)

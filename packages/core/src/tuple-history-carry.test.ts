@@ -71,9 +71,10 @@ describe('a tuple history is carried over an evaluation that keeps its build', (
       // (a carried history is the same tuples: the rows the marks read are the very rows of the evaluation before)
       if (i > 0) for (const name of ['casts', 'raw']) expect(datasetsOfScene(scenes[i]!).get(name)).toBe(datasetsOfScene(scenes[i - 1]!).get(name))
     })
-    // the mount records every history; the first move finds once whether the derived datasets were given the same tuples
+    // the mount records every history, and what it made says the derived datasets were given the same tuples (each row made stands
+    // for a row given, as many as given): the first move walks nothing either
     expect(walked[0]).toBeGreaterThan(0)
-    expect(walked[1]).toBeLessThanOrEqual(2 * rows.length)
+    expect(walked[1]).toBe(0)
     // every later move walks nothing, but where `reads` ran again (its new history is checked once, on the move after it)
     expect(walked.slice(2, 6)).toEqual([0, 0, 0, 0])
     expect(walked[6]).toBeGreaterThan(0)
