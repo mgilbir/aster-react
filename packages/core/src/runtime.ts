@@ -2264,6 +2264,11 @@ export interface GuideRecord {
   slotted?: boolean
   /** a legend's: what the legends of its scope were placed against (see `legendPlacementKey`); unset until they are placed */
   placement?: string
+  /**
+   * an axis's: its ticks' id, the order of them it was made from in the view the evaluation continued (`retainedTicksOf`), and the
+   * order it made. An evaluation that continues a view starting from either order makes the same axis (see `keptGuideRecord`).
+   */
+  ticks?: readonly [id: string, given: string, made: string]
 }
 
 /** Run `fn`, counting what it logs through the context's logger (which it still logs to). */
@@ -2322,7 +2327,7 @@ function guideDepsOf(def: object, chart: CompiledChart): GuideDeps {
 export function guideKeyOf(def: object, ctx: EvalContext): string | null {
   const deps = guideDepsOf(def, ctx.chart)
   if (deps.names === null || deps.data === null) return null
-  let key = `${readsKey(ctx, deps.names)}\u0003${ctx.urlPolicy === undefined ? '' : dependencyKey(ctx.urlPolicy)}\u0003${ctx.rawGuides ? 1 : ctx.legendsRaw ? 2 : 0}${retainKey(ctx)}`
+  let key = `${readsKey(ctx, deps.names)}\u0003${ctx.urlPolicy === undefined ? '' : dependencyKey(ctx.urlPolicy)}\u0003${ctx.rawGuides ? 1 : ctx.legendsRaw ? 2 : 0}`
   for (const n of deps.data) key += `\u0004${n}=${datasetKey(ctx, n)}`
   return key
 }
@@ -2345,7 +2350,19 @@ export function keptGuideRecord(def: object, ctx: EvalContext, key: string | nul
   const record = guideRecordOf(ctx.prev, def, instance)
   if (record === undefined || record.key !== key || record.tuples !== tuplesRegistering()) return undefined
   if (!guidesKeepable(ctx) || !sameScales(ctx, record.scales) || guideRecordOf(ctx.draft, def, instance) !== undefined) return undefined
+  // (an axis starts its ticks' order from the view this evaluation continues: from the order it was made from, or from the order it
+  // made -- its own, which a running view's first evaluation after the mount continues -- it makes the same ticks over the same scales)
+  if (record.ticks !== undefined) {
+    const now = retainedTicksOf(ctx, record.ticks[0])
+    if (now !== record.ticks[1] && now !== record.ticks[2]) return undefined
+  }
   return record
+}
+
+/** The order of the ticks of axis `id` in the view the evaluation continues (`RuntimeInput.retainFrom`), as a key; `''` for none. */
+function retainedTicksOf(ctx: EvalContext, id: string): string {
+  const keys = ctx.retainFrom === undefined ? undefined : retainedTickKeys(ctx.retainFrom).get(id)
+  return keys === undefined ? '' : valueKey(keys)
 }
 /** Keep `record` (see `keptGuideRecord`): this evaluation's group of `def` is the one before. */
 export function keepGuide(def: object, ctx: EvalContext, record: GuideRecord): SceneGroup {
@@ -2381,7 +2398,11 @@ export function recordGuide(def: object, ctx: EvalContext, key: string | null, m
   // (a legend still waiting for its entries is only made in a pass that stopped; one slot at most is what a legend takes)
   if (group !== null && logged === 0 && ctx.defsAsked.n === asked && guidesKeepable(ctx) && slots <= 1
     && (group as unknown as { _entriesPending?: boolean })._entriesPending !== true) {
-    setGuideRecord(ctx.draft, def, guideInstance(ctx), { key, group, scales: [...ctx.scales], tuples: tuplesRegistering(), ...(slots === 1 ? { slotted: true } : {}) })
+    const ticks = AXIS_TICKS.get(group)
+    setGuideRecord(ctx.draft, def, guideInstance(ctx), {
+      key, group, scales: [...ctx.scales], tuples: tuplesRegistering(), ...(slots === 1 ? { slotted: true } : {}),
+      ...(ticks !== undefined ? { ticks: [ticks.id, retainedTicksOf(ctx, ticks.id), valueKey(ticks.keys)] as const } : {}),
+    })
   }
   return group
 }
