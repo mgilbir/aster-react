@@ -50,14 +50,22 @@ const STRING_LITERAL = /"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/g
 const NAME = /[A-Za-z_$][\w$]*/g
 
 /**
- * The same, for the common expression: no `/` (a division or a regular expression), no escape, nothing outside ASCII once its strings are
- * gone. Its names are found in the text itself, without the tokens; `undefined` where the text is not so plain (readNames reads it).
+ * A `/` of an ASCII text with no string left where vega's lexer may start a regular expression (expr-tokens.ts `regexpAllowed`), or that
+ * this does not tell: one not before another `/` or a `*`, after nothing, a punctuator other than `)`, `]` and `}`, the names `typeof`,
+ * `in` and `return`, or a run of letters and digits that starts with a digit and holds a letter (`1e3`, `0x1F`: read by the tokens).
+ */
+const REGEXP_SLASH = /(?:^|[^\w$)\]}\s]|(?<![\w$])(?:typeof|in|return)|\d[\w$]*[A-Za-z_$][\w$]*)\s*\/(?![/*])/
+
+/**
+ * The same, for the common expression: no escape, nothing outside ASCII once its strings are gone (each a ` 0 `, a token of the same kind
+ * for what is around it), no quote left (a string never closed), and every `/` a division as vega's lexer reads it (no `REGEXP_SLASH`).
+ * Its names are found in the text itself, without the tokens; `undefined` where the text is not so plain (readNames reads it).
  */
 function readPlainNames(expr: string): string[] | undefined {
-  if (expr.includes('\\') || expr.includes('/')) return undefined
-  const text = expr.includes('"') || expr.includes("'") ? expr.replace(STRING_LITERAL, '""') : expr
+  if (expr.includes('\\')) return undefined
+  const text = expr.includes('"') || expr.includes("'") ? expr.replace(STRING_LITERAL, ' 0 ') : expr
   // eslint-disable-next-line no-control-regex
-  if (/[^\x00-\x7f]/.test(text) || text.includes('"') || text.includes("'")) return undefined
+  if (/[^\x00-\x7f]/.test(text) || text.includes('"') || text.includes("'") || (text.includes('/') && REGEXP_SLASH.test(text))) return undefined
   const names: string[] = []
   NAME.lastIndex = 0
   for (let m = NAME.exec(text); m !== null; m = NAME.exec(text)) {
