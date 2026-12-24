@@ -1,41 +1,30 @@
 /**
  * What vega-lite does with a mark-def property it reads only on some mark types (ignored-table.ts, generated from vega-lite by
  * scripts/ignored-table.mjs): per mark type, the properties it ignores on every chart, and those it writes as they are into the mark's
- * encoding (base.ts markDefProperties). Decoded once, on first use.
+ * encoding (base.ts markDefProperties). Decoded a mark type at a time, the first time it is asked for.
  */
 import { MARKS, IGNORED, FORWARDED } from './ignored-table.js'
 
-const NONE: ReadonlySet<string> = new Set()
-let tables: { ignored: Map<string, ReadonlySet<string>>; forwarded: Map<string, readonly string[]> } | undefined
+/** Per mark type, what the tables give it, decoded the first time it is asked for (a chart asks for its own marks' alone). */
+const decoded = new Map<string, readonly [ReadonlySet<string>, readonly string[]]>()
 
-function decode(words: string, marks: readonly string[]): Map<string, string[]> {
-  const out = new Map<string, string[]>(marks.map((m) => [m, []]))
-  for (const w of words.split(' ')) {
-    const at = w.indexOf(':')
-    const mask = parseInt(w.slice(at + 1), 36)
-    marks.forEach((m, i) => {
-      if (Math.floor(mask / 2 ** i) % 2 === 1) out.get(m)!.push(w.slice(0, at))
-    })
+function of(mark: string): readonly [ReadonlySet<string>, readonly string[]] {
+  let e = decoded.get(mark)
+  if (e === undefined) {
+    const bit = MARKS.split(' ').indexOf(mark)
+    // (`prop:mask`, the mask in base 36: bit i the i-th of MARKS. A type the table does not hold has none)
+    const pick = (words: string): string[] => (bit < 0 ? [] : words.split(' ').filter((w) => (parseInt(w.slice(w.indexOf(':') + 1), 36) >> bit) & 1).map((w) => w.slice(0, w.indexOf(':'))))
+    decoded.set(mark, (e = [new Set(pick(IGNORED)), pick(FORWARDED)]))
   }
-  return out
-}
-
-function load(): NonNullable<typeof tables> {
-  if (tables === undefined) {
-    const marks = MARKS.split(' ')
-    const ignored = new Map<string, ReadonlySet<string>>()
-    for (const [m, ps] of decode(IGNORED, marks)) ignored.set(m, new Set(ps))
-    tables = { ignored, forwarded: decode(FORWARDED, marks) }
-  }
-  return tables
+  return e
 }
 
 /** The mark-def properties vega-lite ignores on every chart of mark type `mark` (none for a type the table does not hold). */
 export function ignoredMarkProps(mark: string): ReadonlySet<string> {
-  return load().ignored.get(mark) ?? NONE
+  return of(mark)[0]
 }
 
 /** The mark-def properties vega-lite writes as they are into the encoding of mark type `mark`. */
 export function forwardedMarkProps(mark: string): readonly string[] {
-  return load().forwarded.get(mark) ?? []
+  return of(mark)[1]
 }
