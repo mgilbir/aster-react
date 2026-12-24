@@ -160,18 +160,23 @@ function shapeAt(i: number): Shape {
   const e = SHAPES[i]!
   let props: Map<string, number>
   let tail: unknown[]
+  // (`set`: names and their type indices, as the table writes them, put in `props`)
+  const set = (names: string, propTypes: string): void => {
+    const types = ints(propTypes)
+    const ws = words(names)
+    for (let k = 0; k < ws.length; k++) props.set(ws[k]!, types[k]!)
+  }
   if (typeof e[0] === 'number') {
     // (an earlier shape, with some properties removed and some added or retyped)
     const [base, removed, added, addedTypes, ...rest] = e as [number, string, string, string, ...unknown[]]
     props = new Map(shapeAt(base).props)
     for (const p of words(removed)) props.delete(p)
-    const types = ints(addedTypes)
-    words(added).forEach((p, k) => props.set(p, types[k]!))
+    set(added, addedTypes)
     tail = rest
   } else {
     const [names, propTypes, ...rest] = e as [string, string, ...unknown[]]
-    const types = ints(propTypes)
-    props = new Map(words(names).map((p, k) => [p, types[k]!]))
+    props = new Map()
+    set(names, propTypes)
     tail = rest
   }
   s = { props, required: words(tail[0] as string | undefined), additional: (tail[1] as number | undefined) ?? -1, minProperties: (tail[2] as number | undefined) ?? 0 }
