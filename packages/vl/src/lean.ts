@@ -6,7 +6,7 @@
 import { installVlCheck, vlCheckLoaded } from './check-slot.js'
 import { shared } from './check-shared.js'
 
-export { compile, VLCompileError } from './compile.js'
+export { compile, compileAgain, VLCompileError } from './compile.js'
 export type { VLSpec } from './compile.js'
 export { vlCheckLoaded, withdrawVlCheck } from './check-slot.js'
 

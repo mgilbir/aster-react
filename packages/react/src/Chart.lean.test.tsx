@@ -270,13 +270,18 @@ forEachVariant(['svg'], (Chart, variant) => describe(`${variant.name} on the lea
   })
 
   it('a Vega-Lite spec whose first render suspends for a part is compiled once for the mount, not again when React renders it anew', async () => {
-    const { compile } = await import('@aster-charts/vl')
+    // (the compiler `@aster-charts/react/vl` registers: the render React makes anew asks it again, and it gives the compile it made
+    // again. What is counted is the compiles made, by the check's validations, one per compile)
+    const { compileAgain } = await import('@aster-charts/vl/internal')
+    const { installVlCheck, vlCheck } = await import('../../vl/dist/check-slot.js')
     const { registerVegaLiteCompiler, resetVegaLiteCompiler } = await import('./vl-registry')
     let compiles = 0
-    registerVegaLiteCompiler((s) => { compiles++; return compile(s as never) as unknown as VgSpec })
+    const check = vlCheck()
+    installVlCheck({ ...check, validateSpec: (s) => { compiles++; return check.validateSpec(s) } })
+    registerVegaLiteCompiler((s) => compileAgain(s as never) as unknown as VgSpec)
     try {
       const vl = {
-        $schema: 'https://vega.github.io/schema/vega-lite/v6.json', width: 100, height: 80,
+        $schema: 'https://vega.github.io/schema/vega-lite/v6.json', title: `${variant.name}: compiled once`, width: 100, height: 80,
         data: { values: [{ a: 'x', b: 1 }, { a: 'y', b: 2 }] }, mark: 'bar',
         encoding: { x: { field: 'a', type: 'nominal' }, y: { field: 'b', type: 'quantitative' }, color: { field: 'a', type: 'nominal' } },
       } as unknown as VgSpec
@@ -287,7 +292,7 @@ forEachVariant(['svg'], (Chart, variant) => describe(`${variant.name} on the lea
       expect(c.querySelector('svg')).not.toBeNull()
       expect(partLoaded('legend')).toBe(true)
       expect(compiles).toBe(1)
-    } finally { resetVegaLiteCompiler() }
+    } finally { installVlCheck(check); resetVegaLiteCompiler() }
   })
 
   variant.it(['canvas'], 'renderer="canvas" waits for the canvas renderer; an svg chart never loads it', async () => {

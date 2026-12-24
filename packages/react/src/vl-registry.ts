@@ -15,7 +15,6 @@
  */
 import type { UrlDataMode, VgSpec } from '@aster-charts/core'
 import type { AddonInput } from './addons.js'
-import type { NormalizedSpec } from './spec.js'
 
 export type VegaLiteCompiler = (spec: VgSpec) => VgSpec
 
@@ -33,8 +32,6 @@ export interface VegaLiteCheck {
    * it needs loaded, in one promise per spec; `null` input: the spec is compiled but not evaluated, no part is loaded for it.
    */
   wait?: (spec: unknown, urlData: UrlDataMode | undefined, input: AddonInput | null | undefined, chart?: object) => Error | null
-  /** The compile a wait did for `spec`, taken once (`compileSpec`). */
-  take?: (spec: unknown) => NormalizedSpec | undefined
 }
 
 // The registry lives on `globalThis` (under a registered symbol), not in module

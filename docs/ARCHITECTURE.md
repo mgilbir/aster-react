@@ -485,7 +485,10 @@ the compiler's size, and since 2026-12-01 a browser build loads it on demand, th
 - **The wait.** `@aster-charts/react/vl` registers the compiler with its check's loader (`vl-registry.ts`). Before a shell compiles a
   spec `isVegaLiteSpec` calls Vega-Lite, `useVegaLiteCheck` (`addons.ts`) suspends while the check loads; the same wait then compiles
   the spec and loads the parts of the engine its compiled spec needs (what `useAddons` will ask for), so a chart waits once, and the
-  compile is handed to the render that resumes, not done again. `<Chart>`, `<SvgChart>`, `useChart`, `useChartStream`, `<ChartStream>`
+  compile is not done again by the render that resumes: the compiler it registers (`compileAgain` of `@aster-charts/vl/internal`) gives
+  a spec that is one it compiled again -- the same structure, the same sharing, other objects and other rows (a spec a memo of the tree
+  that waited makes anew) -- what `compile` gives it, made from the kept compile with the spec's own rows (`compiledAgain`, rows.ts;
+  a compile that read what its rows hold is not kept). `<Chart>`, `<SvgChart>`, `useChart`, `useChartStream`, `<ChartStream>`
   and the worker stream hook wait this way; `useChartWorker`'s fallback without a Worker, and the worker entry, load it before they
   handle the request (`handleWorkerMessageWithAddons`). A failed import is the chart's error.
 - **No wait.** `import '@aster-charts/react/vl/all'` instead of `/vl` bundles the check up front (`@aster-charts/vl/internal/all`), and
