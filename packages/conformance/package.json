@@ -39,7 +39,7 @@
     "vega-lite": "6.4.3"
   },
   "devDependencies": {
-    "@eslint-community/regexpp": "4.12.3",
+    "@eslint-community/regexpp": "4.12.4",
     "@types/node": "^26.6.12",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
@@ -57,7 +57,7 @@
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "topojson-client": "3.1.0",
-    "tsx": "^4.19.0",
+    "tsx": "^4.23.16",
     "typescript": "^7.1.2",
     "vega-datasets": "3.2.1",
     "vega-embed": "7.1.0",
