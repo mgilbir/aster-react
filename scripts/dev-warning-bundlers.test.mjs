@@ -165,7 +165,7 @@ async function viteBuild(vite, mode, outDir, format, log) {
     root: TMP, mode, customLogger, configFile: false,
     build: {
       outDir, emptyOutDir: true, minify: mode === 'production',
-      rollupOptions: { input: join(TMP, 'index.html'), output: { format, inlineDynamicImports: true } },
+      rolldownOptions: { input: join(TMP, 'index.html'), output: { format, inlineDynamicImports: true } },
     },
   })
 }

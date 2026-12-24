@@ -58,7 +58,7 @@ jobs:
   # Two Node limits shape this job:
   #  - pnpm 11 itself needs Node >= 22.13, so install and build run under 22 and only
   #    the test run switches to the matrix Node (vitest is `pnpm test`, minus pnpm);
-  #  - the jsdom devDependency (30.x) needs Node ^22.22.2 || ^24.15 || >=26 (it fails
+  #  - the jsdom devDependency (31.x) needs Node ^22.22.2 || ^24.15 || >=26 (it fails
   #    to load on 20), so on Node 20 the jsdom-based suites cannot run and only the
   #    engine-sensitive, jsdom-free suites do: the oracle differentials, the
   #    ADR-0001 oracle vectors, and scripts/dist-node-smoke.test.mjs, which executes the built dist of

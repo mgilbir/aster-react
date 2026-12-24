@@ -9,12 +9,13 @@
  *    vegaSvg, embed) and to an Aster entry (renderSpec, compileChart, evaluateChart, loadSpecData, a compiler...). The rule is
  *    shown to flag a function that does.
  */
-import { readFileSync, readdirSync, statSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { spawnAsync } from '../../../scripts/lib/spawn-async.mjs'
+import { withTempDir } from '../../../scripts/lib/temp-dir.mjs'
 
 const PKG = join(dirname(fileURLToPath(import.meta.url)), '..')
 const ROOT = join(PKG, '..', '..')
@@ -86,8 +87,13 @@ describe('no harness hands one object to both engines (C61)', () => {
   })
 
   it('at run time: a test that shares the spec or its rows fails, one that copies passes', async () => {
-    const r = await spawnAsync(process.execPath, ['node_modules/vitest/vitest.mjs', 'run', '--config', 'packages/conformance/test-fixtures/engine-sharing/vitest.config.mjs', '--reporter=json'], { cwd: ROOT, timeout: 180_000 })
-    const json = JSON.parse(r.stdout.slice(r.stdout.indexOf('{')))
+    // (the json reporter writes its report to the file it is given: vitest 5 no longer prints it on stdout)
+    const json = await withTempDir('aster-engine-sharing-', async (dir) => {
+      const report = join(dir, 'report.json')
+      const r = await spawnAsync(process.execPath, ['node_modules/vitest/vitest.mjs', 'run', '--config', 'packages/conformance/test-fixtures/engine-sharing/vitest.config.mjs', '--reporter=json', `--outputFile=${report}`], { cwd: ROOT, timeout: 180_000 })
+      expect(existsSync(report), r.stderr).toBe(true)
+      return JSON.parse(readFileSync(report, 'utf8'))
+    })
     const outcome = Object.fromEntries(json.testResults.flatMap((f) => f.assertionResults.map((a) => [a.title, { status: a.status, message: a.failureMessages.join('\n') }])))
     expect(outcome['shares one spec between the engines']?.status).toBe('failed')
     expect(outcome['shares one spec between the engines']?.message).toMatch(/handed one object to both engines[\s\S]*renderSpec \(aster\) was handed an object vega\.parse \(oracle\) was handed first/)

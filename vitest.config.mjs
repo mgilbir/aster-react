@@ -28,7 +28,9 @@ export default defineConfig({
     // See packages/conformance/scripts/engine-sharing.setup.mjs: a conformance test that hands one object to vega and to Aster fails.
     setupFiles: ['./scripts/vitest-yield.setup.mjs', './scripts/vitest-engine.setup.mjs', './scripts/vitest-react-act.setup.mjs', './scripts/vitest-core-parts.setup.mjs', './packages/conformance/scripts/engine-sharing.setup.mjs'],
     // `*.gallery.test.ts` needs the fetched gallery cache: it runs in `pnpm conformance:gallery` (vitest.gallery.config.mjs), not here.
-    exclude: [...configDefaults.exclude, '**/*.gallery.test.ts'],
+    // `dist`: what a build emitted is not a test of its own (conformance's build compiles its tests into packages/conformance/dist);
+    // vitest 4 dropped it from `configDefaults.exclude`, so it is named here.
+    exclude: [...configDefaults.exclude, '**/dist/**', '**/*.gallery.test.ts'],
     env: {
       TZ: process.env.TZ,
       ASTER_V8_SORT_FLAG: hasMaglevReducers ? MAGLEV_REDUCERS_FLAG : '',
