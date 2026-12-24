@@ -786,11 +786,12 @@ function ChartView({
   // render (so server output and client hydration carry the markup), then the
   // patcher owns the <svg> and we stop re-serializing on later updates.
   const hasPatchedRef = React.useRef(false)
-  // The markup travels as one `{ __html }` object whose IDENTITY is what React
-  // compares (it re-parses on a new object even for an equal string, and CLEARS
-  // the element's children when the prop disappears). So after the first commit
-  // the same object keeps being passed (see `htmlProp`) instead of dropping the
-  // prop, which would wipe the <svg> the patcher owns and force a rebuild.
+  // The markup travels as one `{ __html }` object, which React compares (React
+  // 19.2 by identity: it re-parses on a new object even for an equal string;
+  // 19.3 by its string), and React CLEARS the element's children when the prop
+  // disappears. So after the first commit the same object keeps being passed
+  // (see `htmlProp`) instead of dropping the prop, which would wipe the <svg>
+  // the patcher owns and force a rebuild.
   const markupBox = React.useMemo<{ __html: string } | null>(() => {
     if (displayScene == null) return null
     if (renderer === 'canvas') return null
@@ -910,32 +911,39 @@ function ChartView({
       animator.reset(null)
       return
     }
+    const host = svgHostRef.current
+    // A HYDRATION commit: the DOM is the server's markup, which React keeps where the client's differs (the server's time zone,
+    // its headless text estimate against the browser's measurement). It is patched to this scene once, so the pixels are the
+    // scene the chart hit-tests and overlays with (C45). The patcher compares with the DOM it is given, so markup that already
+    // matches costs a walk and no write.
+    const patchAdopted = (): void => {
+      if (!host) return
+      const adopted = host.firstElementChild
+      try {
+        if (adopted && adopted.tagName.toLowerCase() === 'svg') patchSceneDom(adopted, displayScene, { denseMarks: false })
+        else host.replaceChildren(renderSceneToDomElement(displayScene, document, { denseMarks: false }))
+      } catch (e) {
+        reportRenderError(loggerRef.current, e)
+      }
+    }
     // A sceneOverride still needs its DOM created: stream markup is client-owned
     // (no dangerouslySetInnerHTML), so the first frame builds the element here.
     if (!incremental && sceneOverride === undefined) {
+      // `incremental={false}` draws every scene as markup, and the render after hydration passes the same string again. React
+      // 19.3 compares the `__html` strings and leaves an equal one alone (19.2 re-parsed every new object), so that render no
+      // longer replaces the server's markup: the hydration commit patches it, as the incremental path does.
+      if (hydrating && domMarkup != null) patchAdopted()
       animator.reset(displayScene)
       return
     }
-    const host = svgHostRef.current
     if (!host) return
     // This commit rendered the full SVG from this exact scene and the browser
     // just parsed it, so the tree already matches. Re-walking it with the
     // patcher would be pure cost — and it is O(all items), the worst place to
     // pay it (mount is where a large scene hurts most).
     if (domMarkup != null) {
-      // ...except a HYDRATION commit: the DOM is the server's markup, which React keeps where the client's differs (the
-      // server's time zone, its headless text estimate against the browser's measurement). It is patched to this scene once,
-      // so the pixels are the scene the chart hit-tests and overlays with (C45). The patcher compares with the DOM it is given,
-      // so markup that already matches costs a walk and no write.
-      if (hydrating) {
-        const adopted = host.firstElementChild
-        try {
-          if (adopted && adopted.tagName.toLowerCase() === 'svg') patchSceneDom(adopted, displayScene, { denseMarks: false })
-          else host.replaceChildren(renderSceneToDomElement(displayScene, document, { denseMarks: false }))
-        } catch (e) {
-          reportRenderError(loggerRef.current, e)
-        }
-      }
+      // ...except a hydration commit (see `patchAdopted`)
+      if (hydrating) patchAdopted()
       hasPatchedRef.current = true
       domSceneRef.current = displayScene
       domDenseRef.current = false // string markup is always per-item
