@@ -20,7 +20,7 @@
  */
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import ts from 'typescript'
+import ts from '@typescript/typescript6'
 import { cli } from './lib/cli.mjs'
 
 /** Whether a comment is kept: a notice, or an annotation a bundler reads. */

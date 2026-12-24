@@ -18,7 +18,7 @@ import { spawnAsync } from '../../../scripts/lib/spawn-async.mjs'
 
 const PKG = join(dirname(fileURLToPath(import.meta.url)), '..')
 const ROOT = join(PKG, '..', '..')
-const ts = createRequire(join(PKG, 'package.json'))('typescript')
+const ts = createRequire(join(PKG, 'package.json'))('@typescript/typescript6')
 
 const ORACLE = new Set(['renderWithVega', 'renderWithVegaChecked', 'vegaSvg', 'embed', 'compareToVega'])
 const ASTER = new Set(['renderSpec', 'compileChart', 'evaluateChart', 'compileOurs', 'compileVL', 'normalizeChartSpec', 'loadSpecData', 'getChartInfo', 'evaluate', 'createChartStream'])

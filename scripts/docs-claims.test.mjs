@@ -16,7 +16,7 @@ import { EXPECTED_DIFFERENCES } from './lib/expected-differences.mjs'
 import { ENTRIES } from '../packages/benchmarks/scripts/budget-rows.mjs'
 
 const require = createRequire(import.meta.url)
-const ts = require('typescript')
+const ts = require('@typescript/typescript6')
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const read = (rel) => readFileSync(join(root, rel), 'utf8')
 const manifest = (pkg) => JSON.parse(read(`packages/${pkg}/package.json`))

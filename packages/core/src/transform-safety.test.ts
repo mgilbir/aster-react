@@ -5,7 +5,7 @@
  * spread) over data-sized arrays: 300k rows must not overflow the stack.
  */
 import { describe, it, expect, afterAll } from 'vitest'
-import ts from 'typescript'
+import ts from '@typescript/typescript6'
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { makeTempDir, removeTempDir } from '../../../scripts/lib/temp-dir.mjs'
 import { dirname, join } from 'node:path'

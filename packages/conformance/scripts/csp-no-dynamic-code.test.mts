@@ -13,7 +13,7 @@ import { spawnAsync } from '../../../scripts/lib/spawn-async.mjs'
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import ts from 'typescript'
+import ts from '@typescript/typescript6'
 import { describe, expect, it, vi } from 'vitest'
 
 vi.setConfig({ testTimeout: 300_000 })

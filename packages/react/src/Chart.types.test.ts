@@ -9,7 +9,7 @@
 import { readFileSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import ts from 'typescript'
+import ts from '@typescript/typescript6'
 import { SVG_CHART_INTERACTION_PROPS, SVG_CHART_SHARED_HANDLE, SVG_CHART_SHARED_PROPS } from './svg-chart-types.js'
 import { describe, it, expect, expectTypeOf } from 'vitest'
 import type { DataPulse, StreamFlush, StreamStats } from '@aster-charts/core'
@@ -20,10 +20,11 @@ const PKG = join(dirname(fileURLToPath(import.meta.url)), '..')
 function compile(rootFiles: string[], paths?: Record<string, string[]>): ts.Diagnostic[] {
   const cfgPath = join(PKG, 'tsconfig.json')
   const cfg = ts.readConfigFile(cfgPath, ts.sys.readFile)
-  const parsed = ts.parseJsonConfigFileContent(cfg.config, ts.sys, PKG)
+  // (with the config's own path, so that its `types` are looked up from the package, as `tsc -p` does)
+  const parsed = ts.parseJsonConfigFileContent(cfg.config, ts.sys, PKG, undefined, cfgPath)
   const program = ts.createProgram({
     rootNames: rootFiles.map((f) => (f.startsWith('src/') ? join(PKG, f) : join(PKG, 'type-fixtures', f))),
-    options: { ...parsed.options, noEmit: true, ...(paths ? { baseUrl: PKG, paths } : {}) },
+    options: { ...parsed.options, noEmit: true, ...(paths ? { paths } : {}) },
   })
   return ts.getPreEmitDiagnostics(program).filter((d) => d.category === ts.DiagnosticCategory.Error)
 }
@@ -103,10 +104,11 @@ describe('the documented <SvgChart> examples compile', () => {
     ['docs/api-svgchart-2.tsx', join(REPO, 'docs', 'API.md')],
     ['docs/readme-lite.tsx', join(PKG, 'README.md')],
   ]
+  // (absolute: `paths` without `baseUrl`, which TypeScript 6 deprecates and 7 removes)
   const paths = {
-    '@aster-charts/react/lite': ['src/lite.ts'],
-    '@aster-charts/react/interaction': ['src/interaction-capability.ts'],
-    '@aster-charts/react': ['src/index.ts'],
+    '@aster-charts/react/lite': [join(PKG, 'src/lite.ts')],
+    '@aster-charts/react/interaction': [join(PKG, 'src/interaction-capability.ts')],
+    '@aster-charts/react': [join(PKG, 'src/index.ts')],
   }
   it.each(examples)('%s is in %s verbatim', (fixture, doc) => {
     const code = readFileSync(join(PKG, 'type-fixtures', fixture), 'utf8')

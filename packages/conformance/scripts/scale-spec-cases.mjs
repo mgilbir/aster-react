@@ -44,6 +44,7 @@ const years = [{ t: Date.UTC(1999, 5, 1) }, { t: Date.UTC(2014, 2, 3) }, { t: Da
 
 const spec = (scale, rest = {}) => ({ width: W, height: H, ...rest, scales: [{ name: 's', ...scale }] })
 
+/** @type {Record<string, { name: string, spec: unknown, probes?: unknown[] }[]>} */
 export const suites = {}
 function add(suite, name, sp, probes) {
   const list = (suites[suite] ??= [])
