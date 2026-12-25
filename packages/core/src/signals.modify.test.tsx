@@ -169,4 +169,19 @@ describe('modify in the signal event loop', () => {
     expect(datasetsOfScene(scene as never).get('store')).toEqual([{ a: 1 }])
     expect((datasetsOfScene(scene as never).get('other') as Array<{ w: unknown }>)[0]!.w).toBe(0)
   })
+
+  it('over the rows a host gives, an edit that replaces them all is made again and any other is not; modify answers as vega does', () => {
+    const spec = (update: string): VgSpec => ({ width: 10, height: 10, signals: [{ name: 't', value: { a: 2 } }, { name: 'r', update }], data: [{ name: 'store' }], marks: [] }) as unknown as VgSpec
+    const rows = (s: unknown): unknown => datasetsOfScene(s as never).get('store')
+    // (the event loop's edit, handed back: the store already holds a tuple of the same content)
+    const replaced = evaluateChart(compileChart(spec('modify("store", t, true)')), { data: { store: [{ a: 2 }] } }) as unknown as { signalParams: Record<string, unknown> }
+    expect(rows(replaced)).toEqual([{ a: 2 }])
+    expect(replaced.signalParams.r).toBe(1)
+    // (a toggle the loop made is not made twice: the host's rows stay as they are)
+    const toggled = evaluateChart(compileChart(spec('modify("store", null, null, t)')), { data: { store: [{ a: 2 }] } }) as unknown as { signalParams: Record<string, unknown> }
+    expect(rows(toggled)).toEqual([{ a: 2 }])
+    expect(toggled.signalParams.r).toBe(1)
+    // (with no rows of the host's, the toggle is made: the row is in)
+    expect(rows(evaluateChart(compileChart(spec('modify("store", null, null, t)'))))).toEqual([{ a: 2 }])
+  })
 })
