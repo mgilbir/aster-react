@@ -1,8 +1,8 @@
 /**
  * What a mark's bounds can fail on. vega measures every mark's items in its Bound operator, ranked after the mark's encode, its
  * transforms and its sort; measuring an item draws its geometry into a bounds context, and some values cannot be drawn: path text
- * vega's reader refuses (or that is no text at all), a custom symbol shape likewise, a line's or an area's `interpolate` that names
- * no curve, a shape mark's item with no shape to draw, a mark's clip path. The operator throws, and the dataflow pass stops there:
+ * vega's reader refuses, a custom symbol shape likewise, a line's or an area's `interpolate` that names no curve, a mark's clip
+ * path. (A path or a shape that is no text, and a shape mark's item with no shape to draw, draw nothing since vega-scenegraph 5.3.3.) The operator throws, and the dataflow pass stops there:
  * nothing ranked after it (the marks after this one, the layout of the view) runs, and the error is logged once.
  *
  * Other values that do not draw are no failure: vega measures what it can (a NaN, a negative radius) and goes on.
@@ -42,35 +42,31 @@ export function measurePath(path: unknown, scale = 1): void {
   renderSvgPath(NOWHERE, commands, 0, 0, scale)
 }
 
-/** Draw a shape mark's item: its mark's shape (a transform's), else its own. */
-function measureShape(item: { mark: { shape?: unknown }; shape?: unknown }): void {
-  if (typeof (item.mark.shape || item.shape) === 'function') return
-  ;((item.mark.shape || item.shape) as { context(context: null): unknown }).context(null)
-}
-
 /**
  * Where measuring the items of a mark of `type` fails: the error, and the first item it leaves unmeasured (the failing one, in the
  * mark's order: those after it are never measured either; a line or an area is measured as one, from its first item) -- or undefined
  * when they all measure. `clipPath` is the mark's clip, when it is an SVG path: vega bounds it after the items, which are measured by
- * then. `shaped`, whether a transform gave the mark a shape (a shape mark's).
+ * then.
  */
 /**
  * `uniform`: no encode set of the mark defines the channel judged here (`path` for a path mark, `shape` for a symbol or shape mark), so
  * every item carries the same value (a default or the config's) and the first item answers for all of them, at the same index (0). A
  * mark whose channel is encoded is judged item by item.
  */
-export function boundFailure(type: string, items: readonly SceneItem[], clipPath?: string, shaped = false, uniform = false): { error: unknown; from: number | undefined } | undefined {
+export function boundFailure(type: string, items: readonly SceneItem[], clipPath?: string, uniform = false): { error: unknown; from: number | undefined } | undefined {
   let at = 0
   const n = uniform ? Math.min(1, items.length) : items.length
   try {
     switch (type) {
       case 'path':
-        for (; at < n; at++) if (items[at]!.path != null) measurePath(items[at]!.path)
+        // (a value that is no text has no commands, and draws nothing: vega-scenegraph 5.3.3)
+        for (; at < n; at++) if (typeof items[at]!.path === 'string') measurePath(items[at]!.path)
         break
       case 'symbol':
         for (; at < n; at++) {
+          // (a shape that is no text is a circle)
           const shape = (items[at] as { shape?: unknown }).shape || 'circle'
-          if (typeof shape !== 'string' || !SYMBOLS.has(shape)) measurePath(shape)
+          if (typeof shape === 'string' && !SYMBOLS.has(shape)) measurePath(shape)
         }
         break
       case 'line':
@@ -82,7 +78,8 @@ export function boundFailure(type: string, items: readonly SceneItem[], clipPath
         }
         break
       case 'shape':
-        if (!shaped) for (; at < n; at++) measureShape({ mark: {}, shape: (items[at] as { shape?: unknown }).shape })
+        // (a shape mark's item draws its shape when that is a shape -- a function with a `context` -- and nothing otherwise: vega-scenegraph
+        // 5.3.3 never fails there)
         break
     }
   } catch (error) {

@@ -152,12 +152,10 @@ function cached<T>(name: string, limit: number, make: (d: string) => T): (d: str
  */
 const readSpecPath = cached('spec paths', 4096, (d) => readCommands(d, 'throw', false))
 export const svgPathCommands = (path: string): PathCommand[] => {
-  // (vega reads the text with `path.match(...)`: a value that is no text -- a number, an object -- throws the TypeError the engine
-  // gives that call)
-  if (typeof path !== 'string') (path as { match(pattern: RegExp): unknown }).match(COMMAND_LETTERS)
+  // (a value that is no text has no commands: vega-scenegraph 5.3.3 reads only a string)
+  if (typeof path !== 'string') return []
   return readSpecPath(path)
 }
-const COMMAND_LETTERS = /[mlhvzcsqta]/gi
 
 /** A spec's path text as far as it reads (see the module's note): what a canvas, the hit index and `intersect()` draw. Shared. */
 export const drawnPathCommands: (d: string) => PathCommand[] = cached('drawn path commands', 4096, (d) => readCommands(d, 'stop', false))
@@ -293,21 +291,37 @@ export function arcBeziers(ox: number, oy: number, rx: number, ry: number, rotat
  * Draw commands as vega-scenegraph `path/render.js` draws them, scaled by (sX, sY) and moved by (l, t). Forced by what vega draws,
  * to the bit: every number of a command is scaled first (an arc's radii and end, not its rotation or flags); a relative command
  * is offset by the current point and an absolute one is taken as it is; the offset is added last; an arc is its beziers
- * computed from the moved points. A smooth curve reflects the control point the replay last kept, whatever the command before
- * it was (`S`, `s` and `T`); only `t` looks at the command before it, which in a scaled replay is always read as a `t`, and
- * which a path cannot start without (vega reads the letter of a command that is not there).
+ * computed from the moved points; an arc between coincident points draws nothing, and one of no radius is a line (vega-scenegraph
+ * 5.3.1). A smooth curve (`S`, `s`, `T`, `t`) starts at the reflection of the control point the replay last kept when the command
+ * before it is a curve of its kind (`C`/`S` for a cubic, `Q`/`T` for a quadratic), else at the current point (5.3.3). In a scaled
+ * replay vega reads the command before as the one being drawn (its scaled copy is one array, reused): there every smooth curve but a
+ * first command reflects.
  */
 export function renderSvgPath(sink: BezierSink, path: readonly PathCommand[], l = 0, t = 0, sX = 1, sY = sX): void {
   const scaledReplay = sX !== 1 || sY !== 1
   let previous: string | null = null
   let x = 0, y = 0
-  // the control point kept for a smooth curve; the one a `t` made; the start of the subpath
+  // the control point kept for a smooth curve; the start of the subpath
   let cx = 0, cy = 0
-  // (vega's starts unset: a `t` read as following a `t` before any did reflects nothing, NaN)
-  let tcx = NaN, tcy = NaN
   let ax = 0, ay = 0
   let ex: number, ey: number
   const curve = (c1x: number, c1y: number, c2x: number, c2y: number, x3: number, y3: number): void => { sink.bezierCurveTo(c1x, c1y, c2x, c2y, x3, y3) }
+  /** The first control point of a smooth curve of `kind` (see above). */
+  const reflect = (kind: RegExp, letter: string): void => {
+    if (previous !== null && kind.test(scaledReplay ? letter : previous)) {
+      cx = 2 * x - cx
+      cy = 2 * y - cy
+    } else {
+      cx = x
+      cy = y
+    }
+  }
+  /** An SVG endpoint arc from (ox, oy) to (ex, ey), both moved. */
+  const arc = (ox: number, oy: number, rx: number, ry: number, rotation: number, large: number, sweep: number, toX: number, toY: number): void => {
+    if (ox === toX && oy === toY) return
+    if (rx === 0 || ry === 0) { sink.lineTo(toX, toY); return }
+    arcBeziersTo(curve, ox, oy, rx, ry, rotation, large, sweep, toX, toY)
+  }
   for (const cmd of path) {
     const c = (scaledReplay ? scaled(cmd, sX, sY) : cmd) as unknown as number[]
     const letter = cmd[0]
@@ -333,14 +347,14 @@ export function renderSvgPath(sink: BezierSink, path: readonly PathCommand[], l 
         break
       case 's':
         ex = x + c[3]!; ey = y + c[4]!
-        cx = 2 * x - cx; cy = 2 * y - cy
+        reflect(SMOOTH_CUBIC, letter)
         sink.bezierCurveTo(cx + l, cy + t, x + c[1]! + l, y + c[2]! + t, ex + l, ey + t)
         cx = x + c[1]!; cy = y + c[2]!
         x = ex; y = ey
         break
       case 'S':
         ex = c[3]!; ey = c[4]!
-        cx = 2 * x - cx; cy = 2 * y - cy
+        reflect(SMOOTH_CUBIC, letter)
         sink.bezierCurveTo(cx + l, cy + t, c[1]! + l, c[2]! + t, ex + l, ey + t)
         x = ex; y = ey
         cx = c[1]!; cy = c[2]!
@@ -357,31 +371,24 @@ export function renderSvgPath(sink: BezierSink, path: readonly PathCommand[], l 
         x = ex; y = ey
         cx = c[1]!; cy = c[2]!
         break
-      case 't': {
+      case 't':
         ex = x + c[1]!; ey = y + c[2]!
-        if (previous === null) throw new TypeError("Cannot read properties of null (reading '0')")
-        const before = scaledReplay ? 't' : previous
-        if (!/[QqTt]/.test(before)) { cx = x; cy = y }
-        else if (before === 't') { cx = 2 * x - tcx; cy = 2 * y - tcy }
-        else if (before === 'q') { cx = 2 * x - cx; cy = 2 * y - cy }
-        tcx = cx; tcy = cy
+        reflect(SMOOTH_QUADRATIC, letter)
         sink.quadraticCurveTo(cx + l, cy + t, ex + l, ey + t)
         x = ex; y = ey
-        cx = x + c[1]!; cy = y + c[2]!
         break
-      }
       case 'T':
         ex = c[1]!; ey = c[2]!
-        cx = 2 * x - cx; cy = 2 * y - cy
+        reflect(SMOOTH_QUADRATIC, letter)
         sink.quadraticCurveTo(cx + l, cy + t, ex + l, ey + t)
         x = ex; y = ey
         break
       case 'a':
-        arcBeziersTo(curve, x + l, y + t, c[1]!, c[2]!, c[3]!, c[4]!, c[5]!, c[6]! + x + l, c[7]! + y + t)
+        arc(x + l, y + t, c[1]!, c[2]!, c[3]!, c[4]!, c[5]!, c[6]! + x + l, c[7]! + y + t)
         x += c[6]!; y += c[7]!
         break
       case 'A':
-        arcBeziersTo(curve, x + l, y + t, c[1]!, c[2]!, c[3]!, c[4]!, c[5]!, c[6]! + l, c[7]! + t)
+        arc(x + l, y + t, c[1]!, c[2]!, c[3]!, c[4]!, c[5]!, c[6]! + l, c[7]! + t)
         x = c[6]!; y = c[7]!
         break
       case 'z': case 'Z': x = ax; y = ay; sink.closePath(); break
@@ -389,6 +396,9 @@ export function renderSvgPath(sink: BezierSink, path: readonly PathCommand[], l 
     previous = letter
   }
 }
+
+const SMOOTH_CUBIC = /[CcSs]/
+const SMOOTH_QUADRATIC = /[QqTt]/
 
 /** A command with its coordinates scaled (an arc's radii and end; its rotation and flags as they are). */
 function scaled(cmd: PathCommand, sX: number, sY: number): PathCommand {

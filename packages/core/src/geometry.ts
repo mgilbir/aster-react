@@ -539,13 +539,13 @@ export class PathData {
 const HALF_SQRT3 = Math.sqrt(3) / 2 // vega util/constants HalfSqrt3
 
 /**
- * A symbol's shape at radius `r` about the origin, as path data. vega: `symbols(item.shape || 'circle')`; any name that is not
- * a built-in shape is a custom SVG path, parsed and scaled by r (path-data.ts), which throws vega's "Invalid SVG path" error
+ * A symbol's shape at radius `r` about the origin, as path data. vega: `symbols(item.shape || 'circle')`, a shape that is no text a
+ * circle; any name that is not a built-in shape is a custom SVG path, parsed and scaled by r (path-data.ts), which throws vega's "Invalid SVG path" error
  * for an invalid one.
  */
 export function symbolData(shape: string | undefined, r: number, fmt: NumberFormat): PathData {
   const p = new PathData(fmt)
-  switch (shape || 'circle') {
+  switch ((typeof shape === 'string' && shape) || 'circle') {
     case 'square':
       return p.M(-r, -r).h(2 * r).v(2 * r).h(-2 * r).Z()
     case 'cross': {
@@ -639,11 +639,11 @@ let symbolCount = 0
 const SYMBOL_MAX = 1024
 
 /**
- * The geometry of a symbol shape at radius r. A shape that is not a string (the encode can make one anything) is not cached.
- * Throws vega's "Invalid SVG path" error for an invalid custom shape, every time it is asked for.
+ * The geometry of a symbol shape at radius r. A shape that is not a string (the encode can make one anything) is a circle, as an
+ * empty one is (vega-scenegraph 5.3.3). Throws vega's "Invalid SVG path" error for an invalid custom shape, every time it is asked for.
  */
 export function symbolGeometry(shape: string | undefined, r: number): SymbolGeometry {
-  if (shape !== undefined && typeof shape !== 'string') return new SymbolGeometry(shape, r)
+  if (typeof shape !== 'string') shape = undefined
   const name = shape || 'circle'
   let byR = SYMBOLS.get(name)
   let g = byR?.get(r)

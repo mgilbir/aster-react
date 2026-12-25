@@ -540,8 +540,8 @@ export function buildAxis(inp: AxisBuildInput): AxisBuilt {
     // `event.item.datum` and a tooltip handler see when the part is interactive
     if (items.length === rows.length) for (let i = 0; i < items.length; i++) items[i]!.datum = rows[i]
     let extent: Bounds | null = def.overlap ? thinOverlaps(items, rows, def.overlap, host, boxOf) : null
-    // the layout reads the extent of the ticks, the labels and the title only: a grid of a thousand lines is not measured
-    if (!extent && (part === 'tick' || part === 'label' || part === 'title')) {
+    // the layout reads the extent of the domain, the ticks, the labels and the title only: a grid of a thousand lines is not measured
+    if (!extent && (part === 'domain' || part === 'tick' || part === 'label' || part === 'title')) {
       extent = new Bounds()
       const scratch = new Bounds()
       for (const it of items) extent.union(boundLeaf(scratch.clear(), it))
@@ -588,8 +588,11 @@ function layoutAxis(group: Rec, titleItem: (SceneItem & Rec) | undefined, extent
   const known = orient === 'top' || orient === 'bottom' || orient === 'left' || orient === 'right'
 
   const box = new Bounds()
+  const domainBox = extents.get('domain')
   const tickBox = extents.get('tick')
   const labelBox = extents.get('label')
+  // the domain line is drawn `translate` off the plot edge, and its stroke reaches that far past it (vega 6.4.4, #4482)
+  if (domainBox) box.union(domainBox).translate(delta, delta)
   if (tickBox) box.union(tickBox)
   if (labelBox) box.union(labelBox)
 

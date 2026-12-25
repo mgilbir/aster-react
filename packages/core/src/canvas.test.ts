@@ -778,11 +778,6 @@ function only(scene: SceneRoot, symbols: boolean): SceneRoot {
 }
 
 /**
- * vega's SVG backend serialises a non-colour paint as fill="false" (which rasterises black); its canvas backend skips it. The SVG
- * conformance gate follows the SVG oracle; the browser canvas gate follows the canvas one.
- */
-const NON_COLOUR_PAINT = ['expr-fns.vg.json']
-/**
  * A path whose data holds an elliptical-arc command (`linkpath` with `shape: 'arc'`): the SVG writes the `A` command, the canvas traces
  * the arc as cubic curves, and this test's recorder compares commands, not the curves they draw. (The circle of a geo point has its own
  * reading above.) The pixels are compared in Chromium by `pnpm conformance:canvas`, where this spec passes.
@@ -796,7 +791,7 @@ describe('canvas/svg corpus parity (the vega corpus; the Vega-Lite corpus is com
     const compared: string[] = []
     const failures: Array<[string, string[]]> = []
     const unloadable: string[] = []
-    const excluded = new Set([...NON_COLOUR_PAINT, ...ARC_PATH])
+    const excluded = new Set(ARC_PATH)
     for (const name of names) {
       const doc = JSON.parse(readFileSync(join(CORPUS_DIR, name), 'utf8'))
       const spec = doc.spec ?? doc
@@ -810,7 +805,6 @@ describe('canvas/svg corpus parity (the vega corpus; the Vega-Lite corpus is com
         continue
       }
       const svg = renderSceneToSvg(scene)
-      if (NON_COLOUR_PAINT.includes(name) && !svg.includes('fill="false"')) failures.push([name, ['excluded for a non-colour paint, and has none']])
       if (ARC_PATH.includes(name) && !/ d="[^"]*A[\d.]/.test(svg)) failures.push([name, ['excluded for an arc command, and has none']])
       if (excluded.has(name)) continue
       let diffs: string[]
