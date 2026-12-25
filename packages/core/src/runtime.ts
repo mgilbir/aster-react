@@ -1061,8 +1061,7 @@ function prepareChartCtx(
     ...(chart.locale ? { locale: () => chartLocale(chart.locale) } : {}),
     unitIndexed: (name) => chart.unitIndexed?.includes(name) === true,
     setdata: makeSetdata(chart, setData),
-    // (a signal's modify() as the view is built: the modify part's, which a spec that calls modify() loads; modify.ts staticModify)
-    modify: (name, insert, remove, toggle, modifyTuple, values) => part('modify').staticModify(chart, setData, input, name, insert, remove, toggle, modifyTuple, values),
+    modify: makeStaticModify(chart, setData, input),
     containerSize: () => {
       const c = input.containerSize ?? input.measuredSize
       return c ? [c.width, c.height] : [undefined, undefined]
@@ -1394,6 +1393,48 @@ function asTested(now: unknown, was: unknown, depth = 0): boolean {
   return tested || depth > 0
 }
 
+/**
+ * `ExpressionRuntime.modify` for one evaluation, outside the event loop: a signal's `update` (or `init`) that calls `modify(...)`
+ * edits the dataset's input as the view is built, as vega's does on its first pulse (vega-lite 6.5 writes an animation's frame into
+ * its selection store so: the first frame is in the store before any tick). The edit is made once per content of its arguments --
+ * the fixed point evaluates a signal again when what it reads changes -- and the datasets are built again with it. A dataset whose rows
+ * the host gives (`input.data`, the event loop's edits among them) is the host's: the first pulse's edit is behind them. Only a dataset
+ * with no source, no url and no format of its own is edited here; `modify` of any other, or from anywhere but a signal, changes nothing.
+ */
+function makeStaticModify(chart: CompiledChart, state: SetDataState, input: RuntimeInput): NonNullable<ExpressionRuntime['modify']> {
+  return (name, insert, remove, toggle, modifyTuple, values) => {
+    const caller = state.caller
+    if (caller === undefined) return 0
+    const d = chart.data.find((x) => x.name === name)
+    if (d === undefined || sourceNames(d).length > 0 || (d as { url?: unknown }).url != null || d.format != null) return 0
+    const { checkModifyArgs, planModify, newChangeset, applyChangeset } = part('modify')
+    checkModifyArgs(insert, remove, toggle, modifyTuple, values)
+    // (a session hands a dataset its spec's own inline rows as its input: those are not the host's)
+    const given = ownGet(input.data, name)
+    const hosts = given != null && given !== d.values
+    // The host's rows (the event loop's edits handed back, or rows the host set as vega's `view.data(name, rows)` sets them) are what the
+    // dataset holds: the edit of the first pulse is behind them, as vega's is. What `modify` answers is vega's (1 when there is anything
+    // to do).
+    if (hosts) return (Array.isArray(given) && given.length) || insert || toggle ? 1 : 0
+    const values0 = Array.isArray(d.values) ? d.values : d.values == null ? [] : null
+    if (values0 === null) return 0
+    const key = contentKey([name, insert, remove, toggle, modifyTuple, values])
+    const done = (state.modified ??= new Map())
+    const last = done.get(caller)
+    if (last !== undefined && last.key === key) return last.ret
+    const base = state.rows.get(name) ?? copiedRows(ingestRows(values0 as Row[], 0, undefined, { dataset: name, source: 'values' }), 'modify')
+    let cs: ReturnType<typeof newChangeset> | undefined
+    const ret = planModify(base as never, () => (cs ??= newChangeset()), insert, remove, toggle, modifyTuple, values)
+    done.set(caller, { key, ret })
+    if (cs === undefined) return ret
+    const rows = copiedRows(ingestRows(applyChangeset(base as never, cs, (t) => t) as Row[], 0, undefined, { dataset: name, source: 'setdata' }), 'modify')
+    if (contentKey(base) !== contentKey(rows) || !state.rows.has(name)) {
+      state.rows.set(name, rows)
+      state.changed = true
+    }
+    return ret
+  }
+}
 
 /**
  * `ExpressionRuntime.setdata` for one evaluation. A module-level factory, like {@link makeTransformed}: a closure made inside

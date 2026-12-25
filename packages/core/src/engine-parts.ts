@@ -26,7 +26,6 @@ import type * as LimitsPart from './limits-meter.js'
 import type { drawnPathCommands, renderSvgPath, svgPathCommands } from './path-data.js'
 import type { sceneIntersect } from './scene-intersect.js'
 import type { applyChangeset, checkModifyArgs, newChangeset, planModify } from './modify.js'
-import type { staticModify } from './modify.js'
 import type { Timers } from './timer.js'
 import type { IncrementalEngine } from './runtime.js'
 import type { bindSceneSignals } from './signals.js'
@@ -52,7 +51,7 @@ import type { binOrdinal, quantileScale, quantize, threshold } from './scale-cla
 import type {
   createCanvasEvents, loadImages, paintsSameAs, renderSceneToCanvas, renderSceneToCanvasAppend, sceneImageUrls, snapshotCanvasScene, withSceneImages,
 } from './canvas.js'
-import type { sizelessImageUrls } from './image-load.js'
+import type { ImageStore } from './part-images.js'
 
 export interface EngineParts {
   /**
@@ -134,14 +133,14 @@ export interface EngineParts {
   /** The scene intersection behind the `intersect()` expression function (scene-intersect.ts). */
   intersect: { sceneIntersect: typeof sceneIntersect }
   /** The dataset edits of `modify()` and `setdata()` (modify.ts). */
-  modify: { planModify: typeof planModify; checkModifyArgs: typeof checkModifyArgs; newChangeset: typeof newChangeset; applyChangeset: typeof applyChangeset; staticModify: typeof staticModify }
+  modify: { planModify: typeof planModify; checkModifyArgs: typeof checkModifyArgs; newChangeset: typeof newChangeset; applyChangeset: typeof applyChangeset }
   /** The scheduler of `timer` event streams (timer.ts). */
   timer: { timers: Timers }
   /**
    * The bitmaps of image marks for the SVG shells (image-load.ts): an image with no size of its own is drawn at its natural size,
    * which a browser knows once it is loaded (vega's SVG renderer loads it so).
    */
-  images: { sizelessImageUrls: typeof sizelessImageUrls; loadImages: typeof loadImages; withSceneImages: typeof withSceneImages }
+  images: { imageStore: () => ImageStore }
   /** The canvas renderer (canvas.ts) as `<Chart renderer="canvas">` uses it: asked for by the renderer prop, never by a spec. */
   canvas: {
     createCanvasEvents: typeof createCanvasEvents; renderSceneToCanvas: typeof renderSceneToCanvas
