@@ -942,18 +942,18 @@ function paintsPattern(p: unknown, defs: SceneDefs[] | undefined): boolean {
  * differently by WebKit and Firefox), any other shape from its own segments. Returns the segments the paint reads. `inFrame`: any
  * shape is built in the item's frame, and a circle of no radius is its segments' lone point. `plain`: neither paint is a gradient.
  */
-function traceSymbol(ctx: CanvasLike, shape: string | undefined, r: number, x: number, y: number, angle: number, inFrame?: boolean, plain?: boolean): PathSeg[] {
+function traceSymbol(ctx: CanvasLike, shape: string | undefined, r: number, x: number, y: number, angle: number, inFrame?: boolean, plain?: boolean, inverse?: boolean): PathSeg[] {
   const arc = (shape == null || shape === 'circle') && (r > 0 || !inFrame)
   // (an arc-drawn circle's segments are read only for a gradient's box)
   const segs = arc && plain ? NO_SEGS : symbolSegs(shape, r)
-  if (arc) buildInItemFrame(ctx, x, y, angle, 1, 1, r)
-  else traceSegs(ctx, segs, x, y, angle, inFrame)
+  if (arc) buildInItemFrame(ctx, x, y, angle, 1, 1, r, inverse)
+  else traceSegs(ctx, segs, x, y, angle, inFrame || inverse, inverse)
   return segs
 }
 
 /** Trace `segs` at (x, y): built in the frame turned by `angle` when it turns, or when `inFrame`; else moved there. */
-function traceSegs(ctx: CanvasLike, segs: PathSeg[], x: number, y: number, angle: number, inFrame?: boolean): void {
-  if (angle || inFrame) buildInItemFrame(ctx, x, y, angle, 1, 1, segs)
+function traceSegs(ctx: CanvasLike, segs: PathSeg[], x: number, y: number, angle: number, inFrame?: boolean, inverse?: boolean): void {
+  if (angle || inFrame) buildInItemFrame(ctx, x, y, angle, 1, 1, segs, inverse)
   else { ctx.beginPath(); tracePath(ctx, segs, x, y) }
 }
 
@@ -963,8 +963,15 @@ function traceSegs(ctx: CanvasLike, segs: PathSeg[], x: number, y: number, angle
  */
 function paintSymbol(ctx: CanvasLike, it: SceneItem, defs: SceneDefs[] | undefined, inFrame?: boolean, plain?: boolean): void {
   const rec = it as Record<string, unknown>
-  paintPath(ctx, traceSymbol(ctx, rec.shape as string | undefined, radiusOfSize(it), it.x || 0, it.y || 0, (rec.angle as number) || 0, inFrame, plain), it,
-    defs, 'auto', plain ? undefined : gradientBox(it))
+  const box = plain ? undefined : gradientBox(it)
+  // A symbol whose fill or stroke is a gradient is built as vega's canvas builds it, up to the paint: in its own frame, let go by its
+  // inverse (see `buildInItemFrame`); a save around it then puts back the exact transform the inverse leaves an ulp off, so the items
+  // after it are where a full repaint, or an appended frame, draws them. (A throw in between is undone by the mark's own save.)
+  const g = box !== undefined
+  if (g) ctx.save()
+  paintPath(ctx, traceSymbol(ctx, rec.shape as string | undefined, radiusOfSize(it), it.x || 0, it.y || 0, (rec.angle as number) || 0, inFrame, plain, g), it,
+    defs, 'auto', box)
+  if (g) ctx.restore()
 }
 
 /** A symbol item's radius, from its size (an area). */
@@ -1010,13 +1017,17 @@ function renderLeafItem(it: SceneItem, ctx: CanvasLike, scene: SceneRoot, box?: 
       clipTo(ctx, undefined, 0, 0, clip.x ?? 0, clip.y ?? 0, clip.w, clip.h)
     }
     try {
+      // (a gradient-painted guide symbol is built as vega builds it, as `paintSymbol` builds one)
+      const g = symbolRadius !== undefined && paintsGradient(it)
+      if (g) ctx.save()
       if (symbolRadius !== undefined) {
-        traceSymbol(ctx, rec._symbolShape as string | undefined, symbolRadius, tx, ty, itemAngle(it) ?? 0)
+        traceSymbol(ctx, rec._symbolShape as string | undefined, symbolRadius, tx, ty, itemAngle(it) ?? 0, false, false, g)
       } else {
         // (turned, the SVG element carries translate(x,y) rotate(angle): built in that frame)
         traceSegs(ctx, segs, tx, ty, itemAngle(it) || 0)
       }
       paintPath(ctx, segs, it, defs, 'auto', box ?? leafGradientBox(it))
+      if (g) ctx.restore()
     } finally {
       if (clip) ctx.restore()
     }
@@ -1142,11 +1153,17 @@ function isGradientPaint(p: unknown): boolean {
  * stroke width is not rotated or scaled). `build`: what builds the path, as a function, as segments to trace, or as a circle's
  * radius (no closure per item for the commonest two).
  */
-function buildInItemFrame(ctx: CanvasLike, x: number, y: number, angle: number, sx: number, sy: number, build: (() => void) | PathSeg[] | number): void {
-  ctx.save()
+function buildInItemFrame(ctx: CanvasLike, x: number, y: number, angle: number, sx: number, sy: number, build: (() => void) | PathSeg[] | number, inverse?: boolean): void {
+  // `inverse`: the frame goes as vega's markItemPath draw lets it go, by its inverse (rotate back, translate back), not by a restore.
+  // The device-space path is the same, but WebKit (27) rasterizes a fill whose path was built under a transform that a `restore`
+  // then replaced a pixel differently at a hard gradient stop (a legend symbol's radial ring: canvas-guide-gradient-entries); the
+  // caller that asks for it puts the exact transform back after the paint (see `paintSymbol`).
+  // (`inverse` is asked for an unscaled frame only: a scale's inverse is not exact)
+  const a = angle ? (angle * Math.PI) / 180 : 0
+  if (!inverse) ctx.save()
   try {
     ctx.translate(x, y)
-    if (angle) ctx.rotate((angle * Math.PI) / 180)
+    if (a) ctx.rotate(a)
     if (sx !== 1 || sy !== 1) ctx.scale(sx, sy)
     ctx.beginPath()
     // (segments are traced at the origin; a number is a circle's radius: one full-turn arc about the origin)
@@ -1154,7 +1171,8 @@ function buildInItemFrame(ctx: CanvasLike, x: number, y: number, angle: number, 
     else if (Array.isArray(build)) tracePath(ctx, build)
     else build()
   } finally {
-    ctx.restore()
+    if (!inverse) ctx.restore()
+    else { if (a) ctx.rotate(-a); ctx.translate(-x, -y) }
   }
 }
 
