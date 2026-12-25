@@ -25,7 +25,7 @@ const CASES: Record<string, unknown[]> = {
 async function itemsOf(spec: Obj): Promise<string[]> {
   const view = new vega.View(vega.parse(spec as never), { renderer: 'none' })
   await view.runAsync()
-  const root = view.scenegraph().root as unknown as { items: Array<{ items: Array<{ marktype: string; items: Obj[] }> }> }
+  const root = (view.scenegraph() as unknown as { root: unknown }).root as unknown as { items: Array<{ items: Array<{ marktype: string; items: Obj[] }> }> }
   const rect = root.items[0]!.items.find((m) => m.marktype === 'rect')!
   const out = rect.items.map((i) => JSON.stringify([i.tooltip, i.description]))
   view.finalize()
