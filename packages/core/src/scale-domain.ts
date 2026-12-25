@@ -258,21 +258,27 @@ interface Member {
 }
 
 /**
- * The values of a literal member's `data` field once a dataset has taken them in: an object is its own row, so the field
- * reads its `data` property (a Date or an array has none); anything else is wrapped as `{data: value}`. A missing value
- * cannot be a row: the dataflow fails on it (`tupleid` reads a property of it), and so does the scale.
+ * The values of a literal member's `data` field once a dataset has taken them in: an object other than a Date is its own row, so
+ * the field reads its `data` property (an array has none); anything else, a Date included (vega-dataflow 6.1.4), is wrapped as
+ * `{data: value}`. A missing value cannot be a row: the dataflow fails on it (`tupleid` reads a property of it), and so does the scale.
  */
 function asRows(values: readonly unknown[]): unknown[] {
   return values.map((x) => {
     if (x == null) throw new TypeError(`Cannot read properties of ${x} (reading 'Symbol(vega_id)')`)
-    return typeof x === 'object' || typeof x === 'function' ? (x as { data?: unknown }).data : x
+    return (typeof x === 'object' && !(x instanceof Date)) || typeof x === 'function' ? (x as { data?: unknown }).data : x
   })
 }
+
+const isSignalEntry = (v: unknown): v is { signal: unknown } => v !== null && typeof v === 'object' && !!(v as { signal?: unknown }).signal
 
 function membersOf(domain: { fields: unknown[]; data?: string }, ctx: ScaleContext): Member[] {
   return domain.fields.map((entry): Member => {
     if (isString(entry)) return { data: domain.data, field: entry }
-    if (isArray(entry)) return { literal: asRows(entry as unknown[]) }
+    // (a list that holds a `{signal}` is the list of its values, each signal read: vega-parser 7.1.3)
+    if (isArray(entry)) {
+      const list = entry as unknown[]
+      return { literal: asRows(list.some(isSignalEntry) ? list.map((v) => (isSignalEntry(v) ? signalValue(String(v.signal), ctx) : v)) : list) }
+    }
     const reference = (entry as { signal?: unknown }).signal
     if (reference) {
       const v = signalValue(String(reference), ctx)

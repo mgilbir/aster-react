@@ -207,6 +207,11 @@ export interface SignalBindOptions {
    */
   containerSize?: () => [number | undefined, number | undefined]
   /**
+   * The view's container element (vega's `view.container()`): what a `container:resize` stream (vega 6.4) observes. Without it, or
+   * without a `ResizeObserver`, such a stream never fires.
+   */
+  container?: unknown
+  /**
    * A client point in the element's coordinates, as the host maps it, given the event's `timeStamp` (`createPointMapper`'s `map`:
    * the element's screen CTM read once per event, which a host reads at the start of the event, before anything is patched).
    * Without it the element's CTM is read at every call (`clientToSvg`), as vega reads its element's rect.
@@ -778,10 +783,10 @@ function bindSignalEventsDefs(
 
   /** vega-functions modify.js: queue the edit; the dataset is pulsed in a run of its own once the one that asked has finished. */
   const modifyData = (name: string, insert: unknown, remove: unknown, toggle: unknown, modifyTuple: unknown, values: unknown): number => {
-    if (!datasets.has(name)) {
-      if (markNames.has(name)) return modifyMark(name, insert, remove, toggle, modifyTuple, values)
-      throw new Error(`Cannot modify the unknown data set "${name}"`)
-    }
+    if (!datasets.has(name) && !markNames.has(name)) throw new Error(`Cannot modify the unknown data set "${name}"`)
+    // (what vega checks of the arguments, before anything is edited)
+    part('modify').checkModifyArgs(insert, remove, toggle, modifyTuple, values)
+    if (!datasets.has(name)) return modifyMark(name, insert, remove, toggle, modifyTuple, values)
     if (!handling) throw new Error('modify() is only available while an event is being handled')
     const { planModify, newChangeset } = part('modify')
     return planModify(rawOf(name), () => {
@@ -836,8 +841,7 @@ function bindSignalEventsDefs(
       }, 1)
     }
     if (modifyTuple) {
-      if (typeof modifyTuple === 'function') throw new Error('modify parameter must be a data tuple, not a function')
-      if (typeof modifyTuple === 'object') for (const key in values as object) m.mods.push({ tuple: modifyTuple, field: key, value: (values as Record<string, unknown>)[key] })
+      if (typeof modifyTuple === 'object') for (const key in values as object) if (Object.hasOwn(values as object, key)) m.mods.push({ tuple: modifyTuple, field: key, value: (values as Record<string, unknown>)[key] })
     }
     return 1
   }
@@ -1212,7 +1216,7 @@ function bindSignalEventsDefs(
    * vega-view `permit(view, key, type)` over `config.events[key]` (`false`: none; a list or an object: the types it names), and for
    * `window` and selector sources the host's policy (`SignalBindOptions.eventSources`) first. A blocked listener is told once.
    */
-  const permitted = (key: 'view' | 'window' | 'selector' | 'timer', type: string | number | undefined): boolean => {
+  const permitted = (key: 'view' | 'window' | 'selector' | 'container' | 'timer', type: string | number | undefined): boolean => {
     if (key === 'window' || key === 'selector') {
       const policy = opts.eventSources?.[key] ?? DEFAULT_EVENT_SOURCES[key]
       if (policy === false || (Array.isArray(policy) && !policy.includes(String(type)))) {
@@ -1294,6 +1298,10 @@ function bindSignalEventsDefs(
       if (source === 'view') {
         // (vega's handlers say which of the types they listen to an event was handed over as: `event.vegaType`)
         if (permitted('view', type)) viewEvents.on(String(type), (e, item, vegaType) => { defineExt(e, 'vegaType', vegaType ?? String(type)); deliver(e as ExtEvent, true, e, item) })
+      } else if (source === 'container') {
+        // vega-view 6.2: the container's resizes, and no other event of it
+        if (type !== 'resize') once('warn', 'Unsupported container event type: ' + String(type))
+        else if (permitted('container', type)) observeContainer((e) => deliver(e, false, e))
       } else {
         // vega-view events.js: a window or selector source the config does not permit is not resolved
         let targets: EventTarget[] | null = null
@@ -1315,6 +1323,27 @@ function bindSignalEventsDefs(
     return s
   }
   const domStreams = new Map<string, Stream[]>()
+
+  /**
+   * A `container:resize` stream's source (vega-view 6.2 `observeContainer`): the container's client size as a ResizeObserver reports
+   * it, an event `{type: 'resize', target}` for each change; a notification that leaves the size as it was sends nothing, nor does a
+   * container hidden to 0 x 0 (the size it had is kept, so showing it again at that size is a change).
+   */
+  const observeContainer = (send: (e: ExtEvent) => void): void => {
+    const el = opts.container as { clientWidth: number; clientHeight: number } | undefined
+    if (typeof ResizeObserver === 'undefined' || !el || typeof el !== 'object') return
+    let width = el.clientWidth
+    let height = el.clientHeight
+    const observer = new ResizeObserver(() => {
+      if (el.clientWidth === width && el.clientHeight === height) return
+      width = el.clientWidth
+      height = el.clientHeight
+      if (!width && !height) return
+      send({ type: 'resize', target: el } as unknown as ExtEvent)
+    })
+    observer.observe(el as unknown as Element)
+    detachFns.push(() => observer.disconnect())
+  }
 
   let nodeCounter = 0
   const buildStream = (def: StreamDef & { markrole?: string }, keyBase: string, scope: Scope | null): Stream => {
@@ -2195,7 +2224,7 @@ export function bindSceneSignals(
   scene: SceneRoot,
   signals: Record<string, unknown>,
   hooks: SignalEventHooks = {},
-  opts: Pick<SignalBindOptions, 'pick' | 'data' | 'owner' | 'containerSize' | 'events' | 'eventSources' | 'hover' | 'point'> = {},
+  opts: Pick<SignalBindOptions, 'pick' | 'data' | 'owner' | 'containerSize' | 'container' | 'events' | 'eventSources' | 'hover' | 'point'> = {},
 ): SignalBinding {
   const chart = scene.compiled
   const runtime = scene.runtime

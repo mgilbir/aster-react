@@ -359,10 +359,12 @@ function schemeRange(type: string, st: Settings, size: number): unknown {
     if (!scheme) raise(`Unrecognized scheme name: ${st.scheme}`)
   }
 
-  // how many colours a discrete range needs
+  // how many colours a discrete range needs (an ordinal scale's: the scheme's `count`, else the domain's, else the default: vega-encode
+  // 5.2.2)
   const classes =
     type === vs.Threshold ? size + 1
     : type === vs.BinOrdinal ? size - 1
+    : type === vs.Ordinal ? (+(st.schemeCount as number) ? schemeClasses(st.schemeCount) : size || DEFAULT_CLASSES)
     : type === vs.Quantile || type === vs.Quantize ? schemeClasses(st.schemeCount)
     : size
 

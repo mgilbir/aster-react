@@ -13,7 +13,7 @@
  * dataset's rows is treated as a property pattern, as any plain object is, and one handed to `modify`
  * stands for the first row equal to it.
  */
-import { array, isArray, isFunction, isObject } from './util.js'
+import { array, DisallowedObjectProperties, isArray, isFunction, isObject } from './util.js'
 
 type Tuple = Record<string, unknown>
 
@@ -54,12 +54,66 @@ function equalArray(a: readonly unknown[], b: readonly unknown[]): boolean {
 
 function equalObject(a: object, b: object): boolean {
   for (const key in a) {
+    if (!Object.hasOwn(a, key)) continue
     if (!equal((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key])) return false
   }
   return true
 }
 
 const removePredicate = (props: object) => (t: Tuple): boolean => equalObject(props, t)
+
+/** The prototypes of the built-in types: a value that is one of them is no data. */
+const BUILTIN_PROTOTYPES: ReadonlySet<unknown> = new Set([
+  Object.prototype, Array.prototype, Function.prototype, Map.prototype, Set.prototype, WeakMap.prototype, WeakSet.prototype,
+  RegExp.prototype, Date.prototype, Error.prototype, Promise.prototype,
+])
+/** A prototype object: a built-in one, or one whose own `constructor` is a function whose `prototype` it is. */
+function isPrototypeObject(v: unknown): boolean {
+  if (!v || typeof v !== 'object') return false
+  if (BUILTIN_PROTOTYPES.has(v)) return true
+  const ctor = Object.hasOwn(v, 'constructor') ? (v as { constructor: unknown }).constructor : undefined
+  return typeof ctor === 'function' && (ctor as { prototype?: unknown }).prototype === v
+}
+/** Plain data: a primitive, an object of no prototype or of a prototype that has none (an object literal's), or an ordinary array. */
+function isPlainData(v: unknown): boolean {
+  if (v == null || typeof v !== 'object') return true
+  const proto = Object.getPrototypeOf(v)
+  if (proto === null) return true
+  if (Array.isArray(v)) {
+    const base = Object.getPrototypeOf(proto)
+    return base !== null && Object.getPrototypeOf(base) === null
+  }
+  return Object.getPrototypeOf(proto) === null
+}
+function checkValue(v: unknown, label: string, plain: boolean): void {
+  if (isFunction(v)) throw new Error(`modify ${label} must be data, not a function`)
+  if (isPrototypeObject(v)) throw new Error(`modify ${label} cannot reference prototype objects`)
+  if (plain && !isPlainData(v)) throw new Error(`modify ${label} must be plain data`)
+}
+/** A list is checked itself and element by element (what lies deeper is never called, and never a prototype the edit writes to). */
+function checkData(value: unknown, label: string, plain = true): void {
+  checkValue(value, label, plain)
+  if (isArray(value)) for (const v of value) checkValue(v, label, plain)
+}
+
+/**
+ * The arguments of a `modify(...)` call, as vega-functions 6.2.2 checks them before anything is edited (and before an edit with
+ * nothing to do returns): the rows inserted, removed and toggled, and the tuple modified, are plain data; the values written are no
+ * function and no prototype, under a name that is no member of Object.prototype (nor `__proto__`, `then`, `toJSON`, `prototype`).
+ */
+export function checkModifyArgs(insert: unknown, remove: unknown, toggle: unknown, modifyArg: unknown, values: unknown): void {
+  checkData(insert, 'insert argument')
+  checkData(remove, 'remove argument')
+  checkData(toggle, 'toggle argument')
+  if (!modifyArg) return
+  checkData(modifyArg, 'parameter')
+  if (values === null || values === undefined) return
+  for (const key in values as object) {
+    if (!Object.hasOwn(values as object, key)) continue
+    if (DisallowedObjectProperties.has(key) || key === 'prototype') throw new Error('modify values contain invalid property name')
+    checkData((values as Record<string, unknown>)[key], 'values', false)
+  }
+}
 
 /**
  * Queue one `modify(...)` call into `changes`. `rows` is the dataset's input as of the start of the pass.
@@ -104,13 +158,11 @@ export function planModify(
   }
 
   if (modifyArg) {
-    if (isFunction(modifyArg)) {
-      throw Error('modify parameter must be a data tuple, not a function')
-    }
     // A tuple read back through `data()` is a copy of the row the dataset holds (the evaluation never hands out
     // its inputs), so one that is not a row itself stands for the first row equal to it.
     const target = rows.includes(modifyArg as Tuple) ? (modifyArg as Tuple) : (rows.find((r) => equalObject(modifyArg as object, r)) ?? (modifyArg as Tuple))
     for (const key in values as object) {
+      if (!Object.hasOwn(values as object, key)) continue
       const value = (values as Record<string, unknown>)[key]
       cs.mod.push({ tuple: target, field: key, value })
     }

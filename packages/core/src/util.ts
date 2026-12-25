@@ -96,7 +96,8 @@ export function toSet(_: readonly unknown[]): Record<string, true> {
 export function extend<T extends object>(_: T, ...args: unknown[]): T {
   for (const arg of args) {
     for (const k in arg as Record<string, unknown>) {
-      (_ as Record<string, unknown>)[k] = (arg as Record<string, unknown>)[k]
+      // (an own `__proto__` key of JSON is never written: it would set the target's prototype, vega-util 2.1.5)
+      if (k !== '__proto__') (_ as Record<string, unknown>)[k] = (arg as Record<string, unknown>)[k]
     }
   }
   return _
@@ -109,14 +110,15 @@ export function hasOwnProperty(object: unknown, property: string | number | symb
 
 /**
  * Object property names the expression evaluator refuses (prototype
- * accessors and Object.prototype methods) — vega-util's
+ * accessors and Object.prototype methods, and `then` and `toJSON`, which a
+ * promise and a JSON serializer call) — vega-util's
  * `DisallowedObjectProperties`, ported so the interpreter's security
  * blocklist is ours.
  */
 export const DisallowedObjectProperties: ReadonlySet<string> = new Set([
   'constructor', '__defineGetter__', '__defineSetter__', 'hasOwnProperty',
   '__lookupGetter__', '__lookupSetter__', 'isPrototypeOf', 'propertyIsEnumerable',
-  'toString', 'valueOf', 'toLocaleString', '__proto__',
+  'toString', 'valueOf', 'toLocaleString', '__proto__', 'then', 'toJSON',
 ])
 
 // --- type coercion -----------------------------------------------------------
@@ -439,8 +441,9 @@ export function extent<T>(
         }
       }
     } else {
-      // the loop guard bounds i below n, so the indexed element exists
-      for (v = f(array[i] as T); i < n && (v == null || v !== v); v = f(array[++i] as T)) { /* skip */ }
+      // (the accessor is never called past the end: with no valid value the extent is two undefineds, vega-util 2.1.4)
+      for (v = f(array[i] as T); (v == null || v !== v) && ++i < n; v = f(array[i] as T)) { /* skip */ }
+      if (i === n) return [undefined, undefined]
       min = max = v
       for (; i < n; ++i) {
         v = f(array[i] as T)

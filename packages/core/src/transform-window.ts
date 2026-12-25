@@ -36,9 +36,9 @@ function rankFunction(): (at: Position) => number {
   return ({ rows, index, compare }) => (index && compare(rows[index - 1], rows[index]) ? (rank = index + 1) : rank)
 }
 
-/** The share of the partition at or before the current row's last peer. */
+/** The share of the partition at or before the current row's last peer (the first row's peers too: vega-transforms 5.2.5). */
 function cumulativeShare(): (at: Position) => number {
-  let last = 0
+  let last = -1
   return ({ rows, index, compare }) => {
     let i = index
     if (last < i) {

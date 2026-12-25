@@ -6,7 +6,7 @@
  * ones (geopoint, geopath, geojson, linkpath). Loaded by the `@aster-charts/core/transforms` addon; the core bundle keeps only
  * the transforms a plain chart uses. Shared internals come from transform.ts.
  */
-import { error, extent as vegaExtent, ownGet, copyTupleWith } from './util.js'
+import { ascending, error, extent as vegaExtent, ownGet, copyTupleWith } from './util.js'
 import { orderOf } from './tuple-order.js'
 import { fieldOf } from './transform-agg.js'
 import { allot, allotUpTo, copiedRows, meterTick, sortMetered } from './limits.js'
@@ -157,34 +157,32 @@ function voronoiRows(rows: Row[], t: Record<string, unknown>, ctx: TransformCont
 /** What `crossfilter` publishes as its `signal`: the per-tuple filter bitmaps `resolvefilter` reads (vega-crossfilter Bitmaps). */
 export interface CrossfilterBitmaps { mask: number; data(): Row[]; curr(): Uint32Array }
 
-const ascendingValues = (a: unknown, b: unknown): number => (a == null || b == null ? NaN : (a as number) < (b as number) ? -1 : (a as number) > (b as number) ? 1 : (a as number) >= (b as number) ? 0 : NaN)
-
-/** d3-array `bisectLeft` (the comparable-self check included): the position of `x` among the sorted `a`. */
+/**
+ * The position of `x` among the sorted `a` (vega-crossfilter 5.1.4: d3-array's `bisector(ascending).left` over vega's `ascending`,
+ * a comparator of two arguments, so with no check that `x` compares equal to itself): the first value not `ascending`-before `x`.
+ */
 function bisectLeftValues(a: readonly unknown[], x: unknown): number {
   let lo = 0
   let hi = a.length
-  if (lo < hi) {
-    if (ascendingValues(x, x) !== 0) return hi
-    // bounded: binary search: log2 of the list
-    do {
-      const mid = (lo + hi) >>> 1
-      if (ascendingValues(a[mid], x) < 0) lo = mid + 1
-      else hi = mid
-    } while (lo < hi)
+  // bounded: binary search: log2 of the list
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1
+    if (ascending(a[mid], x) < 0) lo = mid + 1
+    else hi = mid
   }
   return lo
 }
 
 /**
- * The bit of one dimension, by the sorted order of its field (vega-crossfilter SortedIndex): the index permuted by the values, `<` / `>`
- * order (an incomparable pair is a tie); the tuples before the position of `from` and from the position of `to` on lie outside.
+ * The bit of one dimension, by the sorted order of its field (vega-crossfilter SortedIndex): the index permuted by the values in vega's
+ * `ascending` order (missing values first); the tuples before the position of `from` and from the position of `to` on lie outside.
  */
 function markOutsideSorted(data: Row[], f: (r: Row) => unknown, from: unknown, to: unknown, bit: number, curr: Uint32Array): void {
   const n = data.length
   const values = data.map((r) => f(r))
   const index = new Uint32Array(n)
   for (let i = 0; i < n; i++) index[i] = i
-  Array.prototype.sort.call(index, (a: number, b: number) => (values[a]! < values[b]! ? -1 : values[a]! > values[b]! ? 1 : 0))
+  Array.prototype.sort.call(index, (a: number, b: number) => ascending(values[a], values[b]))
   const sorted = Array.from(index, (k) => values[k])
   const lo = bisectLeftValues(sorted, from)
   const hi = bisectLeftValues(sorted, to)
@@ -195,9 +193,9 @@ function markOutsideSorted(data: Row[], f: (r: Row) => unknown, from: unknown, t
 
 /**
  * The same bit when no sort is needed: every value is a number (none NaN) and so is each end of the range, so the order is total and
- * a tuple sits before the position of `from` exactly when it is `< from`, and from the position of `to` on exactly when it is
- * `>= to` (an end that is NaN is the position past the last tuple: the one before it takes every tuple, the other none). Returns
- * false, having marked nothing, when a value or an end is anything else -- the sorted order of those is the sort's to say.
+ * a tuple sits before the position of `from` exactly when it is `< from`, and from the position of `to` on exactly when it is not
+ * `< to` (an end that is NaN is the first position: no tuple is before it, every tuple from it on). Returns false, having marked
+ * nothing, when a value or an end is anything else -- the sorted order of those is the sort's to say.
  */
 function markOutsideNumeric(data: Row[], f: (r: Row) => unknown, from: unknown, to: unknown, bit: number, curr: Uint32Array): boolean {
   if (typeof from !== 'number' || typeof to !== 'number') return false
@@ -208,11 +206,9 @@ function markOutsideNumeric(data: Row[], f: (r: Row) => unknown, from: unknown, 
     if (typeof v !== 'number' || v !== v) return false
     values[i] = v
   }
-  // (an end that is NaN is the position n: below it is every tuple; from it on, none)
-  const all = from !== from
   for (let i = 0; i < n; i++) {
     const v = values[i]!
-    if (all || v < from || v >= to) curr[i]! |= bit
+    if (v < from || !(v < to)) curr[i]! |= bit
   }
   return true
 }
@@ -469,6 +465,7 @@ const geoAccessor = (f: unknown): ((r: Row) => unknown) => fieldOf(f)
 function geopointRows(rows: Row[], t: Record<string, unknown>, ctx: TransformContext): Row[] {
   const projName = String(t.projection)
   const projection = ctx.projections?.get(projName) as GeoProjection | undefined
+  if (!projection && ctx.failedProjections?.has(projName)) return rows
   if (!projection) throw new Error(`Unrecognized scale name: ${JSON.stringify(projName)}`)
   const fields = (t.fields as [unknown, unknown]) ?? ['lon', 'lat']
   const lon = geoAccessor(fields[0])
@@ -494,6 +491,7 @@ function geopathRows(rows: Row[], t: Record<string, unknown>, ctx: TransformCont
   } else {
     const projName = String(t.projection)
     path = (ctx.projections?.get(projName) as GeoProjection | undefined)?.path
+    if (!path && ctx.failedProjections?.has(projName)) return rows
     if (!path) throw new Error(`Unrecognized scale name: ${JSON.stringify(projName)}`)
   }
   // (no field: the row itself is the GeoJSON feature)

@@ -36,7 +36,7 @@ import {
 import { transformParams, type ParamKind, type TransformParam } from './transform-params.js'
 import { TUPLE_MAKING_TRANSFORMS, transformTypeOf } from './transform-names.js'
 import { guideReading, legendLayout, legendSizeExpression, type GuideEnv, type GuideKind } from './guide-model.js'
-import { isObjectLike, isRecord, splitAccessPath, TextTable } from './util.js'
+import { DisallowedObjectProperties, isObjectLike, isRecord, splitAccessPath, TextTable } from './util.js'
 import { dataKey, expressionReads, unitIndexedIn } from './expr-reads.js'
 import { follow, node, Propagation, type SignalNode } from './signal-propagation.js'
 import { isSignalRef as isSignalObject, VIEW_SIGNALS, viewSignals } from './view-props.js'
@@ -76,6 +76,8 @@ function guideRoleGroupRefusal(m: Rec, facet: boolean): SpecParseError | undefin
 class Scope {
   // (a scope with nothing declared is common: the collections are made when there is a name to put in them)
   private signals: Set<string> | null = null
+  /** The `value` each signal of this scope is made with (what vega's operators read of it as the view is built), when it has one. */
+  private values: Map<string, unknown> | null = null
   private scales: Map<string, string> | null = null
   constructor(readonly parent: Scope | null = null) {
     if (parent) this.addSignal('parent')
@@ -83,7 +85,16 @@ class Scope {
 
   get isGroup(): boolean { return this.parent !== null }
 
-  addSignal(name: unknown): void { (this.signals ??= new Set()).add(String(name)) }
+  addSignal(name: unknown, value?: unknown): void {
+    (this.signals ??= new Set()).add(String(name))
+    if (value !== undefined) (this.values ??= new Map()).set(String(name), value)
+  }
+
+  /** The value the innermost signal of that name is made with (undefined: none, or no such signal). */
+  signalValue(name: string): unknown {
+    for (let s: Scope | null = this; s; s = s.parent) if (s.signals?.has(name)) return s.values?.get(name)
+    return undefined
+  }
   addScale(name: unknown, type?: unknown): void { (this.scales ??= new Map()).set(String(name), type ? String(type) : 'linear') }
 
   /**
@@ -128,6 +139,9 @@ const parseError = (e: unknown): SpecParseError => new SpecParseError(e instance
 const textOf = (v: unknown): string => (typeof v === 'string' ? v : stringValue(v) + '')
 
 class Check {
+  /** A guide part's encode, wrapped by the part's name, whose sets are already checked (as the part's, not as sets of their own). */
+  private encodeSetsChecked: unknown = null
+
   private scope = new Scope()
   /** the data sets the scope being read knows (see spec-structure.ts `Names`) */
   private names = new Names()
@@ -347,7 +361,7 @@ class Check {
   private declare(signals: readonly Rec[]): void {
     for (const s of signals) {
       if (s.push !== 'outer') {
-        this.scope.addSignal(s.name)
+        this.scope.addSignal(s.name, s.value)
         continue
       }
       if (!this.scope.hasSignal(String(s.name))) throw new SpecParseError('No prior signal definition for "outer" push: ' + stringValue(s.name))
@@ -490,6 +504,17 @@ class Check {
           if (this.owner !== null) this.edge(dataKey(String(name)), this.owner)
         }
       }
+      // (vega 6.4.4: a name a transform writes its output under is checked as it is read, each of a list in turn; one a signal gives is
+      // checked as the view is built, with the `value` the signal is made with -- a signal's `init` and `update` run later)
+      if (p.name === 'as') {
+        for (const name of p.list && Array.isArray(value) ? value : [value]) {
+          if (!isSignalObject(name)) checkOutputName(name)
+          else if (this.scope.hasSignal(String(name.signal))) {
+            const given = this.scope.signalValue(String(name.signal))
+            for (const each of !Array.isArray(value) && Array.isArray(given) ? given : [given]) checkOutputName(each)
+          }
+        }
+      }
       if (p.kind === 'expression' || (p.kind !== 'value' && isObject(value))) this.parameter(value, p.kind)
       if (isObject(value)) this.lambdas(value, lambdas)
     }
@@ -514,7 +539,10 @@ class Check {
       // (a comparator is `{field, order}`, each of which is a value or a list of them; any other parameter is a value or a list)
       const parts = kind === 'compare' && isRecord(value) ? [...specList(value.field), ...specList(value.order)] : Array.isArray(value) ? value : [value]
       for (const part of parts) {
-        if (!isSignalObject(part) && isObject(part) && (part as Rec).expr) this.expression((part as Rec).expr)
+        if (isSignalObject(part) || !isObject(part)) continue
+        // (a field written `{expr, as}` or `{field, as}` names its output: checked before its expression is read, vega 6.4.4)
+        if (kind === 'field' && ((part as Rec).expr || (part as Rec).field)) checkOutputName((part as Rec).as)
+        if ((part as Rec).expr) this.expression((part as Rec).expr)
       }
     }
   }
@@ -693,7 +721,10 @@ class Check {
     if (symbols) this.objectProperty(legendLayout(g, this.env), lambdas)
     if (isRecord(g.encode)) {
       for (const key of Object.keys(g.encode)) {
+        // (a guide's part holds encode sets: they are checked as a mark's are, vega-parser 7.1.5 `extendEncode`)
+        if (isRecord(g.encode[key])) checkEncodeSets(g.encode[key])
         const one = { [key]: g.encode[key] }
+        this.encodeSetsChecked = one
         if (symbols && ENTRY_PARTS.test(key)) this.within(new Scope(this.scope), () => this.encode(one))
         else this.encode(one)
       }
@@ -806,11 +837,11 @@ class Check {
     else for (const ref of specList(facet.groupby)) key(ref)
   }
 
-  /** vega-parser `clip`: a `{signal}`, or a clip path or sphere written into the call that draws it (`pathShape(...)`, `geoShape(...)`). */
+  /** vega-parser `clip`: a `{signal}` read as a boolean (`!!(...)`), or a clip path or sphere written into the call that draws it (`pathShape(...)`, `geoShape(...)`). */
   private clip(clip: unknown, lambdas: string[]): void {
     if (!isRecord(clip)) return
     const param = (v: unknown): string => (isRecord(v) && v.signal ? `${v.signal as string}` : stringValue(v))
-    const expr = clip.signal ? `${clip.signal as string}` : clip.path ? 'pathShape(' + param(clip.path) + ')' : clip.sphere ? 'geoShape(' + param(clip.sphere) + ', {type: "Sphere"})' : undefined
+    const expr = clip.signal ? `!!(${clip.signal as string})` : clip.path ? 'pathShape(' + param(clip.path) + ')' : clip.sphere ? 'geoShape(' + param(clip.sphere) + ', {type: "Sphere"})' : undefined
     if (expr !== undefined) this.signalRef(expr, lambdas)
   }
 
@@ -819,15 +850,21 @@ class Check {
   /** The blocks of an encode set (`enter`, `update`, ...) and, for a guide, those of each of its parts. */
   encode(encode: unknown, depth = 0): void {
     if (!isRecord(encode)) return
+    // (a mark's set names and channels are checked in this walk of them; a guide's were, by its part, before)
+    const checks = depth === 0 && this.encodeSetsChecked !== encode
     for (const key of Object.keys(encode)) {
       const block = encode[key]
+      if (checks) checkSetName(key)
       if (!isRecord(block)) continue
       if (depth === 0 && !BLOCKS.has(key)) {
+        // (a mark's set of its own name is a set: its channels are checked)
+        if (checks) for (const channel of Object.keys(block)) checkChannelName(channel)
         // a guide's part (`labels`, `ticks`, ...) holds blocks of its own
         this.encode(block, 1)
         continue
       }
       for (const channel of Object.keys(block)) {
+        if (checks) checkChannelName(channel)
         // (a channel is written onto the item under its own name: none may name the engine's own slots, item-slots.ts)
         if (isEngineSlot(channel)) throw new SpecParseError(engineSlotMessage(channel, `encode block "${key}"`))
         const entry = block[channel]
@@ -859,6 +896,41 @@ const BLOCKS: ReadonlySet<string> = new Set(['enter', 'update', 'exit', 'hover',
 // -- the text vega makes of an encode entry ----------------------------------------------------------------------------
 
 /** Whether an object or list has a `{signal}` anywhere in it. */
+/**
+ * A name a transform writes an output under (vega-parser 6.4.4's `checkOutputName`): a string, and not a member of Object.prototype nor
+ * `__proto__`, `then` or `toJSON` (`constructor` aside: a column of that name is data). Null and undefined write nothing.
+ */
+export function checkOutputName(name: unknown): void {
+  if (name == null) return
+  if (typeof name !== 'string') throw new SpecParseError('Illegal property name.')
+  if (name !== 'constructor' && DisallowedObjectProperties.has(name)) throw new SpecParseError('Illegal property: ' + name)
+}
+
+/** Item fields vega's scenegraph keeps for itself, which vega-parser 7.1.5 refuses as encode channels. */
+const RESERVED_CHANNELS: ReadonlySet<string> = new Set(['mark', 'bounds', 'items', 'datum', 'pathCache', 'dirty', 'exit', 'clip_id'])
+
+/**
+ * The names of an encode's sets and of their channels, as vega-parser 7.1.5 checks them before it reads one: no set or channel named
+ * as a member of Object.prototype, `__proto__`, `then`, `toJSON` or `prototype`, and no channel that is one of the scenegraph's own
+ * fields or starts with `_` (`_anchor` aside, which a legend title's encode uses).
+ */
+function checkEncodeSets(sets: Rec): void {
+  for (const set of Object.keys(sets)) checkEncodeSet(set, sets[set])
+}
+/** One encode set: its name, then each of its channels' (vega-parser 7.1.5 `extendEncode`'s refusals). */
+function checkEncodeSet(set: string, block: unknown): void {
+  checkSetName(set)
+  if (block != null) for (const channel of Object.keys(block)) checkChannelName(channel)
+}
+function checkSetName(set: string): void {
+  if (DisallowedObjectProperties.has(set) || set === 'prototype') throw new SpecParseError('Illegal property: ' + set)
+}
+function checkChannelName(channel: string): void {
+  if (DisallowedObjectProperties.has(channel) || channel === 'prototype' || RESERVED_CHANNELS.has(channel) || (channel[0] === '_' && channel !== '_anchor')) {
+    throw new SpecParseError('Illegal property: ' + channel)
+  }
+}
+
 function holdsSignal(node: unknown, depth = 0): boolean {
   if (!isObject(node) || depth > 64) return false
   if (!Array.isArray(node) && node.signal) return true
