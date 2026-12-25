@@ -1052,6 +1052,8 @@ function ChartView({
     }, {
       ...(eventSources ? { eventSources } : {}),
       pick: (x, y) => hitIndexFor(displayScene ?? scene)?.pick(x, y) ?? null, containerSize: liveContainerSize,
+      // (the element `containerSize()` reads: what a `container:resize` stream observes)
+      ...(containerRef.current ? { container: containerRef.current } : {}),
       // (the pointer's map into the svg or canvas: the one the tooltip, the cursor and the gestures read, measured once)
       point: (x, y, at) => pointerMapper.map(x, y, at ?? NaN),
       ...(inputData ? { data: inputData } : {}), ...(host ? { owner: host } : {}), ...(events ? { events } : {}),
@@ -1874,10 +1876,10 @@ function ChartView({
           ref={canvasRef}
           data-testid="chart-canvas"
           aria-hidden={a11yTree != null ? true : undefined}
-          // (as vega's canvas renderer: at a pixel ratio of 1 the backing store is the canvas's size, and a host's CSS sizes it as it
-          // sizes any image -- `max-width` with `height: auto` keeps its proportions, and the pointer maps by that box; at another
-          // ratio the store is larger and the CSS size says how large the canvas is)
-          style={pixelRatio === 1 ? canvasStyle : { ...canvasStyle, width: scene.width, height: scene.height }}
+          // (as vega's canvas renderer, 6.4: the canvas's CSS size is the scene's at every pixel ratio -- at 1 the backing store is
+          // that size too, at another it is larger -- so a canvas that was at another ratio does not keep that size; the pointer
+          // maps by the box the canvas takes up)
+          style={{ ...canvasStyle, width: scene.width, height: scene.height }}
         />
       ) : (
         <div
