@@ -184,7 +184,10 @@ window.__run = async (seed, renderer, plant) => {
   const viewOrigin = [view.padding().left + view._origin[0], view.padding().top + view._origin[1]]
   const viewSize = [view._width, view._height]
   const R = rng(seed * 13 + (renderer === 'canvas' ? 1 : 2))
-  const W = rect.width, H = rect.height
+  // (vega 6.4 gives its canvas a CSS size at every pixel ratio: a view too large for a bitmap keeps a CSS box far larger than the bitmap it
+  // draws on, so a canvas is sampled over its bitmap)
+  const dpr = window.devicePixelRatio || 1
+  const W = renderer === 'canvas' ? el.width / dpr : rect.width, H = renderer === 'canvas' ? el.height / dpr : rect.height
   const pts = []
   for (let i = 0; i < 150; i++) pts.push([1 + R() * (W - 2), 1 + R() * (H - 2)])
   // (and around what vega drew: inside and near the bounds of its items, where the edges are)
