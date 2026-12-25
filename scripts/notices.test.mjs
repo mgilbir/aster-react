@@ -40,6 +40,12 @@ function licenceFile(project) {
   return file ? join(base, file) : null
 }
 
+/** Every `name@version` pnpm-lock.yaml resolves: what an install from the lockfile holds (node_modules/.pnpm also keeps what an earlier lockfile resolved). */
+function lockedVersions() {
+  const lock = readFileSync(join(root, 'pnpm-lock.yaml'), 'utf8')
+  return new Set([...lock.matchAll(/^ {2}'?((?:@[^@\s/]+\/)?[^@\s']+)@(\d[^(:'\s]*)/gm)].map((m) => `${m[1]}@${m[2]}`))
+}
+
 const srcFiles = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
   const p = join(dir, e.name)
   if (e.isDirectory()) return srcFiles(p)
@@ -61,8 +67,8 @@ const PROSE = new Set([
 ])
 /** Not installed; the licence is in the header of an installed file. */
 const HEADER_SOURCED = {
-  'd3-cloud (Jason Davies)': { installed: 'vega-wordcloud@5.1.2', file: 'src/CloudLayout.js', ours: 'packages/core/src/wordcloud.ts' },
-  'Esprima (BSD-2-Clause)': { installed: 'vega-expression@6.2.1', file: 'src/parser.js', ours: 'packages/core/src/expr-parser.ts' },
+  'd3-cloud (Jason Davies)': { installed: 'vega-wordcloud@5.1.5', file: 'src/CloudLayout.js', ours: 'packages/core/src/wordcloud.ts' },
+  'Esprima (BSD-2-Clause)': { installed: 'vega-expression@6.2.4', file: 'src/parser.js', ours: 'packages/core/src/expr-parser.ts' },
 }
 /**
  * Upstream projects a shipped source names in a comment and does not derive from, each with why. (A project the sources derive from
@@ -94,6 +100,12 @@ function mentionedInComments() {
 describe('THIRD_PARTY_NOTICES.md', () => {
   it('has licence sections', () => {
     expect(sections.length).toBeGreaterThan(10)
+  })
+
+  it('every listed project, and every header-sourced one, is at a version the lockfile resolves (the store keeps old versions)', () => {
+    const resolved = lockedVersions()
+    const listed = [...sections.flatMap((s) => s.projects), ...Object.values(HEADER_SOURCED).map((h) => h.installed)]
+    expect(listed.filter((p) => !resolved.has(p))).toEqual([])
   })
 
   it.each(sections)('$title: the text is verbatim the LICENSE of every listed project', ({ projects, text }) => {

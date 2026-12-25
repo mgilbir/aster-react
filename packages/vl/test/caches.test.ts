@@ -32,7 +32,7 @@ describe('the schema check keeps a bounded plan trie per type', () => {
   it('an object with 10 000 keys in a union position adds nothing to the trie, and is accepted or refused as before', () => {
     const before = planTries().nodes
     expect(outcome(() => checkSchema(wide(10_000)))).toBe('accepted')
-    expect(outcome(() => checkSchema(wide(10_000, { type: 7 })))).toBe('VLCompileError: [aster/vl] encoding.x.type: must be one of "quantitative", "ordinal", "temporal", "nominal", got 7 (Vega-Lite 6.4.3 schema)')
+    expect(outcome(() => checkSchema(wide(10_000, { type: 7 })))).toBe('VLCompileError: [aster/vl] encoding.x.type: must be one of "quantitative", "ordinal", "temporal", "nominal", got 7 (Vega-Lite 6.5.0 schema)')
     expect(planTries().nodes).toBeLessThanOrEqual(Math.max(before, 128))
     expect(planTries().nodes).toBeLessThanOrEqual(128)
   })

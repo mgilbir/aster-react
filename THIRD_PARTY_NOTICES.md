@@ -20,7 +20,7 @@ is byte-for-byte the `LICENSE` file of every project listed under it.
 
 ## Vega packages (BSD-3-Clause)
 
-Projects: vega@6.3.1, vega-crossfilter@5.1.2, vega-dataflow@6.1.2, vega-encode@5.2.1, vega-event-selector@4.0.0, vega-expression@6.1.0, vega-expression@6.2.1, vega-force@5.1.2, vega-format@2.1.2, vega-functions@6.1.3, vega-geo@5.1.2, vega-hierarchy@5.1.2, vega-interpreter@2.3.1, vega-label@2.1.2, vega-loader@5.1.2, vega-parser@7.1.2, vega-projection@2.1.2, vega-regression@2.1.2, vega-runtime@7.1.2, vega-scale@8.1.2, vega-scenegraph@5.2.1, vega-selections@6.1.4, vega-statistics@2.0.0, vega-time@3.2.1, vega-transforms@5.2.1, vega-util@2.1.2, vega-view@6.1.2, vega-view-transforms@5.2.1, vega-voronoi@5.1.2, vega-wordcloud@5.1.2
+Projects: vega@6.4.4, vega-crossfilter@5.1.6, vega-dataflow@6.1.6, vega-encode@5.2.4, vega-event-selector@4.0.0, vega-expression@6.2.4, vega-force@5.1.5, vega-format@2.1.5, vega-functions@6.2.4, vega-geo@5.1.5, vega-hierarchy@5.1.5, vega-interpreter@2.3.4, vega-label@2.1.6, vega-loader@5.1.5, vega-parser@7.1.5, vega-projection@2.1.5, vega-regression@2.1.6, vega-runtime@7.1.5, vega-scale@8.1.5, vega-scenegraph@5.3.3, vega-selections@6.1.7, vega-statistics@2.0.1, vega-time@3.3.3, vega-transforms@5.2.5, vega-util@2.1.5, vega-view@6.2.3, vega-view-transforms@5.2.4, vega-voronoi@5.1.5, vega-wordcloud@5.1.5
 
 ```text
 Copyright (c) 2015-2023, University of Washington Interactive Data Lab
@@ -54,7 +54,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ## Vega-Lite (ported by `@aster-charts/vl`)
 
-Projects: vega-lite@6.4.3
+Projects: vega-lite@6.5.0
 
 ```text
 Copyright (c) 2015, University of Washington Interactive Data Lab.
@@ -88,7 +88,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ## vega-tooltip (BSD-3-Clause)
 
-Projects: vega-tooltip@1.0.0
+Projects: vega-tooltip@2.0.1
 
 ```text
 Copyright 2016 Interactive Data Lab and contributors
@@ -109,32 +109,12 @@ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND 
 placement in `packages/react/src/ChartCore.tsx` (offsets from the pointer, flipped at the viewport edge) follows its `calculatePositionRelativeToCursor`. The
 licence carries a copyright line of its own, which is not the Vega text printed above.
 
-## d3-array
+## d3-array and others
 
-Projects: d3-array@3.2.4
-
-```text
-Copyright 2010-2023 Mike Bostock
-
-Permission to use, copy, modify, and/or distribute this software for any purpose
-with or without fee is hereby granted, provided that the above copyright notice
-and this permission notice appear in all copies.
-
-THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH
-REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND
-FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT,
-INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS
-OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER
-TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
-THIS SOFTWARE.
-```
-
-## d3-color and others
-
-Projects: d3-color@3.1.0, d3-shape@3.2.0, d3-time@3.1.0
+Projects: d3-array@3.2.5, d3-color@3.1.1, d3-format@3.1.3, d3-shape@3.2.1, d3-time@3.1.1, d3-time-format@4.1.1
 
 ```text
-Copyright 2010-2022 Mike Bostock
+Copyright 2010-2026 Mike Bostock
 
 Permission to use, copy, modify, and/or distribute this software for any purpose
 with or without fee is hereby granted, provided that the above copyright notice
@@ -151,10 +131,10 @@ THIS SOFTWARE.
 
 ## d3-contour
 
-Projects: d3-contour@4.0.2
+Projects: d3-contour@4.0.3
 
 ```text
-Copyright 2012-2023 Mike Bostock
+Copyright 2012-2026 Mike Bostock
 
 Permission to use, copy, modify, and/or distribute this software for any purpose
 with or without fee is hereby granted, provided that the above copyright notice
@@ -192,10 +172,10 @@ THIS SOFTWARE.
 
 ## d3-dsv
 
-Projects: d3-dsv@3.0.1
+Projects: d3-dsv@3.0.2
 
 ```text
-Copyright 2013-2021 Mike Bostock
+Copyright 2013-2026 Mike Bostock
 
 Permission to use, copy, modify, and/or distribute this software for any purpose
 with or without fee is hereby granted, provided that the above copyright notice
@@ -210,32 +190,50 @@ TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
 THIS SOFTWARE.
 ```
 
-## d3-format
+## d3-ease (BSD-3-Clause)
 
-Projects: d3-format@3.1.2
+Projects: d3-ease@3.0.2
 
 ```text
 Copyright 2010-2026 Mike Bostock
+Copyright 2001 Robert Penner
+All rights reserved.
 
-Permission to use, copy, modify, and/or distribute this software for any purpose
-with or without fee is hereby granted, provided that the above copyright notice
-and this permission notice appear in all copies.
+Redistribution and use in source and binary forms, with or without modification,
+are permitted provided that the following conditions are met:
 
-THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH
-REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND
-FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT,
-INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS
-OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER
-TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
-THIS SOFTWARE.
+* Redistributions of source code must retain the above copyright notice, this
+  list of conditions and the following disclaimer.
+
+* Redistributions in binary form must reproduce the above copyright notice,
+  this list of conditions and the following disclaimer in the documentation
+  and/or other materials provided with the distribution.
+
+* Neither the name of the author nor the names of contributors may be used to
+  endorse or promote products derived from this software without specific prior
+  written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR
+ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON
+ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
+
+The easing curves of the expression language (`packages/core/src/easing.ts`, vega 6.4's `easeLinear` ... `easeElasticInOut`) are Robert
+Penner's easing equations as d3-ease publishes them, at its default parameters.
 
 ## d3-geo
 
-Projects: d3-geo@3.1.1
+Projects: d3-geo@3.1.2
 
 ```text
-Copyright 2010-2024 Mike Bostock
+Copyright 2010-2026 Mike Bostock
 
 Permission to use, copy, modify, and/or distribute this software for any purpose
 with or without fee is hereby granted, provided that the above copyright notice
@@ -317,7 +315,7 @@ THE SOFTWARE.
 
 ## d3-hierarchy and others
 
-Projects: d3-force@3.0.0, d3-hierarchy@3.1.2, d3-interpolate@3.0.1, d3-quadtree@3.0.1, d3-scale@4.0.2, d3-time-format@4.1.0, d3-timer@3.0.1
+Projects: d3-force@3.0.0, d3-hierarchy@3.1.2, d3-interpolate@3.0.1, d3-quadtree@3.0.1, d3-scale@4.0.2, d3-timer@3.0.1
 
 ```text
 Copyright 2010-2021 Mike Bostock
@@ -337,10 +335,10 @@ THIS SOFTWARE.
 
 ## d3-path
 
-Projects: d3-path@3.1.0
+Projects: d3-path@3.1.1
 
 ```text
-Copyright 2015-2022 Mike Bostock
+Copyright 2015-2026 Mike Bostock
 
 Permission to use, copy, modify, and/or distribute this software for any purpose
 with or without fee is hereby granted, provided that the above copyright notice

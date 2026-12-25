@@ -1,7 +1,7 @@
 {
   "suites": {
     "timeOffset": {
-      "oracle": "vega-time@3.2.1",
+      "oracle": "vega-time@3.3.3",
       "kind": "fn",
       "tz": "America/New_York",
       "cases": [
@@ -22580,7 +22580,7 @@
       ]
     },
     "utcOffset": {
-      "oracle": "vega-time@3.2.1",
+      "oracle": "vega-time@3.3.3",
       "kind": "fn",
       "tz": "UTC",
       "cases": [
@@ -45159,7 +45159,7 @@
       ]
     },
     "timeSequence": {
-      "oracle": "vega-time@3.2.1",
+      "oracle": "vega-time@3.3.3",
       "kind": "fn",
       "tz": "America/New_York",
       "cases": [
@@ -47231,7 +47231,7 @@
       ]
     },
     "utcSequence": {
-      "oracle": "vega-time@3.2.1",
+      "oracle": "vega-time@3.3.3",
       "kind": "fn",
       "tz": "UTC",
       "cases": [
@@ -49303,7 +49303,7 @@
       ]
     },
     "dayofyear": {
-      "oracle": "vega-time@3.2.1",
+      "oracle": "vega-time@3.3.3",
       "kind": "fn",
       "tz": "America/New_York",
       "cases": [
@@ -49472,7 +49472,7 @@
       ]
     },
     "week": {
-      "oracle": "vega-time@3.2.1",
+      "oracle": "vega-time@3.3.3",
       "kind": "fn",
       "tz": "America/New_York",
       "cases": [
@@ -49641,7 +49641,7 @@
       ]
     },
     "utcdayofyear": {
-      "oracle": "vega-time@3.2.1",
+      "oracle": "vega-time@3.3.3",
       "kind": "fn",
       "tz": "UTC",
       "cases": [
@@ -49810,7 +49810,7 @@
       ]
     },
     "utcweek": {
-      "oracle": "vega-time@3.2.1",
+      "oracle": "vega-time@3.3.3",
       "kind": "fn",
       "tz": "UTC",
       "cases": [
@@ -49979,7 +49979,7 @@
       ]
     },
     "timeUnitSpecifier": {
-      "oracle": "vega-time@3.2.1",
+      "oracle": "vega-time@3.3.3",
       "kind": "fn",
       "tz": "UTC",
       "cases": [
@@ -50193,7 +50193,7 @@
       ]
     },
     "timeUnits": {
-      "oracle": "vega-time@3.2.1",
+      "oracle": "vega-time@3.3.3",
       "kind": "fn",
       "tz": "UTC",
       "cases": [
@@ -50323,7 +50323,7 @@
       ]
     },
     "timeFloor": {
-      "oracle": "vega-time@3.2.1",
+      "oracle": "vega-time@3.3.3",
       "kind": "apply1",
       "tz": "America/New_York",
       "cases": [
@@ -69302,7 +69302,7 @@
       ]
     },
     "utcFloor": {
-      "oracle": "vega-time@3.2.1",
+      "oracle": "vega-time@3.3.3",
       "kind": "apply1",
       "tz": "UTC",
       "cases": [
@@ -88281,7 +88281,7 @@
       ]
     },
     "d3Intervals": {
-      "oracle": "d3-time@3.1.0",
+      "oracle": "d3-time@3.1.1",
       "kind": "interval",
       "tz": "America/New_York",
       "cases": [
@@ -91663,7 +91663,7 @@
       ]
     },
     "utcIntervals": {
-      "oracle": "d3-time@3.1.0",
+      "oracle": "d3-time@3.1.1",
       "kind": "interval",
       "tz": "UTC",
       "cases": [
