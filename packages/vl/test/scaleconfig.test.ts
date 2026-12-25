@@ -146,7 +146,8 @@ describe('width / height: "container"', () => {
     expect(vg.autosize).toEqual({ type: 'fit-x', contains: 'padding' })
     expect(vg.width).toBeUndefined()
     expect(vg.height).toBe(120)
-    expect(vg.signals[0]).toMatchObject({ name: 'width', on: [{ events: 'window:resize' }] })
+    // (re-read on a window resize and on a container resize: vega-lite 6.5)
+    expect(vg.signals[0]).toMatchObject({ name: 'width', on: [{ events: 'window:resize' }, { events: 'container:resize' }] })
     expect(vg.signals[0].init).toContain('containerSize()[0]')
   })
   it('both dimensions fit, and a user autosize keeps its own type', () => {

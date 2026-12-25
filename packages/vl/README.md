@@ -146,7 +146,7 @@ ignored. Three refusals are general, and name what they refuse by path rather th
 
 - **A value the Vega-Lite schema does not allow where it stands** (a wrong type, `null` where vega-lite reads "unset",
   a name that is not one of the schema's, a missing required property, an unknown property in the `config`): it is
-  refused as `<path>: must be ... (Vega-Lite 6.4.3 schema)`, checked against a table generated from vega-lite 6.4.3's
+  refused as `<path>: must be ... (Vega-Lite 6.5.0 schema)`, checked against a table generated from vega-lite 6.5.0's
   JSON schema at build time. vega-lite reads such a spec in ways its schema does not describe, so there is no contract to
   match. The few forms vega-lite reads beyond its schema that Aster draws as vega-lite does (a facet over a repeat or a
   concat, `stack: "wiggle"`, a Vega `{"signal"}` in a scale domain ...) are listed, each with the test that pins it, in
@@ -192,6 +192,9 @@ The list below is the features refused by name, each checked by `test/readme-ref
   layers of the root, with a timer selection and the `{filter: {param}}` transform (without them vega-lite emits marks that
   read a dataset it never defines); concats, facets, repeats, composite marks (boxplot / errorbar / errorband) and point / line
   overlays are refused, and so are a timer selection with neither `fields` nor `encodings` and a `nearest` selection in a unit that has a time channel.
+  Since vega-lite 6.5 writes the frame's tuple as an update run as the chart starts, a timer selection over the row identifier (no
+  `fields`, no `encodings`) and one whose `encodings` project no field of the view are refused too: vega cannot run vega-lite's
+  chart of either (the first reads the item of an event there is none of, the second a field of a tuple that has none).
 - Composite marks: an errorbar or errorband whose measure is a nested path (`o.v`) or a name with a dot in it (`a\.b`): vega-lite
   6.4.3 makes the statistics before the field is flattened, so it draws no bar (or nulls); name a plain column, made by a calculate.
 - Bins and time units: `timeUnit.maxbins` and errorbar / errorband over a binned channel. (The `timeUnitBandPosition` /

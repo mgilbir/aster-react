@@ -25,6 +25,8 @@ const proj = { projection: { type: 'mercator' } }
 
 /** [the words the README uses, a spec that exercises it, what the refusal says (not a refusal for another reason)] */
 const REFUSED: Array<[string, Record<string, unknown>, RegExp]> = [
+  ['a timer selection over the row identifier', { data, params: [{ name: 'anim', select: { type: 'point', on: 'timer' } }], mark: 'point', encoding: { x: q('b') } }, /the timer selection "anim" selects by the row identifier/],
+  ['whose `encodings` project no field of the view', { data, params: [{ name: 'anim', select: { type: 'point', on: 'timer', encodings: ['time'] } }], transform: frame, mark: 'point', encoding: { x: q('b') } }, /the timer selection "anim" projects no field/],
   ['A variable parameter inside a view of a composition', { data, hconcat: [{ params: [{ name: 'cut', value: 2 }], transform: [{ filter: 'datum.b > cut' }], mark: 'point', encoding: { x: q('b') } }, unit('point', { x: q('c') })] }, /a variable parameter \("cut"\) inside a view of a composition/],
   ['A datum given as an expression', unit('point', { x: q('b'), y: { datum: { expr: 'p' }, type: 'quantitative' } }, { params: [{ name: 'p', value: 1 }] }), /a datum given as an expression on the y channel of a point is refused/],
   ['A tick whose `baseline` is not top, middle or bottom', unit({ type: 'tick', baseline: 'alphabetic' }, { x: q('b'), y: n('a') }), /"alphabetic" places no vertical position of a sized mark/],
@@ -49,7 +51,7 @@ const REFUSED: Array<[string, Record<string, unknown>, RegExp]> = [
   ['a `datum`\n  condition on fillOpacity', unit('point', { x: q('b'), fillOpacity: { condition: { test: 'datum.b > 1', datum: 2 }, value: 1 } }), /datum conditions/],
   // (a field condition on a field definition is not in the schema, so it is refused as that: it was listed as "a field condition that
   // reads a field other than the channel's own")
-  ['A value the Vega-Lite schema does not allow where it stands', unit('point', { x: q('b'), color: { condition: { test: 'datum.b > 1', field: 'c', type: 'quantitative' }, field: 'b', type: 'quantitative' } }), /^\[aster\/vl\] encoding\.color\.condition: .*\(Vega-Lite 6\.4\.3 schema\)$/],
+  ['A value the Vega-Lite schema does not allow where it stands', unit('point', { x: q('b'), color: { condition: { test: 'datum.b > 1', field: 'c', type: 'quantitative' }, field: 'b', type: 'quantitative' } }), /^\[aster\/vl\] encoding\.color\.condition: .*\(Vega-Lite 6\.5\.0 schema\)$/],
   ['an array of conditions that holds a field condition', unit('point', { x: q('b'), color: { condition: [{ test: 'datum.b > 1', field: 'a', type: 'nominal' }], value: 'g' } }), /must be value conditions/],
   ['`impute` or\n  pre-binned data (`binned`) on a channel other than x and y', unit('line', { x: q('b'), y: q('c'), color: { ...n('a'), impute: { value: 0 } } }), /`impute` only applies/],
   ['the `geojson` type on a channel other than shape', unit('point', { x: q('b'), color: { field: 'a', type: 'geojson' } }), /geojson type only applies/],

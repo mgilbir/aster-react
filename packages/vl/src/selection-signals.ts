@@ -14,6 +14,7 @@
  */
 import { parseEventSelectorString, type StreamDef } from './event-selector.js'
 import { animationSignals, animationTopLevelSignals, animationTupleSignal } from './animation.js'
+import { splitAccessPath, VLCompileError } from './names.js'
 import { assembleInit, assembleProjection } from './selection-marks.js'
 import {
   BRUSH, CENTER, GEO_INIT_TICK, INIT, MODIFY, RESOLVE_FN, SCALE_TRIGGER, SELECTION_ID, STORE, TOGGLE, TRANSLATE_ANCHOR, TRANSLATE_DELTA, TUPLE,
@@ -83,7 +84,9 @@ function finishWire(unit: SelUnit, sel: Selection, wire: Wire, declared: (name: 
   if (hasClear(sel)) wireClear(sel, wire)
   if (sel.type === 'interval' && sel.translate) wireTranslate(unit, sel, wire)
   if (sel.type === 'interval' && sel.zoom) wireZoom(unit, sel, wire)
-  signals.push({ name: sel.name + MODIFY, on: [{ events: { signal: tuple }, update: `modify(${stringValue(sel.name + STORE)}, ${writes})` }] })
+  const modify = `modify(${stringValue(sel.name + STORE)}, ${writes})`
+  // (an animation's tuple is an `update`, and so is the store's edit: the first frame is in the store on the first pulse, vega-lite 6.5)
+  signals.push(isTimerSelection(sel) ? { name: sel.name + MODIFY, update: modify } : { name: sel.name + MODIFY, on: [{ events: { signal: tuple }, update: modify }] })
   return signals
 }
 
@@ -92,7 +95,12 @@ function finishWire(unit: SelUnit, sel: Selection, wire: Wire, declared: (name: 
 function wirePoint(unit: SelUnit, sel: Selection, all: Selections): Wire {
   const tupleName = sel.name + TUPLE
   if (isTimerSelection(sel)) {
-    const signals = [...animationSignals(sel.name, unit.scaleName('time')), animationTupleSignal(sel.name, unitNameExpr(unit), sel.fields.byRowId, VORONOI_DATUM)] as Signal[]
+    // (vega-lite 6.5 writes the frame's tuple as an update, run as the view starts, before any event: over the row identifier it reads the
+    // item of an event there is none of - "event is not defined" - and over no field at all vega's selection test reads a field the tuple
+    // has none of; neither chart runs)
+    if (sel.fields.byRowId) throw new VLCompileError(`params: the timer selection ${JSON.stringify(sel.name)} selects by the row identifier (it projects no field): vega-lite 6.5 writes its frame as an update that reads the item of an event, which Vega cannot run as the chart starts; give it \`fields\` or \`encodings: ["time"]\` with a time channel`)
+    if (!sel.fields.list.length) throw new VLCompileError(`params: the timer selection ${JSON.stringify(sel.name)} projects no field (its \`encodings\` name no channel the view encodes): vega-lite 6.5's chart of it fails in Vega as it starts, reading a field of the frame's tuple; give it \`fields\`, or encode the channel it names`)
+    const signals = [...animationSignals(sel.name, unit.scaleName('time')), animationTupleSignal(sel.name, unitNameExpr(unit))] as Signal[]
     return { signals, early: [], tuple: signals[signals.length - 1]!, brushes: [] }
   }
 
@@ -104,17 +112,23 @@ function wirePoint(unit: SelUnit, sel: Selection, all: Selections): Wire {
 
   const fieldsName = sel.name + TUPLE_FIELDS
   const tuple = `unit: ${unitNameExpr(unit)}, ` + (sel.fields.byRowId
-    ? `${SELECTION_ID}: ${VORONOI_DATUM}[${stringValue(SELECTION_ID)}]`
+    ? `${SELECTION_ID}: ${flatAccess(SELECTION_ID, VORONOI_DATUM)}`
     : `fields: ${fieldsName}, values: [${sel.fields.list.map((f) => storedValue(unit, f)).join(', ')}]`)
 
   const signal: Signal = { name: tupleName, on: sel.events ? [{ events: sel.events, update: `${guard} ? {${tuple}} : null`, force: true }] : [] }
   return { signals: [signal], early: [], tuple: signal, brushes: [] }
 }
 
+/**
+ * How a selection reads a field of the datum (vega-lite 6.5 `flatAccessWithDatum`): the field as the flat column its path names,
+ * escapes undone (`a\\.b` is the column `a.b`).
+ */
+const flatAccess = (field: string, datum: string): string => `${datum}[${stringValue(splitAccessPath(field).join('.'))}]`
+
 /** The expression a tuple reads one field's value with: a binned field holds the bin's two ends. */
 function storedValue(unit: SelUnit, f: SelectedField): string {
   const def = f.channel === undefined ? undefined : unit.fieldDef(f.channel)
-  const read = (key: string): string => `${VORONOI_DATUM}[${stringValue(key)}]`
+  const read = (key: string): string => flatAccess(key, VORONOI_DATUM)
   return def?.bin ? `[${read(unit.vgField(f.channel!))}, ${read(unit.vgField(f.channel!, { binSuffix: 'end' }))}]` : read(f.field)
 }
 
@@ -428,7 +442,7 @@ function declareInputs(sel: Selection, top: Signal[], declared: (name: string) =
     top.unshift({
       name,
       ...(init ? { init: assembleInit(init[i]) } : { value: null }),
-      on: sel.events ? [{ events: sel.events, update: `datum && item().mark.marktype !== 'group' ? ${datum}[${stringValue(f.field)}] : null` }] : [],
+      on: sel.events ? [{ events: sel.events, update: `datum && item().mark.marktype !== 'group' ? ${flatAccess(f.field, datum)} : null` }] : [],
       bind: bind[f.field] ?? (f.channel !== undefined ? bind[f.channel] : undefined) ?? bind,
     })
   })
