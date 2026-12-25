@@ -22,8 +22,9 @@ const CASES: Record<string, unknown[]> = {
   'a field left out by tooltip: false': [{ field: 'c', type: 'nominal', tooltip: false }, { field: 'v', type: 'quantitative' }],
 }
 
+/** What vega computes of each item of a spec's rect mark (the spec is copied: one engine's output is not the other's input). */
 async function itemsOf(spec: Obj): Promise<string[]> {
-  const view = new vega.View(vega.parse(spec as never), { renderer: 'none' })
+  const view = new vega.View(vega.parse(structuredClone(spec) as never), { renderer: 'none' })
   await view.runAsync()
   const root = (view.scenegraph() as unknown as { root: unknown }).root as unknown as { items: Array<{ items: Array<{ marktype: string; items: Obj[] }> }> }
   const rect = root.items[0]!.items.find((m) => m.marktype === 'rect')!
