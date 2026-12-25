@@ -12,8 +12,8 @@ import { refuseUndeclaredNames } from './declared.js'
 import { mergeBins, mergeChainedBins, optimizeData } from './optimize.js'
 import { tokenize } from './expr-tokens.js'
 import { VLCompileError, pushAll, flatField, datumRef as dref, genName, safeKey, splitAccessPath, dict, isObj as isObject, own, setOwn } from './names.js'
-import { vlCheck } from './check-slot.js'
-import { cloneSpecStructure, detachRows, isRows, jsonWithRows, sameJson, stringifyWithoutRows, withRows, type RowPayloads } from './rows.js'
+import { vlCheck, vlCheckLoaded } from './check-slot.js'
+import { cloneSpecStructure, compiledAgain, detachRows, isRows, jsonWithRows, keepCompile, sameJson, stringifyWithoutRows, withRows, type Kept, type RowPayloads } from './rows.js'
 import { forwardedMarkProps, ignoredMarkProps } from './mark-props.js'
 import { ARMING, consumeAll, consuming, derive, deriveDeep, deriveWithout, ignore, ignoreUnread, peek, peekKey, pick, refuseUnconsumed, transfer, withConsumption } from './consume.js'
 import { markChannelCompatible } from './channels.js'
@@ -138,8 +138,42 @@ export function compile(input: VLSpec): VLSpec {
   return withRows(payloads, () => {
     const out = compileTwice(input, payloads)
     detachRows(out, payloads)
+    if (keeping) kept = keepCompile(input, out)
     return out
   })
+}
+
+// (`compileAgain`'s: the compile in progress is kept, and what it left (rows.ts `keepCompile`); the specs of the last compiles kept,
+// newest last, weakly: a spec no one holds is gone, and its compile with it)
+let keeping = false
+let kept: Kept | undefined
+let keptSpecs: WeakRef<object>[] = []
+const keptOf = new WeakMap<object, Kept>()
+
+/**
+ * `compile`, or the compile of a spec it compiled before and that is the same again (`compiledAgain`): a chart whose first render waits
+ * for a part of the engine is rendered anew from nothing once it is loaded, its spec made again by the component that made it (a memo
+ * of the tree that waited), a new object of the same content, often of new rows. A spec is the same again when its structure is the
+ * one compiled, so an edit in place since is a new spec. (With the check withdrawn since, the spec is refused as compile refuses it.)
+ */
+export function compileAgain(input: VLSpec): VLSpec {
+  let out: VLSpec | undefined
+  for (let i = keptSpecs.length - 1; !out && vlCheckLoaded() && i >= 0; i--) {
+    const k = keptOf.get(keptSpecs[i]!.deref() as object)
+    if (k && (out = compiledAgain(k, input))) kept = { snap: cloneSpecStructure(input, new Set()), out }
+  }
+  keeping = !out
+  try {
+    out ??= compile(input)
+  } finally {
+    keeping = false
+  }
+  if (kept) {
+    keptSpecs = [...keptSpecs.filter((r) => r.deref() !== undefined && r.deref() !== input).slice(-3), new WeakRef(input)]
+    keptOf.set(input, kept)
+  }
+  kept = undefined
+  return out
 }
 
 function compileTwice(input: VLSpec, payloads: RowPayloads): VLSpec {

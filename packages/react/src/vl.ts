@@ -13,7 +13,7 @@
  * Worker hosts must import it in the *worker* entry as well, because the
  * compilation happens there.
  */
-import { compile as leanCompile, loadVlCheck, vlCheckLoaded } from '@aster-charts/vl/internal'
+import { compileAgain, loadVlCheck, vlCheckLoaded } from '@aster-charts/vl/internal'
 import type { compile as publicCompile } from '@aster-charts/vl'
 import { compile as compileWithCheck, ensureVlCheck } from '@aster-charts/vl/internal/compile'
 import { normalizeChartSpec as normalizeWithRegistry } from './spec.js'
@@ -23,7 +23,7 @@ import { withShellWait } from './vl-wait.js'
 
 // (in a browser build the compiler's check, most of its size, is not in this module's graph: the shells load it before they compile,
 // as they load the parts of the engine, and `@aster-charts/react/vl/all` puts it in the bundle; elsewhere it is always loaded)
-registerVegaLiteCompiler((spec) => leanCompile(spec as never) as VgSpec, withShellWait({ loaded: vlCheckLoaded, load: loadVlCheck }))
+registerVegaLiteCompiler((spec) => compileAgain(spec as never) as VgSpec, withShellWait({ loaded: vlCheckLoaded, load: loadVlCheck }))
 
 // Every Vega-Lite chart needs the check, and importing this module is the app saying it renders Vega-Lite: its fetch starts now, off
 // the first chart's path (as a `modulepreload` would), instead of when that chart renders. It is not in the bundle up front, and a chart

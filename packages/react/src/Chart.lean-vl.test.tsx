@@ -54,6 +54,7 @@ const { registerVegaLiteCompiler } = await import('./vl-registry')
 const { withShellWait } = await import('./vl-wait')
 const { ENGINE_PARTS, loadParts, partLoaded, specNeeds, withdrawParts } = await import('@aster-charts/core/internal')
 const { compile, loadVlCheck, vlCheckLoaded, withdrawVlCheck } = await import('@aster-charts/vl/internal')
+const { installVlCheck, vlCheck } = await import('../../vl/dist/check-slot.js')
 // (importing `@aster-charts/react/vl` starts fetching the check: let that land before the tests empty the slot)
 await loadVlCheck()
 const { loadCanvasPart } = await vi.importActual<{ loadCanvasPart: () => Promise<void> }>('@aster-charts/core/internal/canvas')
@@ -62,8 +63,10 @@ const { loadHitPart } = await vi.importActual<{ loadHitPart: () => Promise<void>
 
 // (the canvas renderer, the hit index and the signal loop are the capabilities' to load, as in Chart.lean.test.tsx)
 const SPEC_PARTS = ENGINE_PARTS.filter((p) => p !== 'canvas' && p !== 'hit' && p !== 'signals')
-/** The compiler as `@aster-charts/react/vl` registers it. */
-const registerLean = (): void => registerVegaLiteCompiler((spec) => compile(spec as never) as VgSpec, withShellWait({ loaded: vlCheckLoaded, load: loadVlCheck }))
+/** The compiler `@aster-charts/react/vl` registered (its registry entry, as the import left it), put back. */
+const REGISTRY = Symbol.for('@aster-charts/react/vega-lite-compiler')
+const registeredByVl = (globalThis as Record<symbol, unknown>)[REGISTRY]
+const registerLean = (): void => { (globalThis as Record<symbol, unknown>)[REGISTRY] = registeredByVl }
 
 /** A Vega-Lite chart whose compiled spec needs parts of the engine (a time unit, an aggregate, a monotone curve, a legend). */
 const LINES = (title = 'Lines'): VgSpec => ({
@@ -149,24 +152,67 @@ forEachVariant(['svg'], (Chart, variant) => describe(`Vega-Lite on the lean comp
   })
 
   it('a chart waits for the check and the parts its compiled spec needs in ONE wait, compiles the spec once, then draws what it draws with everything', async () => {
-    const expected = await drawnWithEverything(<Chart spec={LINES()} width={240} height={120} />)
-    expect(expected).toContain('<svg')
-    fresh()
+    // (a title no other test compiles: the wait's compile is the first of this content. What is counted is the compiles of the render
+    // the wait resumes, by the check's validations, one per compile: the compiler gives it the wait's compile again)
+    const spec = LINES(`${variant.name}: compiled once`)
     let compiles = 0
-    registerVegaLiteCompiler((spec) => { compiles++; return compile(spec as never) as VgSpec }, withShellWait({ loaded: vlCheckLoaded, load: loadVlCheck }))
-    try {
-      const c = mount(<Chart spec={LINES()} width={240} height={120} />)
+    const c = mount(<Chart spec={spec} width={240} height={120} />)
+    expect(c.innerHTML).toBe('<i id="fb"></i>')
+    const counting = Promise.resolve(waits.first).then(() => {
+      const check = vlCheck()
+      installVlCheck({ ...check, validateSpec: (s) => { compiles++; return check.validateSpec(s) } })
+    })
+    for (const p of pending.splice(0)) await p
+    await act(async () => { await counting })
+    await settle()
+    expect(vlCheckLoaded()).toBe(true)
+    expect(ENGINE_PARTS.filter(partLoaded)).toEqual(expect.arrayContaining(['time', 'aggregate', 'curves', 'legend']))
+    expect(waits.count).toBe(1)
+    expect(compiles).toBe(0)
+    const drawn = c.innerHTML
+    await unmountAll()
+    const expected = await drawnWithEverything(<Chart spec={LINES(`${variant.name}: compiled once`)} width={240} height={120} />)
+    expect(expected).toContain('<svg')
+    expect(drawn).toBe(expected)
+  })
+
+  // A component that makes its spec in a memo is in the tree that waits: React renders it anew once the load is done, and its spec is a
+  // new object of the same content, of new rows. Compiling it again was most of what that second render cost (the chart-bench survival
+  // chart, 9.7 of 231 ms at 4x CPU). Counted by the check's validations: one per compile.
+  for (const loaded of [false, true]) {
+    it(`a chart whose spec is made anew, of new rows, when React renders the waiting tree again, compiles it once (the check ${loaded ? 'loaded, the parts not' : 'and the parts to load'})`, async () => {
+      // (a title no other test compiles: the compile counted is the first of this content)
+      const title = `${variant.name}: made anew, the check ${loaded ? 'loaded' : 'to load'}`
+      const source = (LINES().data as { values: Array<Record<string, unknown>> }).values
+      function Made({ onSpec }: { onSpec?: (spec: VgSpec) => void }) {
+        const spec = React.useMemo(() => ({ ...LINES(title), data: { values: source.map((r) => ({ ...r })) } }) as unknown as VgSpec, [])
+        onSpec?.(spec)
+        return <Chart spec={spec} width={240} height={120} />
+      }
+      if (loaded) await loadVlCheck()
+      // (the validations from the first render the check is in its slot for: with the check to load, the wait compiles the spec as soon as
+      // it is, before that render, so only a compile of the render after the wait is counted)
+      let checks = 0
+      let counting = false
+      const count = (): void => {
+        if (counting || !vlCheckLoaded()) return
+        const check = vlCheck()
+        installVlCheck({ ...check, validateSpec: (s) => { checks++; return check.validateSpec(s) } })
+        counting = true
+      }
+      count()
+      const specs: VgSpec[] = []
+      const c = mount(<Made onSpec={(s) => { count(); specs.push(s) }} />)
       expect(c.innerHTML).toBe('<i id="fb"></i>')
       await settle()
-      expect(vlCheckLoaded()).toBe(true)
-      expect(ENGINE_PARTS.filter(partLoaded)).toEqual(expect.arrayContaining(['time', 'aggregate', 'curves', 'legend']))
-      expect(c.innerHTML).toBe(expected)
+      const drawn = c.innerHTML
+      expect(new Set(specs).size).toBeGreaterThan(1)
       expect(waits.count).toBe(1)
-      expect(compiles).toBe(1)
-    } finally {
-      registerLean()
-    }
-  })
+      expect(checks).toBe(loaded ? 1 : 0)
+      await unmountAll()
+      expect(drawn).toBe(await drawnWithEverything(<Made />))
+    })
+  }
 
   // (the wait reads a <Chart>'s props as ChartView reads them for useAddons, in vl-wait.ts: when the check's wait settles, everything
   // useAddons will ask for is loaded, so the chart waits no more. Measured at that moment, not by counting waits: a canvas chart's own

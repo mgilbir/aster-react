@@ -14,7 +14,7 @@ import {
   consoleLogger,
   checkChartRows, shareRowWatch, sceneScaleMap, partLoaded,
 } from '@aster-charts/core/internal'
-import { isPromiseLike, useChartEpoch, useStableContent, useStableSpecRows, toError, type NormalizedSpec } from './spec.js'
+import { isPromiseLike, useChartEpoch, useStableContent, useStableSpecRows, toError } from './spec.js'
 import { compileSpec, useAddons, useVegaLiteCheck } from './addons.js'
 import { useUrlData } from './urlData.js'
 import { validateDataChanges } from './dataChanges.js'
@@ -273,22 +273,6 @@ function AsyncChart({ spec, chartRef, ...props }: Omit<ChartCoreProps, 'spec'> &
     : <SpecChart {...props} spec={settled.value} chartRef={chartRef} />
 }
 
-/**
- * The normalized spec (a Vega-Lite spec compiled) of a spec object whose chart has not committed yet. A first render that suspends
- * (an add-on or a part of the engine to load, `useAddons`) keeps none of its state: React renders the chart again from nothing once
- * the load is done, and the memo below would compile the spec a second time. Kept by the spec object's identity until the chart that
- * made it commits (`SpecChart` deletes it then); weak, so a chart that never commits keeps nothing alive.
- */
-const suspendedNormalized = new WeakMap<object, NormalizedSpec>()
-
-function normalizedOnce(spec: unknown): NormalizedSpec {
-  // (`compileSpec`: the compile `useVegaLiteCheck`'s wait made, when it made one; kept here in case a later load suspends the chart again)
-  if (spec === null || typeof spec !== 'object') return compileSpec(spec)
-  let out = suspendedNormalized.get(spec)
-  if (out === undefined) suspendedNormalized.set(spec, (out = compileSpec(spec)))
-  return out
-}
-
 /** What a chart shows while its spec cannot be evaluated (see `SpecChart`): no data, no marks, no signals. */
 const NO_SPEC: VgSpec = Object.freeze({}) as VgSpec
 
@@ -311,11 +295,12 @@ function SpecChart({ spec: rawSpec, loadError, chartRef, ...props }: Omit<ChartC
   // same wait: see useVegaLiteCheck. A rejected spec promise compiles nothing)
   const checkError = useVegaLiteCheck(loadError !== undefined ? null : stableSpec, props.urlData, undefined, props)
   const normalized = React.useMemo(
-    () => (loadError !== undefined ? { spec: null, error: loadError } : checkError !== null ? { spec: null, error: checkError } : normalizedOnce(stableSpec)),
+    // (a first render that suspends - an add-on or a part of the engine to load, `useAddons` - keeps none of its state: React renders the
+    // chart again from nothing once the load is done, and its spec, often made again too; the Vega-Lite compiler gives it the compile
+    // it made then again, `compileAgain` of `@aster-charts/vl`)
+    () => (loadError !== undefined ? { spec: null, error: loadError } : checkError !== null ? { spec: null, error: checkError } : compileSpec(stableSpec)),
     [stableSpec, loadError, checkError],
   )
-  // (committed: the memo above holds it from now on, so the entry kept for a suspended first render goes)
-  React.useEffect(() => { if (stableSpec !== null && typeof stableSpec === 'object') suspendedNormalized.delete(stableSpec) }, [stableSpec])
   const spec = normalized.spec ?? NO_SPEC
   // Focus inside the chart when its spec changes to another chart: the old chart's DOM goes, the new one takes the focus.
   const focusHandoff = React.useRef<FocusSpot | null>(null)
