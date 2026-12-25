@@ -50,14 +50,6 @@ export const EXPECTED_DIFFERENCES = Object.freeze([
   },
   {
     gate: 'test',
-    case: 'differential-transforms: dotbin: empty',
-    reason:
-      "dotbin over no rows: vega's transform reads the extent of a pulse that has none and throws an incidental `Cannot read "
-      + "properties of null (reading 'map')` (a crash, not a refusal anyone wrote); Aster answers with no rows, which is what a "
-      + "binning of nothing is (C130, C470).",
-  },
-  {
-    gate: 'test',
     case: 'differential-nest: generate with no keys over 1 rows',
     reason:
       "nest with `generate` and no keys: vega gives the root row the dataset's own output array as `values` and the root is a row of "

@@ -645,7 +645,8 @@ function genTimeunit(r: Rng): Case {
 const SUITES: Array<{ name: string; seed: number; count: number; gen: (r: Rng) => Case; crashes: number; answered: number; refused?: number }> = [
   { name: 'aggregate', seed: 0xa601, count: 700, gen: (r) => genAggregateLike(r, 'aggregate'), crashes: 0, answered: 0 },
   { name: 'joinaggregate', seed: 0xa602, count: 350, gen: (r) => genAggregateLike(r, 'joinaggregate'), crashes: 0, answered: 0 },
-  { name: 'window', seed: 0xa603, count: 900, gen: genWindow, crashes: 125, answered: 125 },
+  // (vega crashed on 125 before 6.4.1, whose window guards an empty frame: the 88 it answers now are compared)
+  { name: 'window', seed: 0xa603, count: 900, gen: genWindow, crashes: 37, answered: 37 },
   { name: 'window stores over several fields', seed: 0xa60b, count: 500, gen: genWindowStores, crashes: 0, answered: 0 },
   { name: 'transform chains', seed: 0xa60c, count: 1500, gen: genChain, crashes: 0, answered: 0 },
   { name: 'sort ties after a re-ordering', seed: 0xa60d, count: 1500, gen: genTieChain, crashes: 29, answered: 0, refused: 29 },

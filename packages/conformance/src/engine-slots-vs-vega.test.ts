@@ -18,6 +18,7 @@ import { readFileSync, readdirSync, realpathSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import ts from '@typescript/typescript6'
+import * as vega from 'vega'
 import { buildA11yTree, compileChart, evaluateChart, renderSceneToSvg, SpecParseError } from '@aster-charts/core'
 import { sceneToDomDesc } from '@aster-charts/core/dom'
 import { renderSceneToCanvas, sceneImageUrls, type CanvasLike } from '@aster-charts/core/canvas'
@@ -87,8 +88,21 @@ const where: Record<string, (channel: string, value: unknown) => Spec> = {
   'a config style': (c, v) => ({ width: 50, height: 50, config: { style: { s: { [c]: v } } }, marks: [{ type: 'rect', style: 's', encode: { update: { x: { value: 1 } } } }] }),
 }
 
+/**
+ * Whether the spec is refused for the channel's name: with Aster's own message, or with vega's (since vega 6.4.4 vega-parser refuses a
+ * channel that starts with `_`, `_anchor` aside, or is one of its scenegraph's fields, as `Illegal property: <name>`), which vega must
+ * then give too.
+ */
 const refused = (spec: Spec): boolean => {
-  try { compileChart(spec as never); return false } catch (e) { return e instanceof SpecParseError && /names a property the engine keeps/.test(e.message) }
+  try { compileChart(spec as never); return false } catch (e) {
+    if (!(e instanceof SpecParseError)) return false
+    if (/names a property the engine keeps/.test(e.message)) return true
+    if (!/^Illegal property: /.test(e.message)) return false
+    let vegaSays = 'parsed'
+    try { vega.parse(structuredClone(spec) as never) } catch (v) { vegaSays = (v as Error).message }
+    expect(vegaSays, 'vega refuses the channel with the message Aster gives').toBe(e.message)
+    return true
+  }
 }
 
 /** Whether a channel of that name ends up on an item of the evaluated scene (an own property, or the item's prototype). */

@@ -1455,7 +1455,7 @@ anything outside the supported subset (see `docs/ERRORS.md`).
 ### Maps and animation
 
 Vega-Lite maps (`geoshape`, `projection`, `longitude` / `latitude`, `{type: "geojson"}`) and animation (the `time`
-channel with a `timer` point selection and `{filter: {param}}`) compile to what vega-lite 6.4.3 emits; what throws is listed in
+channel with a `timer` point selection and `{filter: {param}}`) compile to what vega-lite 6.5.0 emits; what throws is listed in
 [packages/vl/README.md](../packages/vl/README.md#throws-not-supported). Running an animation needs
 the signal event loop (`<Chart>` or `<SvgChart interaction>`): `timer` streams run on one scheduler, with d3-timer's schedule, shared by the page,
 stop on unmount. `setTimerClock(clock | null)`, imported from `@aster-charts/core/signals`, drives the shared scheduler (and so every

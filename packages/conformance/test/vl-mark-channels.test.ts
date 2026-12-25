@@ -87,7 +87,8 @@ describe('a mark draws the channels vega-lite draws, and drops the ones it drops
 describe('the cases of which nothing is compared are the ones this table says', () => {
   it('by who stopped them and what Aster did', () => {
     expect(Object.fromEntries([...tally].sort(([a], [b]) => a.localeCompare(b)))).toEqual({
-      'vega stopped it, aster compiled': 10,
+      // (10 under vega 6.3.1: five of them vega 6.4.4 draws -- a value its renderer failed on and draws nothing of now -- and they are compared)
+      'vega stopped it, aster compiled': 5,
       'vega stopped it, aster refused: longitude / latitude on a mark it does not draw them on': 172,
       'vega stopped it, aster refused: longitude and latitude need each other': 142,
       'vega stopped it, aster refused: the time channel needs a timer param': 169,

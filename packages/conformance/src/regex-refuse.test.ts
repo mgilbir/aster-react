@@ -21,10 +21,15 @@ import { compile } from '@aster-charts/vl'
 const CORPUS = join(dirname(fileURLToPath(import.meta.url)), '..', 'corpus')
 const REFUSE = { regex: 'refuse' } as const
 /**
- * The corpus files whose spec makes a regular expression: expr-fns calls `test(datum.b > 50, ...)` (a pattern made of the text
- * `true`). t-countpattern is not one: its countpattern takes the engine's default pattern.
+ * The corpus files whose spec makes a regular expression: expr-fns calls `test(datum.b > 50, ...)`, a pattern the data computes (a
+ * boolean, which `test` refuses since vega 6.4: the call fails without the option too). t-countpattern is not one: its countpattern
+ * takes the engine's default pattern. expr-regex makes them as vega 6.4 calls them: a string pattern, a RegExp with flags, replace and
+ * split with a RegExp.
  */
-const REFUSED = new Map([['expr-fns.vg.json', ["(test(datum.b > 50, rgb('#4c78a8'), hsl(120, 1, 0.5)))"]]])
+const REFUSED = new Map([
+  ['expr-fns.vg.json', ["(test(datum.b > 50, rgb('#4c78a8'), hsl(120, 1, 0.5)))"]],
+  ['expr-regex.vg.json', ["test('^[AB]', datum.a)", "test(regexp('^b', 'i'), datum.a)", "replace(datum.a, regexp('a', 'gi'), '_')", "length(split(datum.s, regexp(',\\\\s*')))", "(test('a$', datum.a) ? 'steelblue' : 'black')"]],
+])
 
 const errorOf = (fn: () => unknown): Error | null => {
   try { fn() } catch (e) { return e as Error }

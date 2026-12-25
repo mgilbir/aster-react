@@ -50,8 +50,8 @@ const COMPARED_ELSEWHERE: Record<string, string[]> = {
   resolvefilter: ['differential-transform-names.test.mts'],
 }
 
-/** Real Vega crashes (incidental TypeErrors) on exactly this many cases; see header. */
-const VEGA_CRASH_EXCLUDED = 40
+/** Real Vega crashes (incidental TypeErrors) on exactly this many cases; see header. (40 before vega 6.4.1, whose window guards an empty frame) */
+const VEGA_CRASH_EXCLUDED = 2
 
 type Case = (typeof CASES)[number]
 type Outcome = { out: unknown[]; sig: Record<string, unknown> } | { throw: Error }
@@ -155,7 +155,7 @@ function runAster(c: Case, freeze: boolean): { rows: Row[]; signals: Record<stri
 }
 
 /** Cases on which Aster answers differently from Vega on purpose: scripts/lib/expected-differences.mjs, `test` gate, `differential-transforms: <suite>: <case>`. */
-const KNOWN = new Set(['dotbin: empty', 'bin: extent omitted', 'countpattern: tokens named like Object.prototype members'])
+const KNOWN = new Set(['bin: extent omitted', 'countpattern: tokens named like Object.prototype members'])
 const FILE = 'differential-transforms'
 
 let excluded = 0
