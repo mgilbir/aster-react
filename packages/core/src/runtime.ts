@@ -1376,10 +1376,9 @@ interface SetDataState {
  * `ExpressionRuntime.modify` for one evaluation, outside the event loop: a signal's `update` (or `init`) that calls `modify(...)`
  * edits the dataset's input as the view is built, as vega's does on its first pulse (vega-lite 6.5 writes an animation's frame into
  * its selection store so: the first frame is in the store before any tick). The edit is made once per content of its arguments --
- * the fixed point evaluates a signal again when what it reads changes -- and the datasets are built again with it. Over rows the host
- * gives (`input.data`, the event loop's edits among them) only an edit that replaces them all is made (it is the same edit the loop
- * made, made again with the tuple the signal holds now); another kind is the host's to have made. Only a dataset with no source, no
- * url and no format of its own is edited here; `modify` of any other, or from anywhere but a signal, changes nothing.
+ * the fixed point evaluates a signal again when what it reads changes -- and the datasets are built again with it. A dataset whose rows
+ * the host gives (`input.data`, the event loop's edits among them) is the host's: the first pulse's edit is behind them. Only a dataset
+ * with no source, no url and no format of its own is edited here; `modify` of any other, or from anywhere but a signal, changes nothing.
  */
 function makeStaticModify(chart: CompiledChart, state: SetDataState, input: RuntimeInput): NonNullable<ExpressionRuntime['modify']> {
   return (name, insert, remove, toggle, modifyTuple, values) => {
@@ -1392,19 +1391,17 @@ function makeStaticModify(chart: CompiledChart, state: SetDataState, input: Runt
     // (a session hands a dataset its spec's own inline rows as its input: those are not the host's)
     const given = ownGet(input.data, name)
     const hosts = given != null && given !== d.values
-    // The host's rows (the event loop's edits handed back) already hold what this edit made when the loop ran it: an edit that
-    // replaces the dataset's rows (vega-lite's frame: `modify(store, tuple, true)`) is made over them again -- the same rows, the
-    // tuple the signal holds now among them, as vega's store holds the signal's own tuple -- and any other is not made twice. What
-    // `modify` answers is vega's either way (1 when there is anything to do).
-    const replaces = remove === true && !toggle && !modifyTuple
-    if (hosts && (!replaces || !Array.isArray(given))) return (Array.isArray(given) && given.length) || insert || toggle ? 1 : 0
-    const values0 = hosts ? (given as Row[]) : Array.isArray(d.values) ? d.values : d.values == null ? [] : null
+    // The host's rows (the event loop's edits handed back, or rows the host set as vega's `view.data(name, rows)` sets them) are what the
+    // dataset holds: the edit of the first pulse is behind them, as vega's is. What `modify` answers is vega's (1 when there is anything
+    // to do).
+    if (hosts) return (Array.isArray(given) && given.length) || insert || toggle ? 1 : 0
+    const values0 = Array.isArray(d.values) ? d.values : d.values == null ? [] : null
     if (values0 === null) return 0
     const key = contentKey([name, insert, remove, toggle, modifyTuple, values])
     const done = (state.modified ??= new Map())
     const last = done.get(caller)
     if (last !== undefined && last.key === key) return last.ret
-    const base = state.rows.get(name) ?? copiedRows(ingestRows(values0 as Row[], 0, undefined, { dataset: name, source: hosts ? 'data' : 'values' }), 'modify')
+    const base = state.rows.get(name) ?? copiedRows(ingestRows(values0 as Row[], 0, undefined, { dataset: name, source: 'values' }), 'modify')
     let cs: ReturnType<typeof newChangeset> | undefined
     const ret = planModify(base as never, () => (cs ??= newChangeset()), insert, remove, toggle, modifyTuple, values)
     done.set(caller, { key, ret })

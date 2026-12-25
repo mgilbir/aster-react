@@ -46,6 +46,7 @@ vega/overview-plus-detail
 vega/packed-bubble-chart
 vega/pacman
 vega/parallel-coordinates
+vega/parallel-coordinates-interactive
 vega/pi-monte-carlo
 vega/pie-chart
 vega/platformer
@@ -112,6 +113,7 @@ vl/area_invalid_null
 vl/area_overlay
 vl/area_overlay_with_y2
 vl/area_params
+vl/area_ranged_offset_quantitative
 vl/area_temperature_range
 vl/area_vertical
 vl/argmin_spaces
@@ -202,6 +204,7 @@ vl/bar_q_qpow
 vl/bar_qq_stack
 vl/bar_qq_stack_horizontal
 vl/bar_ranged_not_binned
+vl/bar_ranged_offset_quantitative
 vl/bar_simple_binned_timeunit_special_chars
 vl/bar_simple_extent
 vl/bar_size_default
@@ -217,6 +220,7 @@ vl/bar_title
 vl/bar_title_start
 vl/bar_tooltip
 vl/bar_tooltip_aggregate
+vl/bar_tooltip_filter
 vl/bar_tooltip_groupby
 vl/bar_tooltip_multi
 vl/bar_tooltip_title
@@ -322,6 +326,7 @@ vl/histogram_ordinal
 vl/histogram_ordinal_sort
 vl/histogram_rel_freq
 vl/histogram_reverse
+vl/image_scatter_no_size
 vl/interactive_1d_geo_brush
 vl/interactive_airport_crossfilter
 vl/interactive_area_brush
@@ -399,6 +404,7 @@ vl/layer_line_datum_rule_datetime
 vl/layer_line_errorband_2d_horizontal_borders_strokedash
 vl/layer_line_errorband_ci
 vl/layer_line_errorband_pre_aggregated
+vl/layer_line_exponential
 vl/layer_line_mean_point_raw
 vl/layer_line_rolling_mean_point_raw
 vl/layer_line_window
@@ -659,6 +665,7 @@ vl/test_single_point_color
 vl/test_subobject
 vl/test_subobject_missing
 vl/test_subobject_nested
+vl/test_trellis_cross_sort_missing
 vl/text_format
 vl/text_params
 vl/text_scatterplot_colored
