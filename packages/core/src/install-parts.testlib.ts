@@ -24,13 +24,14 @@ import { part as limits } from './limits-meter.js'
 import { part as svgpath } from './part-svgpath.js'
 import { part as intersect } from './part-intersect.js'
 import { part as modify } from './part-modify.js'
+import { part as images } from './part-images.js'
 import { part as timer } from './part-timer.js'
 import { part as canvas } from './part-canvas.js'
 import { part as hit } from './part-hit.js'
 import { part as signals } from './part-signals.js'
 
 const PARTS: { readonly [K in keyof EngineParts]: EngineParts[K] } = {
-  aggregate, window, reshape, time, curves, color, scales, ease, legend, layout, pulse, selections, regex, limits, svgpath, intersect, modify, timer, canvas, hit, signals,
+  aggregate, window, reshape, time, curves, color, scales, ease, legend, layout, pulse, selections, regex, limits, svgpath, intersect, modify, timer, images, canvas, hit, signals,
 }
 
 const put = <K extends EnginePart>(name: K): void => installPart(name, PARTS[name])

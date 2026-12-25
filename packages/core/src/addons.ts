@@ -314,6 +314,8 @@ function walkSpec(spec: Json, refuseUrls: boolean, hostSignals?: Readonly<Record
     // a dataset's triggers (`on: [{trigger, insert | remove | toggle | modify}]`) edit it as `modify()` does, in the event loop
     // (and a named mark's, which edit its items the same way)
     if ((key === 'data' || key === 'marks') && Array.isArray(node.on) && node.on.length > 0) found.parts.add('modify')
+    // an image mark: the SVG shells draw one with no size of its own at the size it loads at (the images part)
+    if (key === 'marks' && node.type === 'image') found.parts.add('images')
     for (const k of Object.keys(node)) {
       // (an item's cursor is written under this key wherever it comes from: a mark's or the view's encode set, the config, a style)
       if (k === 'cursor') found.cursor = true
@@ -668,6 +670,7 @@ const partImporters: Record<Exclude<EnginePart, 'canvas' | 'hit' | 'signals'>, (
   svgpath: () => import('./part-svgpath.js'),
   intersect: () => import('./part-intersect.js'),
   modify: () => import('./part-modify.js'),
+  images: () => import('./part-images.js'),
   timer: () => import('./part-timer.js'),
 }
 const partsLoading = new Map<EnginePart, Promise<void>>()

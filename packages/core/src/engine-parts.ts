@@ -26,6 +26,7 @@ import type * as LimitsPart from './limits-meter.js'
 import type { drawnPathCommands, renderSvgPath, svgPathCommands } from './path-data.js'
 import type { sceneIntersect } from './scene-intersect.js'
 import type { applyChangeset, checkModifyArgs, newChangeset, planModify } from './modify.js'
+import type { staticModify } from './modify.js'
 import type { Timers } from './timer.js'
 import type { IncrementalEngine } from './runtime.js'
 import type { bindSceneSignals } from './signals.js'
@@ -51,6 +52,7 @@ import type { binOrdinal, quantileScale, quantize, threshold } from './scale-cla
 import type {
   createCanvasEvents, loadImages, paintsSameAs, renderSceneToCanvas, renderSceneToCanvasAppend, sceneImageUrls, snapshotCanvasScene, withSceneImages,
 } from './canvas.js'
+import type { sizelessImageUrls } from './image-load.js'
 
 export interface EngineParts {
   /**
@@ -132,9 +134,14 @@ export interface EngineParts {
   /** The scene intersection behind the `intersect()` expression function (scene-intersect.ts). */
   intersect: { sceneIntersect: typeof sceneIntersect }
   /** The dataset edits of `modify()` and `setdata()` (modify.ts). */
-  modify: { planModify: typeof planModify; checkModifyArgs: typeof checkModifyArgs; newChangeset: typeof newChangeset; applyChangeset: typeof applyChangeset }
+  modify: { planModify: typeof planModify; checkModifyArgs: typeof checkModifyArgs; newChangeset: typeof newChangeset; applyChangeset: typeof applyChangeset; staticModify: typeof staticModify }
   /** The scheduler of `timer` event streams (timer.ts). */
   timer: { timers: Timers }
+  /**
+   * The bitmaps of image marks for the SVG shells (image-load.ts): an image with no size of its own is drawn at its natural size,
+   * which a browser knows once it is loaded (vega's SVG renderer loads it so).
+   */
+  images: { sizelessImageUrls: typeof sizelessImageUrls; loadImages: typeof loadImages; withSceneImages: typeof withSceneImages }
   /** The canvas renderer (canvas.ts) as `<Chart renderer="canvas">` uses it: asked for by the renderer prop, never by a spec. */
   canvas: {
     createCanvasEvents: typeof createCanvasEvents; renderSceneToCanvas: typeof renderSceneToCanvas
@@ -167,7 +174,7 @@ export const EASE_NAMES: readonly string[] = Object.freeze([
 /** Every part, in the order `partsNeeded` lists them. */
 export const ENGINE_PARTS: readonly EnginePart[] = Object.freeze([
   'aggregate', 'window', 'reshape', 'time', 'curves', 'color', 'scales', 'ease',
-  'legend', 'layout', 'pulse', 'selections', 'regex', 'limits', 'svgpath', 'intersect', 'modify', 'timer', 'canvas', 'hit', 'signals',
+  'legend', 'layout', 'pulse', 'selections', 'regex', 'limits', 'svgpath', 'intersect', 'modify', 'timer', 'images', 'canvas', 'hit', 'signals',
 ])
 
 const slots: Partial<EngineParts> = {}
@@ -193,7 +200,7 @@ export const CARRIED_BY: Readonly<Record<EnginePart, '@aster-charts/core' | '@as
   curves: '@aster-charts/core', color: '@aster-charts/core', scales: '@aster-charts/core', ease: '@aster-charts/core', legend: '@aster-charts/core',
   layout: '@aster-charts/core', pulse: null, selections: '@aster-charts/core', regex: '@aster-charts/core', limits: '@aster-charts/core', svgpath: '@aster-charts/core',
   intersect: '@aster-charts/core/signals', modify: '@aster-charts/core/signals', timer: '@aster-charts/core/signals',
-  canvas: null, hit: null, signals: null,
+  images: null, canvas: null, hit: null, signals: null,
 }
 
 /** What to do about an empty slot: the entry that carries the part, or how else it gets loaded. */

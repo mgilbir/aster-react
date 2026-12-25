@@ -130,6 +130,7 @@
     "./dist/part-svgpath.js",
     "./dist/part-intersect.js",
     "./dist/part-modify.js",
+    "./dist/part-images.js",
     "./dist/part-timer.js",
     "./dist/part-canvas.js",
     "./dist/part-hit.js",

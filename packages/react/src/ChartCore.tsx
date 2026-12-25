@@ -28,6 +28,7 @@ import {
 // `interaction` props (see capabilities.ts), so `<SvgChart>` bundles neither.
 import { createChartSession, hasDenseSymbolMarks, patchSceneDom, renderSceneToDomElement } from '@aster-charts/core/internal'
 import type { CanvasEvents, CanvasSceneSnapshot, ItemImage } from '@aster-charts/core/canvas'
+import { useSizelessImages } from './scene-images.js'
 import type { HitIndex } from '@aster-charts/core/hit'
 import type { CursorTracker, SignalBinding } from '@aster-charts/core/signals'
 import type { CanvasCapability, InteractionCapability, PngCapability } from './capabilities.js'
@@ -607,10 +608,13 @@ function ChartView({
   sceneRef.current = scene
   const renderError = evaluation.error
 
-  const displayScene = React.useMemo(
+  // (an image mark with no size of its own is drawn at the size it loads at, as vega's SVG renderer draws it: scene-images.ts; the canvas
+  // loads its own)
+  const filteredScene = React.useMemo(
     () => scene ? filterLegendScene(scene, hiddenLegend.values()) : null,
     [scene, hiddenLegend],
   )
+  const displayScene = useSizelessImages(filteredScene, renderer !== 'canvas', logger)
   // Dense SVG marks: batched `<path>` chunks instead of one element per datum.
   // `'auto'` stays out of the way when the spec binds mark events (`signal.on`); `true`
   // forces batching regardless (the event loop resolves its datum from the scene hit

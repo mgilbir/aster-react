@@ -737,6 +737,12 @@ drawn from a `url`: `sceneImageUrls(scene)` lists the urls that have no bitmap y
 loads them as vega's canvas does (`crossOrigin = "anonymous"`, at most `IMAGE_CONCURRENCY` (6) at a time, one deadline for all) and
 resolves with the ones that loaded, and `withSceneImages(scene, bitmaps)` is a copy of the scene with those bitmaps in place (the
 scene itself is not written). `<Chart renderer="canvas">` does this itself.
+An image mark with no size of its own (no `width`, or no `height`; vega-lite 6.5 writes one so for an image the spec gives no size)
+is drawn at the size its bitmap has, about its point by its `align` / `baseline`, as vega's renderers draw it once the image has
+loaded. `<Chart>`, `<SvgChart>` and `useChart` load those images in the browser (the `images` part of the engine, which a spec with
+image marks loads; the URL policy applies as it does to every url) and draw the scene again when they arrive. `renderSpec`,
+`renderSceneToSvg` and server rendering load no image: such an image is 0 by 0, as headless vega (no image loader) draws it; to draw
+it at its size, load it as above and render `withSceneImages(scene, bitmaps)`.
 `createCanvasEvents(canvas)` is the canvas renderer's events for the signal event loop (`CanvasEvents`): pass it, with the scene
 hit index's `pick`, as `bindSceneSignals(canvas, scene, signals, hooks, { pick, events })`, keep it for as long as the canvas is
 shown, and call its `release()` when the canvas goes. Events are resolved as vega's canvas handler resolves them: about the item

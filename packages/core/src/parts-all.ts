@@ -5,3 +5,5 @@
  */
 import './parts-signals.js'
 import './part-pulse.js'
+// (the bitmaps the SVG shells draw an image with no size of its own with: part-images.ts)
+import './part-images.js'

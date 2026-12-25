@@ -30,6 +30,32 @@ export function sceneImageUrls(scene: SceneRoot): string[] {
   return [...imageUrls(scene.items, new Set(), sceneUrlPolicy(scene))]
 }
 
+/**
+ * The urls of the image items that have no size of their own along an axis (no `width`, or no `height`) and no loaded bitmap of it, in
+ * scene order, each once, the scene's URL policy applied: the images an SVG draws at their natural size, which vega's SVG renderer reads
+ * off the loaded image. A sized image is drawn by the browser from its url as it is.
+ */
+export function sizelessImageUrls(scene: SceneRoot): string[] {
+  const out = new Set<string>()
+  const policy = sceneUrlPolicy(scene)
+  const walk = (nodes: readonly SceneGroup[] | undefined): void => {
+    for (const node of nodes ?? []) {
+      if (node.marktype === 'image') {
+        for (const it of node.items ?? []) {
+          const i = it as { width?: unknown; height?: unknown }
+          if (i.width != null && i.height != null) continue
+          const url = neededUrl(it, policy)
+          if (url !== null) out.add(url)
+        }
+      } else {
+        for (const it of node.items ?? []) if (Array.isArray((it as SceneGroup).items)) walk([it as SceneGroup])
+      }
+    }
+  }
+  walk(scene.items)
+  return [...out]
+}
+
 /** {@link sceneImageUrls} into `out`, over a list of mark nodes. */
 function imageUrls(nodes: readonly SceneGroup[] | undefined, out: Set<string>, policy: ImageUrlPolicy | undefined): Set<string> {
   for (const node of nodes ?? []) {
@@ -169,7 +195,7 @@ function loadImage(url: string, who: string): { promise: Promise<ItemImage>; abo
         reject(new Error(`[aster] ${who}: image ${url} not drawn: it has no size`))
         return
       }
-      resolve({ width: img.naturalWidth, height: img.naturalHeight, url, complete: true, toCanvasSource: () => img })
+      resolve({ width: img.naturalWidth, height: img.naturalHeight, url, src: img.src, complete: true, toCanvasSource: () => img })
     }
     img.onerror = () => {
       img.onload = img.onerror = null
