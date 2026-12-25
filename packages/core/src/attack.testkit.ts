@@ -74,7 +74,7 @@ async function runAttack(body: string, scratch: string): Promise<AttackResult> {
   `
   const out = await build({
     stdin: { contents: entry, resolveDir: here, loader: 'ts' },
-    bundle: true, platform: 'node', format: 'esm', write: false, logLevel: 'silent', target: 'node20',
+    bundle: true, platform: 'node', format: 'esm', write: false, logLevel: 'silent', target: 'node22',
     // The addons are imported bare, for their registration. package.json's `sideEffects` lists DIST files, so it would mark
     // these src files side-effect free and drop them; this harness tests behaviour, not tree-shaking (check:bundle does).
     ignoreAnnotations: true,

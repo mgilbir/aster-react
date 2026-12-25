@@ -1,8 +1,8 @@
 /**
  * Executes the built `dist` of the three published packages on the Node that runs this file, with no test framework and no jsdom:
  * core renders a Vega spec to SVG, vl compiles a Vega-Lite spec, react server-renders <Chart> (Vega and Vega-Lite) and <SvgChart>.
- * scripts/dist-node-smoke.test.mjs runs it as a child process; the `unit (node 20)` CI job selects that test, which is what makes
- * "the packages support Node 20" (the `engines` field of each) a tested claim rather than a statement.
+ * scripts/dist-node-smoke.test.mjs runs it as a child process; every job of the CI `unit` matrix runs that test, which is what makes
+ * "the packages support Node 22.12" (the `engines` field of each) a tested claim rather than a statement.
  *
  * Usage: node scripts/lib/dist-node-smoke.mjs     (needs `pnpm build`)
  * Prints one line `ok node <version>` and exits 0; any broken import or assertion exits non-zero.

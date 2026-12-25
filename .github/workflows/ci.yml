@@ -46,7 +46,7 @@ jobs:
       - name: Gates (pnpm check)
         run: pnpm check
 
-  # Unit tests on every Node the package claims to support (engines: >=20), plus the
+  # Unit tests on every Node the packages claim to support (engines: >=22.12), plus the
   # newest current major. V8's Math.pow/exp/log are not bit-identical across versions,
   # and the oracle differentials (packages/conformance/scripts/differential-*.test.mts)
   # run real Vega in-process, so they are the guard that Aster equals Vega on each
@@ -55,15 +55,10 @@ jobs:
   # The fetched gallery cache is not here either (and the default run hides it): tests that need it are
   # `*.gallery.test.ts`, which `pnpm conformance:gallery` runs (nightly). scripts/gallery-isolation.test.mjs guards this.
   #
-  # Two Node limits shape this job:
-  #  - pnpm 11 itself needs Node >= 22.13, so install and build run under 22 and only
-  #    the test run switches to the matrix Node (vitest is `pnpm test`, minus pnpm);
-  #  - the jsdom devDependency (31.x) needs Node ^22.22.2 || ^24.15 || >=26 (it fails
-  #    to load on 20), so on Node 20 the jsdom-based suites cannot run and only the
-  #    engine-sensitive, jsdom-free suites do: the oracle differentials, the
-  #    ADR-0001 oracle vectors, and scripts/dist-node-smoke.test.mjs, which executes the built dist of
-  #    core, vl and react (server-rendering <Chart> and <SvgChart>) on that Node: it is what backs
-  #    `engines.node >= 20`. 22 and the newest major run everything.
+  # Install and build run under Node 22 (the toolchain's), and only the test run switches to
+  # the matrix Node (vitest is `pnpm test`, minus pnpm). Every matrix Node runs the whole suite,
+  # scripts/dist-node-smoke.test.mjs included: it executes the built dist of core, vl and react
+  # (server-rendering <Chart> and <SvgChart>) on that Node, which is what backs `engines.node >= 22.12`.
   unit:
     name: unit (node ${{ matrix.node }})
     runs-on: ubuntu-24.04
@@ -72,7 +67,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node: [20, 22, node]
+        node: [22, node]
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -98,9 +93,8 @@ jobs:
         run: pnpm build
 
       # The unit run includes the tests that drive headless Chromium (the signal-dataflow and word-cloud
-      # differentials against vega, src/gallery/react.ts). Node 20 runs only the jsdom-free differentials.
+      # differentials against vega, src/gallery/react.ts).
       - name: Install Playwright Chromium
-        if: matrix.node != 20
         run: pnpm --filter @aster-charts/conformance exec playwright install --with-deps chromium
 
       - name: Setup Node.js ${{ matrix.node }} (test runtime)
@@ -109,9 +103,4 @@ jobs:
           node-version: ${{ matrix.node }}
 
       - name: Unit tests (same as `pnpm test`)
-        if: matrix.node != 20
         run: node node_modules/vitest/vitest.mjs run
-
-      - name: Engine-sensitive unit tests (Node 20, no jsdom)
-        if: matrix.node == 20
-        run: node node_modules/vitest/vitest.mjs run scripts/differential- oracle-vectors.test dist-node-smoke.test
