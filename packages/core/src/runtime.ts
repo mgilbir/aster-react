@@ -1373,6 +1373,27 @@ interface SetDataState {
 }
 
 /**
+ * Whether `now` is `was` as it was made, before a selection store's test turned its dates into their numbers in place (vega-selections
+ * testPoint rewrites the values of a stored tuple, which is the signal's own tuple): vega's signal holds that tuple, tested, and makes
+ * it again only when what it reads changes, so the one the evaluation makes again of the same content is it.
+ */
+function asTested(now: unknown, was: unknown, depth = 0): boolean {
+  if (now instanceof Date) return typeof was === 'number' && +now === was
+  if (now === was) return true
+  if (depth > 8 || now === null || was === null || typeof now !== 'object' || typeof was !== 'object' || Array.isArray(now) !== Array.isArray(was)) return false
+  const kn = Object.keys(now), kw = Object.keys(was)
+  if (kn.length !== kw.length) return false
+  let tested = false
+  for (const k of kn) {
+    const x = (now as Record<string, unknown>)[k], y = (was as Record<string, unknown>)[k]
+    if (x === y || (typeof x !== 'object' && Object.is(x, y))) continue
+    if (x instanceof Date || (x !== null && typeof x === 'object')) { if (!asTested(x, y, depth + 1)) return false; tested = true; continue }
+    if (!valuesEqual(x, y)) return false
+  }
+  return tested || depth > 0
+}
+
+/**
  * `ExpressionRuntime.modify` for one evaluation, outside the event loop: a signal's `update` (or `init`) that calls `modify(...)`
  * edits the dataset's input as the view is built, as vega's does on its first pulse (vega-lite 6.5 writes an animation's frame into
  * its selection store so: the first frame is in the store before any tick). The edit is made once per content of its arguments --
@@ -2092,7 +2113,7 @@ function resolveSignalUpdates(ctx: EvalContext, staticOnly = false, changedNames
       ctx.setData.caller = undefined
       ctx.signalErrors?.delete(def.name)
       if (reads !== null) (ctx.signalRuns ??= new Map()).set(def.name, reads)
-      if (value !== undefined && !valuesEqual(value, ctx.signalParams[def.name])) {
+      if (value !== undefined && !valuesEqual(value, ctx.signalParams[def.name]) && !asTested(value, ctx.signalParams[def.name])) {
         ctx.signalParams[def.name] = value
         ctx.fpMemo = undefined
         ctx.readsMemo = undefined
