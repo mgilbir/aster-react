@@ -27,38 +27,83 @@
  */
 import { ascending, DisallowedObjectProperties, safeGet, sortSlice, tupleDatum, sameTuple } from './util.js'
 import type { AstNode, Expr } from './expr-parser.js'
-import { activeMeter, checkRegexObject, checkRegexRun, freshRegExp, limitViolation, metering, regExpOf } from './limits.js'
+import { activeMeter, checkRegexObject, checkRegexRun, freshRegExp, guardedRegExp, limitViolation, metering } from './limits.js'
 
 // --- the default function table ---------------------------------------------------------------------
 
 type Fn = (...args: never[]) => unknown
 
-/** The built-in methods `callMethod` may call: a string's or an array's own (typed arrays share the array's names). */
-const NATIVE_METHODS: ReadonlySet<unknown> = new Set(
-  ['join', 'indexOf', 'lastIndexOf', 'slice', 'substring', 'split', 'replace'].flatMap((m) => [
-    (String.prototype as unknown as Record<string, unknown>)[m], (Array.prototype as unknown as Record<string, unknown>)[m],
-    (Object.getPrototypeOf(Int8Array.prototype) as Record<string, unknown>)[m],
-  ]).filter((f) => typeof f === 'function'),
-)
+// vega 6.4.4 calls the sequence and string built-ins as the prototype methods of an array, a typed array or a string, and holds a
+// regular expression argument to one that is really a RegExp (it has the internal slot), copied so that only its source and flags
+// count: an object that merely looks like an array or a pattern is refused, never asked for a method of its own.
 
-/**
- * `obj.method(...rest)` for the sequence and string built-ins, screening any regular expression argument. Only a built-in method of
- * a string or an array is called: an object that carries a function under that name (an object literal holding a function a member
- * read found) is refused, so no spec-reached function is invoked with spec-chosen arguments.
- */
-function callMethod(method: string, args: unknown[], cast?: (v: unknown) => unknown): unknown {
-  const obj = cast ? cast(args[0]) : args[0]
-  for (let i = 1; i < args.length; i++) {
-    if (args[i] instanceof RegExp) { checkRegexObject(args[i] as RegExp); checkRegexRun(args[i] as RegExp, String(obj)) }
+const REGEXP_SOURCE = Object.getOwnPropertyDescriptor(RegExp.prototype, 'source')!.get!
+const TYPED_ARRAY = Object.getPrototypeOf(Int8Array.prototype) as Record<string, (...a: unknown[]) => unknown>
+const ARRAY = Array.prototype as unknown as Record<string, (...a: unknown[]) => unknown>
+const STRING = String.prototype as unknown as Record<string, (...a: unknown[]) => unknown>
+const regexpExec = RegExp.prototype.exec
+
+/** A RegExp with the internal slot of one (the `source` getter of RegExp.prototype reads it), other than RegExp.prototype. */
+export function isRealRegExp(v: unknown): v is RegExp {
+  if (!v || typeof v !== 'object' || v === RegExp.prototype) return false
+  try {
+    REGEXP_SOURCE.call(v)
+    return true
+  } catch {
+    return false
   }
-  // `.apply` stays a property read on whatever the lookup found: a missing method fails with the engine's
-  // own "reading 'apply'" message, which is what the oracle reports
-  const m = (obj as Record<string, unknown>)[method] as (...a: unknown[]) => unknown
-  if (typeof m === 'function' && !NATIVE_METHODS.has(m)) refuse(method)
-  return m.apply(obj, args.slice(1))
 }
-const viaMethod = (method: string, cast?: (v: unknown) => unknown): Fn =>
-  ((...args: unknown[]) => callMethod(method, args, cast)) as Fn
+/** `v`, a real RegExp, or vega's error naming the function. */
+export function assertRegExp(v: unknown, name: string): RegExp {
+  if (!isRealRegExp(v)) throw new Error(`Please pass a string or RegExp argument to ${name}.`)
+  return v
+}
+/** A copy of a RegExp argument (its source and flags; vega's `new RegExp(re)`), made under the regular-expression guard. */
+export function copiedRegExp(re: RegExp): RegExp {
+  return guardedRegExp(re.source, re.flags)
+}
+/** The prototype whose methods an array argument is called with: an array's, or a typed array's (not a DataView), else vega's error. */
+export function arrayMethods(seq: unknown): Record<string, (...a: unknown[]) => unknown> {
+  if (Array.isArray(seq)) return ARRAY
+  if (ArrayBuffer.isView(seq) && !(seq instanceof DataView)) return TYPED_ARRAY
+  throw new Error('Expected an array or typed array argument.')
+}
+/** As `arrayMethods`, and a string's for a string. */
+export function sequenceMethods(seq: unknown): Record<string, (...a: unknown[]) => unknown> {
+  return typeof seq === 'string' ? STRING : arrayMethods(seq)
+}
+/** `regexp(pattern, flags)`: a new RegExp of a string or a real RegExp, with flags that are a string if given. */
+export function regexpOf(pattern: unknown, flags: unknown): RegExp {
+  const p = typeof pattern === 'string' ? pattern : assertRegExp(pattern, 'regexp')
+  if (flags !== undefined && typeof flags !== 'string') throw new Error('Please pass a string flags argument to regexp.')
+  if (typeof p === 'string') return guardedRegExp(p, flags)
+  return guardedRegExp(p.source, flags === undefined ? p.flags : flags)
+}
+/**
+ * `test(pattern, text)`: a string pattern is a new RegExp each call; a real RegExp is run itself (a `g` or `y` one carries its
+ * lastIndex from call to call, as vega's does), the text made a string as `exec` makes it.
+ */
+export function testOf(pattern: unknown, text: unknown): boolean {
+  const re = typeof pattern === 'string' ? guardedRegExp(pattern) : assertRegExp(pattern, 'test')
+  if (re === pattern) checkRegexObject(re)
+  const input = String(text)
+  checkRegexRun(re, input)
+  return regexpExec.call(typeof re.lastIndex === 'number' ? re : copiedRegExp(re), input) !== null
+}
+/** The separator `split` hands String.prototype.split: undefined or a string as it is, a real RegExp copied (and screened). */
+export function splitSeparator(sep: unknown, input: string): string | RegExp | undefined {
+  if (sep === undefined || typeof sep === 'string') return sep
+  const re = copiedRegExp(assertRegExp(sep, 'split'))
+  checkRegexRun(re, input)
+  return re
+}
+/** The pattern `replace` hands String.prototype.replace: a string as it is, a real RegExp copied (and screened). */
+export function replacePattern(pattern: unknown, input: string): string | RegExp {
+  if (typeof pattern === 'string') return pattern
+  const re = copiedRegExp(assertRegExp(pattern, 'replace'))
+  checkRegexRun(re, input)
+  return re
+}
 
 const MATH = ['abs', 'acos', 'asin', 'atan', 'atan2', 'ceil', 'cos', 'exp', 'floor', 'log', 'max', 'min', 'pow', 'random', 'round', 'sin', 'sqrt', 'tan'] as const
 /** Date accessors: expression name -> Date method suffix; each exists in a local and (`utc` prefix) a UTC form. */
@@ -86,29 +131,32 @@ export const DefaultFunctions: Record<string, Fn> = {
   timezoneoffset: ((t: number) => new Date(t).getTimezoneOffset()) as Fn,
 
   length: ((x: { length: number }) => x.length) as Fn,
-  join: viaMethod('join'),
-  indexof: viaMethod('indexOf'),
-  lastindexof: viaMethod('lastIndexOf'),
-  slice: viaMethod('slice'),
-  reverse: ((x: unknown[]) => x.slice().reverse()) as Fn,
-  sort: ((x: unknown[]) => sortSlice(x, ascending)) as Fn,
+  join: ((seq: unknown, ...args: unknown[]) => arrayMethods(seq).join!.apply(seq, args)) as Fn,
+  indexof: ((seq: unknown, ...args: unknown[]) => sequenceMethods(seq).indexOf!.apply(seq, args)) as Fn,
+  lastindexof: ((seq: unknown, ...args: unknown[]) => sequenceMethods(seq).lastIndexOf!.apply(seq, args)) as Fn,
+  slice: ((seq: unknown, ...args: unknown[]) => sequenceMethods(seq).slice!.apply(seq, args)) as Fn,
+  reverse: ((seq: unknown) => { const m = arrayMethods(seq); return m.reverse!.call(m.slice!.call(seq)) }) as Fn,
+  sort: ((seq: unknown) => sortSlice(arrayMethods(seq).slice!.call(seq) as unknown[], ascending)) as Fn,
 
   upper: ((x: unknown) => String(x).toUpperCase()) as Fn,
   lower: ((x: unknown) => String(x).toLowerCase()) as Fn,
   trim: ((x: unknown) => String(x).trim()) as Fn,
-  substring: viaMethod('substring', String),
-  split: viaMethod('split', String),
-  replace: viaMethod('replace', String),
+  substring: ((s: unknown, ...args: unknown[]) => STRING.substring!.apply(String(s), args)) as Fn,
+  split: ((str: unknown, sep: unknown, limit: unknown) => {
+    const input = String(str)
+    return input.split(splitSeparator(sep, input) as string, limit as number)
+  }) as Fn,
+  replace: ((str: unknown, pattern: unknown, repl: unknown) => {
+    if (typeof repl === 'function') throw new Error('Function argument passed to replace.')
+    const input = String(str)
+    return input.replace(replacePattern(pattern, input), repl as string)
+  }) as Fn,
   btoa: ((x: string) => btoa(x)) as Fn,
   atob: ((x: string) => atob(x)) as Fn,
 
-  regexp: ((pattern?: unknown, flags?: unknown) => regExpOf(pattern, flags)) as Fn,
-  test: ((r: unknown, text: unknown) => {
-    const re = regExpOf(r)
-    const input = String(text)
-    checkRegexRun(re, input)
-    return re.test(input)
-  }) as Fn,
+  regexp: ((pattern?: unknown, flags?: unknown) => regexpOf(pattern, flags)) as Fn,
+  test: ((pattern: unknown, text: unknown) => testOf(pattern, text)) as Fn,
+  hypot: Math.hypot as Fn,
 }
 for (const m of MATH) DefaultFunctions[m] = Math[m] as Fn
 for (const [name, part] of Object.entries(DATE_PARTS)) {
@@ -376,6 +424,36 @@ function member(object: Run, property: Expr, computed: Run | undefined, mode: Mo
 
 const refuse = (name: string): never => { throw new Error(`Function argument refused: ${name}`) }
 
+/**
+ * Where vega 6.4.4's own built-in checks an argument before it uses it, a function there fails that check, with vega's message: Aster's
+ * built-in of that name refuses the function with it (any other function argument is refused as every built-in refuses one).
+ */
+const VEGA_ARGUMENT_CHECKS: Readonly<Record<string, (vals: readonly unknown[]) => void>> = {
+  test: ([pattern]) => { if (typeof pattern !== 'string') assertRegExp(pattern, 'test') },
+  replace: ([, pattern, repl]) => {
+    if (typeof repl === 'function') throw new Error('Function argument passed to replace.')
+    if (typeof pattern !== 'string') assertRegExp(pattern, 'replace')
+  },
+  split: ([, sep]) => { if (sep !== undefined && typeof sep !== 'string') assertRegExp(sep, 'split') },
+  regexp: ([pattern, flags]) => {
+    if (typeof pattern !== 'string') assertRegExp(pattern, 'regexp')
+    if (flags !== undefined && typeof flags !== 'string') throw new Error('Please pass a string flags argument to regexp.')
+  },
+  join: ([seq]) => { arrayMethods(seq) },
+  reverse: ([seq]) => { arrayMethods(seq) },
+  sort: ([seq]) => { arrayMethods(seq) },
+  indexof: ([seq]) => { sequenceMethods(seq) },
+  lastindexof: ([seq]) => { sequenceMethods(seq) },
+  slice: ([seq]) => { sequenceMethods(seq) },
+}
+/** A function among the arguments of the built-in `name`: vega's own check of that argument speaks first (see VEGA_ARGUMENT_CHECKS). */
+function refuseFunctionArgument(name: string, vals: readonly unknown[], host: Record<string, unknown>): never {
+  const check = Object.hasOwn(VEGA_ARGUMENT_CHECKS, name) ? VEGA_ARGUMENT_CHECKS[name] : undefined
+  // (the built-in of that name: the engine's own, or the interpreter's default when the host has none of its own)
+  if (check !== undefined && (ownBuiltin(host, name) || !Object.hasOwn(host, name))) check(vals)
+  return refuse(name)
+}
+
 /** Aster's built-ins that run a regular expression argument and do not return it. */
 const REGEX_CONSUMERS: ReadonlySet<string> = new Set(['test', 'replace', 'split'])
 /** Whether `name` resolves, in this host table, to Aster's own built-in. */
@@ -423,7 +501,7 @@ function call(node: Extract<Expr, { type: 'CallExpression' }>, c: Compiling): Ru
     const vals: unknown[] = new Array(count)
     if (order) for (const i of order) vals[i] = (argv[i] as Run)(f)
     else for (let i = 0; i < count; i++) vals[i] = (argv[i] as Run)(f)
-    if (guard) for (let i = 0; i < count; i++) if (typeof vals[i] === 'function') refuse(name)
+    if (guard) for (let i = 0; i < count; i++) if (typeof vals[i] === 'function') refuseFunctionArgument(name, vals, c.host)
     return vals
   }
   const guards = (fn: unknown): boolean => !(typeof fn === 'function' && INSPECTORS.has(fn))
@@ -480,7 +558,7 @@ function call(node: Extract<Expr, { type: 'CallExpression' }>, c: Compiling): Ru
         const fn = lookup()
         if (fn !== direct) return general(f, fn)
         const v0 = a0(f)
-        if (guardArgs && typeof v0 === 'function') refuse(name)
+        if (guardArgs && typeof v0 === 'function') refuseFunctionArgument(name, [v0], host)
         return direct(v0)
       }
     case 2:
@@ -489,7 +567,7 @@ function call(node: Extract<Expr, { type: 'CallExpression' }>, c: Compiling): Ru
         if (fn !== direct) return general(f, fn)
         const v0 = a0(f)
         const v1 = a1(f)
-        if (guardArgs && (typeof v0 === 'function' || typeof v1 === 'function')) refuse(name)
+        if (guardArgs && (typeof v0 === 'function' || typeof v1 === 'function')) refuseFunctionArgument(name, [v0, v1], host)
         return direct(v0, v1)
       }
     default:
@@ -499,7 +577,7 @@ function call(node: Extract<Expr, { type: 'CallExpression' }>, c: Compiling): Ru
         const v0 = a0(f)
         const v1 = a1(f)
         const v2 = a2(f)
-        if (guardArgs && (typeof v0 === 'function' || typeof v1 === 'function' || typeof v2 === 'function')) refuse(name)
+        if (guardArgs && (typeof v0 === 'function' || typeof v1 === 'function' || typeof v2 === 'function')) refuseFunctionArgument(name, [v0, v1, v2], host)
         return direct(v0, v1, v2)
       }
   }
@@ -541,8 +619,9 @@ function compile(node: Expr, c: Compiling): Run {
     case 'Literal': {
       const v = node.value
       // vega's code generator writes a regular expression literal into the code, so each evaluation has a fresh RegExp: a `g` or `y`
-      // literal starts every evaluation at lastIndex 0 (vega-interpreter's reading hands out the one object of its tree)
-      if (v instanceof RegExp && c.mode.engine) return () => freshRegExp(v)
+      // literal starts every evaluation at lastIndex 0. vega-interpreter's reading hands out a fresh one for a `g` or `y` literal
+      // too (2.3.2), and the one object of its tree for any other (whose lastIndex nothing reads)
+      if (v instanceof RegExp && (c.mode.engine || v.global || v.sticky)) return () => freshRegExp(v)
       return () => v
     }
     case 'Identifier': {

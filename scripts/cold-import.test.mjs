@@ -33,10 +33,12 @@ async function modulesLoaded(entry) {
   return JSON.parse(r.stdout.trim().split('\n').pop())
 }
 
-// The modules a bare import of core loads today (121; 123 while the type-only re-export of the DOM patcher loaded it). A new module
-// on this path is a cost every Node process pays at its first import: raise the bound only for a module the synchronous functions
-// of the entry need.
-const CORE_MODULES = 121
+// The modules a bare import of core loads today (124: 121, the easing curves of the expression language (vega 6.4), and the
+// dataset edits of `modify` with their part (a signal's `modify()` edits its dataset as the view is built, which vega-lite 6.5's
+// animations rely on), all of them parts the entry's synchronous evaluation draws with; 123 while the type-only re-export of the DOM
+// patcher loaded it). A new module on this path is a cost every Node process pays at its first import: raise the bound only for a
+// module the synchronous functions of the entry need.
+const CORE_MODULES = 124
 
 describe('a cold import of the built packages', () => {
   it(`a bare import of @aster-charts/core loads at most ${CORE_MODULES} modules, none of them an opt-in add-on`, async () => {

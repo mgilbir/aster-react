@@ -15,8 +15,9 @@
  *   23-hour day is one), the UTC ones do so with an offset of zero;
  * - `timeYear.every(k)` and `timeMillisecond.every(k)` are dedicated intervals (offset moves k units, floor snaps to a
  *   multiple of k), not filters, and the offset of a filtered interval walks one match at a time;
- * - a range that lands in years 0..99 is built with the proper year in local time, but vega-time's UTC floor yields an
- *   Invalid Date there (see `utcDate` below), and its UTC day-of-year / week for such years count from 19xx;
+ * - a date a floor builds in years 0..99 is built 400 years on (the calendar repeats every 400 years) and moved back, so its
+ *   day and month roll over into the year before as anywhere else (vega-time 3.3.1); the date a format parses is built as
+ *   d3-time-format builds it (`localDate` / `utcDate`), which differs only there;
  * - an inherited name (`constructor`, `__proto__`) is not a time unit.
  * Deliberate differences, each where d3-time / vega-time never return: `timeUnitSpecifier` with a specifier table that blanks out
  * a unit (`{ year: null }`) skips that unit; a filtered or stepped interval whose search leaves the Date range ends with the
@@ -430,6 +431,8 @@ export const YEAR = 'year'
 export const QUARTER = 'quarter'
 export const MONTH = 'month'
 export const WEEK = 'week'
+/** The ISO 8601 week: Monday-based, week 1 the one holding the year's first Thursday (vega-time 3.3). */
+export const ISOWEEK = 'isoweek'
 export const DATE = 'date'
 export const DAY = 'day'
 export const DAYOFYEAR = 'dayofyear'
@@ -439,7 +442,7 @@ export const SECONDS = 'seconds'
 export const MILLISECONDS = 'milliseconds'
 
 /** Coarse to fine; a unit list is sorted by this order. */
-export const TIME_UNITS = [YEAR, QUARTER, MONTH, WEEK, DATE, DAY, DAYOFYEAR, HOURS, MINUTES, SECONDS, MILLISECONDS] as const
+export const TIME_UNITS = [YEAR, QUARTER, MONTH, WEEK, ISOWEEK, DATE, DAY, DAYOFYEAR, HOURS, MINUTES, SECONDS, MILLISECONDS] as const
 
 /** The rank of each time unit, coarse to fine, from 1. */
 export const UNIT_ORDER: Record<string, number> = {}
@@ -454,9 +457,9 @@ export function timeUnits(units: unknown): string[] {
     if (!hasOwnProperty(UNIT_ORDER, unit)) error(`Invalid time unit: ${unit}.`)
     seen[unit] = true
   }
-  // the week/day family, the quarter/month/date family and day-of-year cannot be mixed
-  const families = Number(seen[WEEK] || seen[DAY] || false) + Number(seen[QUARTER] || seen[MONTH] || seen[DATE] || false) + Number(seen[DAYOFYEAR] || false)
-  if (families > 1) error(`Incompatible time units: ${units}`)
+  // the week/day family, the quarter/month/date family and day-of-year cannot be mixed, nor the two kinds of week
+  const families = Number(seen[WEEK] || seen[ISOWEEK] || seen[DAY] || false) + Number(seen[QUARTER] || seen[MONTH] || seen[DATE] || false) + Number(seen[DAYOFYEAR] || false)
+  if (families > 1 || (seen[WEEK] && seen[ISOWEEK])) error(`Incompatible time units: ${units}`)
   return list.sort((a, b) => UNIT_ORDER[a]! - UNIT_ORDER[b]!)
 }
 
@@ -467,6 +470,7 @@ export const DEFAULT_SPECIFIERS: Record<string, string> = {
   [MONTH]: '%b ',
   [DATE]: '%d ',
   [WEEK]: 'W%U ',
+  [ISOWEEK]: 'W%V ',
   [DAY]: '%a ',
   [DAYOFYEAR]: '%j ',
   [HOURS]: '%H:00',
@@ -475,6 +479,7 @@ export const DEFAULT_SPECIFIERS: Record<string, string> = {
   [MILLISECONDS]: '.%L',
   [`${YEAR}-${MONTH}`]: '%Y-%m ',
   [`${YEAR}-${MONTH}-${DATE}`]: '%Y-%m-%d ',
+  [`${YEAR}-${ISOWEEK}`]: '%G W%V ',
   [`${HOURS}-${MINUTES}`]: '%H:%M',
 }
 
@@ -498,7 +503,33 @@ export function timeUnitSpecifier(units: unknown, specifiers?: Record<string, st
 
 // --- dates and day / week numbers -----------------------------------------------------------------------
 
-/** A local-time Date with a literal year (the Date constructor would read 0..99 as 1900..1999). */
+/** The years of the Gregorian calendar after which its dates fall on the same weekdays again (leap days included). */
+const CALENDAR_CYCLE = 400
+
+/**
+ * A local-time Date of a floor, with a literal year: in years 0..99 (which the Date constructor reads as 1900..1999) it is built
+ * a calendar cycle on and moved back, so a day or month past the end rolls into the year before as it does in any year.
+ */
+function floorLocalDate(y: number, m: number, d: number, H: number, M: number, S: number, L: number): Date {
+  if (0 <= y && y < 100) {
+    const date = new Date(y + CALENDAR_CYCLE, m, d, H, M, S, L)
+    date.setFullYear(date.getFullYear() - CALENDAR_CYCLE)
+    return date
+  }
+  return new Date(y, m, d, H, M, S, L)
+}
+
+/** As `floorLocalDate`, in UTC. */
+function floorUtcDate(y: number, m: number, d: number, H: number, M: number, S: number, L: number): Date {
+  if (0 <= y && y < 100) {
+    const date = new Date(Date.UTC(y + CALENDAR_CYCLE, m, d, H, M, S, L))
+    date.setUTCFullYear(date.getUTCFullYear() - CALENDAR_CYCLE)
+    return date
+  }
+  return new Date(Date.UTC(y, m, d, H, M, S, L))
+}
+
+/** A local-time Date with a literal year, as a parsed date is built (the Date constructor would read 0..99 as 1900..1999). */
 export function localDate(y: number, m: number, d: number, H: number, M: number, S: number, L: number): Date {
   if (0 <= y && y < 100) {
     const date = new Date(-1, m, d, H, M, S, L)
@@ -508,7 +539,7 @@ export function localDate(y: number, m: number, d: number, H: number, M: number,
   return new Date(y, m, d, H, M, S, L)
 }
 
-/** A UTC Date with a literal year. */
+/** A UTC Date with a literal year, as a parsed date is built. */
 export function utcDate(y: number, m: number, d: number, H: number, M: number, S: number, L: number): Date {
   if (0 <= y && y < 100) {
     const date = new Date(Date.UTC(-1, m, d, H, M, S, L))
@@ -519,17 +550,16 @@ export function utcDate(y: number, m: number, d: number, H: number, M: number, S
 }
 
 /**
- * A calendar's view for the unit floors: its zone, the milliseconds of 1 January, the day and week intervals, and how it
- * builds a Date from fields. UTC reads 1 January through `Date.UTC`, which maps years 0..99 to 19xx, and builds an
- * Invalid Date for those years (vega-time passes the day of the month where the year belongs); both are kept.
+ * A calendar's view for the unit floors: its zone, 1 January of a year, the day, week and Monday-week intervals, and how it builds
+ * a Date from fields.
  */
 interface Calendar {
   zone: Zone
-  january1(year: number): number
-  /** The weekday (0 = Sunday) of 1 January. */
-  firstWeekday(year: number): number
+  /** 1 January of the year, at midnight: the shared scratch Date (see `january1Scratch`), read before the next lookup. */
+  january1(year: number): Date
   day: TimeInterval
   week: TimeInterval
+  monday: TimeInterval
   build(y: number, m: number, d: number, H: number, M: number, S: number, L: number): Date
 }
 
@@ -549,43 +579,64 @@ function localJanuary1(year: number): Date {
   return january1Scratch
 }
 
+/** UTC 1 January through `Date.UTC`, which maps years 0..99 to 19xx, and its year set again (vega-time 3.3.1). */
+function utcJanuary1(year: number): Date {
+  january1Scratch.setTime(Date.UTC(year, 0, 1))
+  january1Scratch.setUTCFullYear(year)
+  return january1Scratch
+}
+
 const LOCAL_CALENDAR: Calendar = {
   zone: localZone,
-  january1: (year) => +localJanuary1(year),
-  firstWeekday: (year) => localJanuary1(year).getDay(),
+  january1: localJanuary1,
   day: timeDay,
   week: timeWeek,
-  build: localDate,
+  monday: timeMonday,
+  build: floorLocalDate,
 }
 
 const UTC_CALENDAR: Calendar = {
   zone: utcZone,
-  january1: (year) => Date.UTC(year, 0, 1),
-  firstWeekday(year) {
-    january1Scratch.setTime(Date.UTC(year, 0, 1))
-    return january1Scratch.getUTCDay()
-  },
+  january1: utcJanuary1,
   day: utcDay,
   week: utcWeek,
-  build: (y, m, d, H, M, S, L) => (0 <= y && y < 100 ? new Date(NaN) : new Date(Date.UTC(y, m, d, H, M, S, L))),
+  monday: utcMonday,
+  build: floorUtcDate,
 }
 
-const dayNumber = (cal: Calendar, d: Date): number => cal.day.count!(cal.january1(cal.zone.year(d)) - 1, d)
-const weekNumber = (cal: Calendar, d: Date): number => cal.week.count!(cal.january1(cal.zone.year(d)) - 1, d)
+const dayNumber = (cal: Calendar, d: Date): number => cal.day.count!(+cal.january1(cal.zone.year(d)) - 1, d)
+const weekNumber = (cal: Calendar, d: Date): number => cal.week.count!(+cal.january1(cal.zone.year(d)) - 1, d)
+/** The weekday (0 = Sunday) of 1 January. */
+const firstWeekday = (cal: Calendar, year: number): number => cal.zone.day(cal.january1(year))
+
+/** The ISO week-numbering year of a date: the year of the Thursday of its Monday-week. */
+const isoWeekYear = (cal: Calendar, d: Date): number => cal.zone.year(cal.day.offset(cal.monday.floor(d), 3))
+/** The Monday that starts week 1 of an ISO week-numbering year: the Monday-week of 4 January. */
+const isoWeekOne = (cal: Calendar, year: number): Date => cal.monday.floor(cal.day.offset(cal.january1(year), 3))
+/** The ISO week of a date, from 1. */
+const isoWeekNumber = (cal: Calendar, d: Date): number => 1 + cal.monday.count!(isoWeekOne(cal, isoWeekYear(cal, d)), d)
+/** The day of January that starts week 1 of an ISO year (zero or less: that many days back into December). */
+function isoWeekOneDate(cal: Calendar, year: number): number {
+  const d = isoWeekOne(cal, year)
+  return cal.zone.month(d) ? cal.zone.date(d) - 31 : cal.zone.date(d)
+}
 
 export const dayofyear = (d: unknown): number => dayNumber(LOCAL_CALENDAR, new Date(d as number))
 export const week = (d: unknown): number => weekNumber(LOCAL_CALENDAR, new Date(d as number))
+export const isoweek = (d: unknown): number => isoWeekNumber(LOCAL_CALENDAR, new Date(d as number))
 export const utcdayofyear = (d: unknown): number => dayNumber(UTC_CALENDAR, new Date(d as number))
 export const utcweek = (d: unknown): number => weekNumber(UTC_CALENDAR, new Date(d as number))
+export const utcisoweek = (d: unknown): number => isoWeekNumber(UTC_CALENDAR, new Date(d as number))
 
 // --- unit -> interval, offsets and sequences ---------------------------------------------------------------
 
-function intervalTable(f: { year: TimeInterval; month: TimeInterval; week: TimeInterval; day: TimeInterval; hour: TimeInterval; minute: TimeInterval }): Record<string, TimeInterval> {
+function intervalTable(f: { year: TimeInterval; month: TimeInterval; week: TimeInterval; monday: TimeInterval; day: TimeInterval; hour: TimeInterval; minute: TimeInterval }): Record<string, TimeInterval> {
   return {
     [YEAR]: f.year,
     [QUARTER]: f.month.every!(3)!,
     [MONTH]: f.month,
     [WEEK]: f.week,
+    [ISOWEEK]: f.monday,
     [DATE]: f.day,
     [DAY]: f.day,
     [DAYOFYEAR]: f.day,
@@ -596,8 +647,8 @@ function intervalTable(f: { year: TimeInterval; month: TimeInterval; week: TimeI
   }
 }
 
-const LOCAL_INTERVALS = intervalTable({ year: timeYear, month: timeMonth, week: timeWeek, day: timeDay, hour: timeHour, minute: timeMinute })
-const UTC_INTERVALS = intervalTable({ year: utcYear, month: utcMonth, week: utcWeek, day: utcDay, hour: utcHour, minute: utcMinute })
+const LOCAL_INTERVALS = intervalTable({ year: timeYear, month: timeMonth, week: timeWeek, monday: timeMonday, day: timeDay, hour: timeHour, minute: timeMinute })
+const UTC_INTERVALS = intervalTable({ year: utcYear, month: utcMonth, week: utcWeek, monday: utcMonday, day: utcDay, hour: utcHour, minute: utcMinute })
 
 export const timeIntervalFor = (unit: string): TimeInterval | undefined => ownGet(LOCAL_INTERVALS, unit)
 export const utcIntervalFor = (unit: string): TimeInterval | undefined => ownGet(UTC_INTERVALS, unit)
@@ -618,6 +669,8 @@ type Reader = (d: Date, year: number) => number
 
 /** The day-of-year of a weekday given its week number, the weekday (0 = Sunday) and the weekday of 1 January. */
 const dayInYear = (weekNum: number, weekday: number, firstDay: number): number => weekday + weekNum * 7 - (firstDay + 6) % 7
+/** The day of the year (from the January day week 1 starts on) of a day of an ISO week, Monday = 0 through Sunday = 6. */
+const dayInIsoYear = (weekOneDate: number, weekNum: number, isoDay: number): number => weekOneDate + (weekNum - 1) * 7 + isoDay
 
 /** How a calendar reads each unit from a Date, and how a unit read as a number is turned back into a Date field. */
 function readersOf(cal: Calendar) {
@@ -633,12 +686,16 @@ function readersOf(cal: Calendar) {
     [MILLISECONDS]: (d) => z.ms(d),
     [DAYOFYEAR]: (d) => dayNumber(cal, d),
     [WEEK]: (d) => weekNumber(cal, d),
-    [WEEK + DAY]: (d, y) => dayInYear(weekNumber(cal, d), z.day(d), cal.firstWeekday(y)),
-    [DAY]: (d, y) => dayInYear(1, z.day(d), cal.firstWeekday(y)),
+    [WEEK + DAY]: (d, y) => dayInYear(weekNumber(cal, d), z.day(d), firstWeekday(cal, y)),
+    [DAY]: (d, y) => dayInYear(1, z.day(d), firstWeekday(cal, y)),
+    [ISOWEEK]: (d) => isoWeekNumber(cal, d),
+    [YEAR + ISOWEEK]: (d) => isoWeekYear(cal, d),
+    [ISOWEEK + DAY]: (d, y) => dayInIsoYear(isoWeekOneDate(cal, y), isoWeekNumber(cal, d), (z.day(d) + 6) % 7),
   }
   const invert: Record<string, (value: number, year: number) => number> = {
     [QUARTER]: (q) => 3 * q,
-    [WEEK]: (w, y) => dayInYear(w, 0, cal.firstWeekday(y)),
+    [WEEK]: (w, y) => dayInYear(w, 0, firstWeekday(cal, y)),
+    [ISOWEEK]: (w, y) => dayInIsoYear(isoWeekOneDate(cal, y), w, 0),
   }
   return { read, invert }
 }
@@ -659,14 +716,20 @@ function steppedReader(read: Reader, invert: ((v: number, y: number) => number) 
  * units is in the list. `phase` is the first value of the unit (days and weeks count from 1).
  */
 interface FieldChoice { needs: readonly string[]; unit: string; key?: string; phase?: number }
-const FIELDS: readonly { fallback: number; choices: readonly FieldChoice[] }[] = [
-  { fallback: 2012, choices: [{ needs: [YEAR], unit: YEAR }] },
+/**
+ * The year a floor with no year unit lands in: 2012 (a leap year starting on a Sunday, as vega's timeunit transform has it), or
+ * with an ISO week 2015, a year of 53 ISO weeks, so that every week number lands on a week that reads back as that number.
+ */
+const FIELDS: readonly { fallback: number | ((present: Record<string, boolean>) => number); choices: readonly FieldChoice[] }[] = [
+  { fallback: (present) => (present[ISOWEEK] ? 2015 : 2012), choices: [{ needs: [YEAR, ISOWEEK], unit: YEAR, key: YEAR + ISOWEEK }, { needs: [YEAR], unit: YEAR }] },
   { fallback: 0, choices: [{ needs: [MONTH], unit: MONTH }, { needs: [QUARTER], unit: QUARTER }] },
   {
     fallback: 1,
     choices: [
       { needs: [WEEK, DAY], unit: DAY, key: WEEK + DAY, phase: 1 },
+      { needs: [ISOWEEK, DAY], unit: DAY, key: ISOWEEK + DAY, phase: 1 },
       { needs: [WEEK], unit: WEEK, phase: 1 },
+      { needs: [ISOWEEK], unit: ISOWEEK, phase: 1 },
       { needs: [DAY], unit: DAY, phase: 1 },
       { needs: [DATE], unit: DATE, phase: 1 },
       { needs: [DAYOFYEAR], unit: DAYOFYEAR, phase: 1 },
@@ -684,7 +747,10 @@ function floorFunction(cal: Calendar, readers: ReturnType<typeof readersOf>, uni
   const present = toSet(units)
   const fields: Reader[] = FIELDS.map(({ fallback, choices }) => {
     const choice = choices.find((c) => c.needs.every((u) => present[u]))
-    if (!choice) return () => fallback
+    if (!choice) {
+      const value = typeof fallback === 'number' ? fallback : fallback(present)
+      return () => value
+    }
     const key = choice.key ?? choice.unit
     return steppedReader(readers.read[key]!, readers.invert[key], choice.unit === finest ? grain : undefined, choice.phase)
   })

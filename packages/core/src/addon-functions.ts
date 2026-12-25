@@ -11,5 +11,5 @@ export const ADDON_FUNCTIONS: Readonly<Record<string, 'transforms' | 'geo'>> = O
   sampleUniform: 'transforms', densityUniform: 'transforms', cumulativeUniform: 'transforms', quantileUniform: 'transforms',
   treePath: 'transforms', treeAncestors: 'transforms',
   // @aster-charts/core/geo (addon-geo.ts)
-  geoArea: 'geo', geoBounds: 'geo', geoCentroid: 'geo', geoScale: 'geo', geoShape: 'geo', pathShape: 'geo',
+  geoArea: 'geo', geoBounds: 'geo', geoCentroid: 'geo', geoScale: 'geo', geoTranslate: 'geo', geoShape: 'geo', pathShape: 'geo',
 })

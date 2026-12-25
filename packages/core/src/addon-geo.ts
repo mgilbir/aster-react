@@ -8,7 +8,7 @@
  *   await import('@aster-charts/core/geo')          // lazy
  *
  * It also registers the geo functions of the expression language (geoArea, geoBounds,
- * geoCentroid, geoScale, geoShape, pathShape), and the shapes the `geoshape` transform and a
+ * geoCentroid, geoScale, geoTranslate, geoShape, pathShape), and the shapes the `geoshape` transform and a
  * `{sphere}` clip draw (projectedShape, through a projection or the default path).
  *
  * Keeping them out of the core barrel means a plain bar/line chart never
@@ -31,9 +31,10 @@ geoRegistry.contourRun = (values, thresholds, size, smooth) => contourPolygons(v
 
 
 // vega-functions geo.js: `geoArea` / `geoBounds` / `geoCentroid` of a GeoJSON object, through the named projection's
-// path (pixels) or, with no projection, on the sphere (steradians; degrees); `geoScale` is the projection's scale.
+// path (pixels) or, with no projection, on the sphere (steradians; degrees); `geoScale` is the projection's scale and `geoTranslate`
+// its translation (a new [x, y] each call: the expression may keep it).
 type BoundPath = Record<'area' | 'bounds' | 'centroid', (geojson: unknown) => unknown>
-type Projectionish = { path: BoundPath; scale: number }
+type Projectionish = { path: BoundPath; scale: number; translate: readonly [number, number] }
 // (a name, or a `copy()` of a projection: vega's getScale)
 const projectionOf = (runtime: { projection?: (name: string) => unknown }, name: unknown): Projectionish | undefined =>
   projectionRef(runtime, name) as Projectionish | undefined
@@ -50,6 +51,10 @@ registerRuntimeExpressionFunction('geoArea', geoMethod('area', sphereArea))
 registerRuntimeExpressionFunction('geoBounds', geoMethod('bounds', sphereBounds))
 registerRuntimeExpressionFunction('geoCentroid', geoMethod('centroid', sphereCentroid))
 registerRuntimeExpressionFunction('geoScale', (runtime) => (projection?: unknown): unknown => projectionOf(runtime, projection)?.scale)
+registerRuntimeExpressionFunction('geoTranslate', (runtime) => (projection?: unknown): unknown => {
+  const t = projectionOf(runtime, projection)?.translate
+  return t && [t[0], t[1]]
+})
 
 // vega-functions shape.js / geo.js: `geoShape(projection, geojson)` and `pathShape(path)` are shapes -- functions that draw into a
 // context, or (given none) are their path string: what a mark's `clip: {signal}` takes, and what `clip: {sphere}` / `{path}` compile to.
@@ -57,4 +62,5 @@ registerRuntimeExpressionFunction('geoShape', (runtime) => (projection?: unknown
   const p = projectionOf(runtime, projection)
   return (context: unknown): string => (p && !context ? ((p as unknown as GeoProjection).path.draw(geojson) ?? '') : '')
 })
-registerRuntimeExpressionFunction('pathShape', () => (path?: unknown): unknown => (context: unknown): string => (context ? '' : String(path)))
+// (a path that is no text is the empty path: vega-functions 6.2.4)
+registerRuntimeExpressionFunction('pathShape', () => (path?: unknown): unknown => (context: unknown): string => (context || typeof path !== 'string' ? '' : path))

@@ -14,6 +14,7 @@ import { part as time } from './part-time.js'
 import { part as curves } from './part-curves.js'
 import { part as color } from './part-color.js'
 import { part as scales } from './part-scales.js'
+import { part as ease } from './easing.js'
 import { part as legend } from './legend-build.js'
 import { part as layout } from './part-layout.js'
 import { part as pulse } from './part-pulse.js'
@@ -29,7 +30,7 @@ import { part as hit } from './part-hit.js'
 import { part as signals } from './part-signals.js'
 
 const PARTS: { readonly [K in keyof EngineParts]: EngineParts[K] } = {
-  aggregate, window, reshape, time, curves, color, scales, legend, layout, pulse, selections, regex, limits, svgpath, intersect, modify, timer, canvas, hit, signals,
+  aggregate, window, reshape, time, curves, color, scales, ease, legend, layout, pulse, selections, regex, limits, svgpath, intersect, modify, timer, canvas, hit, signals,
 }
 
 const put = <K extends EnginePart>(name: K): void => installPart(name, PARTS[name])

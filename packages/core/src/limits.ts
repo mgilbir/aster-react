@@ -709,19 +709,6 @@ export function guardedRegExp(pattern: string, flags?: string): RegExp {
   return active ? active.regExp(pattern, flags) : new RegExp(pattern, flags)
 }
 
-/**
- * `RegExp(pattern, flags)` as an expression calls it (vega's `regexp` and `test`), under the regex guard: a regular expression
- * with no flags given is itself, one with flags is copied with them, and anything else is made text (`undefined` is the empty
- * pattern; flags given as anything but `undefined` are text too, so `null` is the invalid flags "null").
- */
-export function regExpOf(pattern?: unknown, flags?: unknown): RegExp {
-  if (pattern instanceof RegExp) {
-    if (flags === undefined) { checkRegexObject(pattern); return pattern }
-    return guardedRegExp(pattern.source, String(flags))
-  }
-  return guardedRegExp(pattern === undefined ? '' : String(pattern), flags === undefined ? undefined : String(flags))
-}
-
 import { part } from './engine-parts.js'
 import { sortData, copyTuple } from './util.js'
 /** @internal (for the limits part: limits-meter.ts reads them through this module, which every part already reaches) */

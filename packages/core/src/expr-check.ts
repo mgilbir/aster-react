@@ -34,7 +34,7 @@ const EVALUATOR_NAMES: ReadonlySet<string> = new Set(['datum', 'event', 'item'])
 const DATA_CALLS: ReadonlySet<string> = new Set(['data', 'treePath', 'treeAncestors'])
 const SELECTION_CALLS: ReadonlySet<string> = new Set(['vlSelectionTest', 'vlSelectionIdTest', 'vlSelectionResolve'])
 const SCALE_CALLS: ReadonlySet<string> = new Set([
-  'bandwidth', 'copy', 'domain', 'range', 'invert', 'scale', 'gradient', 'geoArea', 'geoBounds', 'geoCentroid', 'geoShape', 'geoScale',
+  'bandwidth', 'copy', 'domain', 'range', 'invert', 'scale', 'gradient', 'geoArea', 'geoBounds', 'geoCentroid', 'geoShape', 'geoScale', 'geoTranslate',
   '_bandwidth', '_range', '_scale',
 ])
 
@@ -43,8 +43,8 @@ const SCALE_CALLS: ReadonlySet<string> = new Set([
  * scale calls that take a name alone. The others are read whole, in order.
  */
 const FIRST_ARGUMENT_ONLY: ReadonlySet<string> = new Set([...EVALUATED_FIRST_ONLY, '_bandwidth', '_range'])
-/** Calls that read their first argument, then the rest. */
-const FIRST_ARGUMENT_THEN_REST: ReadonlySet<string> = new Set(['substring', 'split', 'test', '_scale'])
+/** Calls that read their first argument, then the rest (`split` and `test` are calls of vega's function table since 6.4.4, read whole). */
+const FIRST_ARGUMENT_THEN_REST: ReadonlySet<string> = new Set(['substring', '_scale'])
 /** Calls that take exactly three arguments. */
 const THREE_ARGUMENTS: ReadonlySet<string> = new Set(['clamp', 'if'])
 
@@ -113,8 +113,13 @@ class Reader {
         }
         return null
       case 'ObjectExpression': {
-        // (every key is looked at before any value is read; only a key written as a name can be one the evaluator refuses)
-        if (live) for (const p of node.properties) if (p.key.type === 'Identifier' && DisallowedObjectProperties.has(p.key.name)) { this.codegen = spec('Illegal property: ' + p.key.name); break }
+        // (every key is looked at before any value is read, written as a name or quoted: `{'__proto__': 1}` is refused as `{__proto__: 1}`)
+        if (live) {
+          for (const p of node.properties) {
+            const key = p.key.type === 'Identifier' ? p.key.name : String((p.key as { value: unknown }).value)
+            if (DisallowedObjectProperties.has(key)) { this.codegen = spec('Illegal property: ' + key); break }
+          }
+        }
         for (const p of node.properties) {
           const refused = this.walk(p.value, read)
           if (refused) return refused

@@ -25,7 +25,7 @@ import type { buildHitIndex } from './hit.js'
 import type * as LimitsPart from './limits-meter.js'
 import type { drawnPathCommands, renderSvgPath, svgPathCommands } from './path-data.js'
 import type { sceneIntersect } from './scene-intersect.js'
-import type { applyChangeset, newChangeset, planModify } from './modify.js'
+import type { applyChangeset, checkModifyArgs, newChangeset, planModify } from './modify.js'
 import type { Timers } from './timer.js'
 import type { IncrementalEngine } from './runtime.js'
 import type { bindSceneSignals } from './signals.js'
@@ -36,10 +36,11 @@ import type {
 } from './transform-basic.js'
 import type { timeunitRows } from './transform-timeunit.js'
 import type { time, utcTime } from './scale-calendar.js'
-import type { dayofyear, timeIntervalFor, timeOffset, timeSequence, timeUnitSpecifier, utcdayofyear, utcIntervalFor, utcOffset, utcSequence, utcweek, week } from './time.js'
+import type { dayofyear, isoweek, timeIntervalFor, timeOffset, timeSequence, timeUnitSpecifier, utcdayofyear, utcIntervalFor, utcisoweek, utcOffset, utcSequence, utcweek, week } from './time.js'
 import type { defaultTimeLocale, timeFormatLocale } from './locale-time.js'
 import type { FAMILIES } from './curves.js'
-import type { contrastRatio, hcl, hsl, lab, luminance, rgb } from './color.js'
+import type { EASINGS, interpolateLinear } from './easing.js'
+import type { contrastRatio, hcl, hsl, isColorObject, lab, luminance, rgb } from './color.js'
 import type { interpolateRgb, interpolateText, isColor } from './interp-color.js'
 import type { rampScheme } from './color-schemes.js'
 import type {
@@ -77,7 +78,7 @@ export interface EngineParts {
     timeunitRows: typeof timeunitRows; time: typeof time; utcTime: typeof utcTime
     timeIntervalFor: typeof timeIntervalFor; utcIntervalFor: typeof utcIntervalFor; timeOffset: typeof timeOffset; utcOffset: typeof utcOffset
     timeSequence: typeof timeSequence; utcSequence: typeof utcSequence; dayofyear: typeof dayofyear; utcdayofyear: typeof utcdayofyear
-    week: typeof week; utcweek: typeof utcweek; timeUnitSpecifier: typeof timeUnitSpecifier
+    week: typeof week; utcweek: typeof utcweek; isoweek: typeof isoweek; utcisoweek: typeof utcisoweek; timeUnitSpecifier: typeof timeUnitSpecifier
     defaultTimeLocale: typeof defaultTimeLocale; timeFormatLocale: typeof timeFormatLocale
   }
   /** The curves of a line or an area besides `linear` (curves.ts): an `interpolate` that names one, or that is not a literal. */
@@ -87,7 +88,7 @@ export interface EngineParts {
    * a continuous scale, a named `interpolate`), and the expression functions `rgb`, `hsl`, `lab`, `hcl`, `luminance`, `contrast`.
    */
   color: {
-    rgb: typeof rgb; hsl: typeof hsl; lab: typeof lab; hcl: typeof hcl; luminance: typeof luminance; contrastRatio: typeof contrastRatio
+    rgb: typeof rgb; hsl: typeof hsl; lab: typeof lab; hcl: typeof hcl; isColorObject: typeof isColorObject; luminance: typeof luminance; contrastRatio: typeof contrastRatio
     interpolateText: typeof interpolateText; interpolateRgb: typeof interpolateRgb; isColor: typeof isColor
     /** The colour interpolators a scale's `interpolate` names, by the key scale.ts makes of the name (`Hcl`, `RgbBasis`...). */
     interpolators: ReadonlyMap<string, unknown>
@@ -104,6 +105,8 @@ export interface EngineParts {
     divergingSqrt: typeof divergingSqrt; divergingSymlog: typeof divergingSymlog
     quantileScale: typeof quantileScale; quantize: typeof quantize; threshold: typeof threshold; binOrdinal: typeof binOrdinal
   }
+  /** The easing curves of the expression language and `interpolateLinear` (easing.ts): an expression that calls one. */
+  ease: { easings: typeof EASINGS; interpolateLinear: typeof interpolateLinear }
   /** The legend builder (guide-legend.ts, and the scene groups of legend-build.ts): a spec with `legends`. */
   legend: { scopeLegends: typeof scopeLegends; legendType: typeof legendType }
   /** The grid layout of a group's children (trellis.ts): a spec with a `layout`. */
@@ -129,7 +132,7 @@ export interface EngineParts {
   /** The scene intersection behind the `intersect()` expression function (scene-intersect.ts). */
   intersect: { sceneIntersect: typeof sceneIntersect }
   /** The dataset edits of `modify()` and `setdata()` (modify.ts). */
-  modify: { planModify: typeof planModify; newChangeset: typeof newChangeset; applyChangeset: typeof applyChangeset }
+  modify: { planModify: typeof planModify; checkModifyArgs: typeof checkModifyArgs; newChangeset: typeof newChangeset; applyChangeset: typeof applyChangeset }
   /** The scheduler of `timer` event streams (timer.ts). */
   timer: { timers: Timers }
   /** The canvas renderer (canvas.ts) as `<Chart renderer="canvas">` uses it: asked for by the renderer prop, never by a spec. */
@@ -152,9 +155,18 @@ export interface EngineParts {
 
 export type EnginePart = keyof EngineParts
 
+/**
+ * The names of the easing functions of the expression language (easing.ts, the `ease` part, has the curves): the function table and
+ * the detection of the parts a spec needs know them without loading the part.
+ */
+export const EASE_NAMES: readonly string[] = Object.freeze([
+  'easeLinear',
+  ...(['Quad', 'Cubic', 'Poly', 'Sin', 'Exp', 'Circle', 'Bounce', 'Back', 'Elastic'] as const).flatMap((f) => [`ease${f}`, `ease${f}In`, `ease${f}Out`, `ease${f}InOut`]),
+])
+
 /** Every part, in the order `partsNeeded` lists them. */
 export const ENGINE_PARTS: readonly EnginePart[] = Object.freeze([
-  'aggregate', 'window', 'reshape', 'time', 'curves', 'color', 'scales',
+  'aggregate', 'window', 'reshape', 'time', 'curves', 'color', 'scales', 'ease',
   'legend', 'layout', 'pulse', 'selections', 'regex', 'limits', 'svgpath', 'intersect', 'modify', 'timer', 'canvas', 'hit', 'signals',
 ])
 
@@ -178,7 +190,7 @@ export function partLoaded(name: EnginePart): boolean {
  */
 export const CARRIED_BY: Readonly<Record<EnginePart, '@aster-charts/core' | '@aster-charts/core/signals' | null>> = {
   aggregate: '@aster-charts/core', window: '@aster-charts/core', reshape: '@aster-charts/core', time: '@aster-charts/core',
-  curves: '@aster-charts/core', color: '@aster-charts/core', scales: '@aster-charts/core', legend: '@aster-charts/core',
+  curves: '@aster-charts/core', color: '@aster-charts/core', scales: '@aster-charts/core', ease: '@aster-charts/core', legend: '@aster-charts/core',
   layout: '@aster-charts/core', pulse: null, selections: '@aster-charts/core', regex: '@aster-charts/core', limits: '@aster-charts/core', svgpath: '@aster-charts/core',
   intersect: '@aster-charts/core/signals', modify: '@aster-charts/core/signals', timer: '@aster-charts/core/signals',
   canvas: null, hit: null, signals: null,

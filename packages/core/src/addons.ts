@@ -26,7 +26,7 @@ import { checkUrlData, validateUrlDataMode, type UrlDataMode } from './url-data.
 import { parsesDates } from './data-format.js'
 import { dataWithoutRows, valuesSignal } from './spec-structure.js'
 import { mayDrawRandom } from './random-tape.js'
-import { ENGINE_PARTS, installPart, partLoaded, type EnginePart } from './engine-parts.js'
+import { EASE_NAMES, ENGINE_PARTS, installPart, partLoaded, type EnginePart } from './engine-parts.js'
 import { CURVE_NAMES } from './shape.js'
 import { discretePalettes } from './scale-schemes.js'
 import { vegaDefaultConfig } from './config-defaults.js'
@@ -83,10 +83,12 @@ export const PART_FUNCTIONS: Readonly<Record<string, EnginePart>> = Object.freez
   test: 'regex', regexp: 'regex',
   // (the calendar, and the dates the default locale formats and parses)
   timeFormat: 'time', utcFormat: 'time', timeParse: 'time', utcParse: 'time', timeOffset: 'time', utcOffset: 'time',
-  timeSequence: 'time', utcSequence: 'time', week: 'time', utcweek: 'time', dayofyear: 'time', utcdayofyear: 'time',
-  timeUnitSpecifier: 'time', monthFormat: 'time', monthAbbrevFormat: 'time', dayFormat: 'time', dayAbbrevFormat: 'time',
+  timeSequence: 'time', utcSequence: 'time', week: 'time', utcweek: 'time', isoweek: 'time', utcisoweek: 'time', dayofyear: 'time',
+  utcdayofyear: 'time', timeUnitSpecifier: 'time', monthFormat: 'time', monthAbbrevFormat: 'time', dayFormat: 'time', dayAbbrevFormat: 'time',
   // (the colour spaces)
   rgb: 'color', hsl: 'color', lab: 'color', hcl: 'color', luminance: 'color', contrast: 'color',
+  // (the easing curves)
+  ...Object.fromEntries(EASE_NAMES.map((name) => [name, 'ease' as const])), interpolateLinear: 'ease',
 })
 /**
  * The string functions that screen an argument that is a regular expression (limits.ts): one only a regular expression literal,
@@ -656,6 +658,7 @@ const partImporters: Record<Exclude<EnginePart, 'canvas' | 'hit' | 'signals'>, (
   curves: () => import('./part-curves.js'),
   color: () => import('./part-color.js'),
   scales: () => import('./part-scales.js'),
+  ease: () => import('./easing.js'),
   legend: () => import('./legend-build.js'),
   layout: () => import('./part-layout.js'),
   pulse: () => import('./part-pulse.js'),
