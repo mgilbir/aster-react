@@ -330,6 +330,7 @@ vl/histogram_ordinal
 vl/histogram_ordinal_sort
 vl/histogram_rel_freq
 vl/histogram_reverse
+vl/image_scatter_no_size
 vl/interactive_1d_geo_brush
 vl/interactive_airport_crossfilter
 vl/interactive_area_brush

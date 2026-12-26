@@ -23,6 +23,9 @@ function imageStore(): ImageStore {
   const loaded = new Map<string, ItemImage>()
   const pending = new Set<string>()
   const failed = new Set<string>()
+  // (who is told when bitmaps arrive: the latest scene's `changed`. A load started for an earlier scene that finishes after the chart
+  // drew another one (a re-render made the scene again) is told to the one drawn now, which still shows those urls)
+  let listener: (() => void) | null = null
   return {
     sync(scene, changed, warn) {
       const urls = sizelessImageUrls(scene)
@@ -30,16 +33,17 @@ function imageStore(): ImageStore {
       for (const u of loaded.keys()) if (!inScene.has(u)) loaded.delete(u)
       for (const u of failed) if (!inScene.has(u)) failed.delete(u)
       const missing = urls.filter((u) => !loaded.has(u) && !failed.has(u) && !pending.has(u))
-      let live = true
+      const mine = (): void => changed()
+      listener = mine
       if (missing.length > 0) {
         for (const u of missing) pending.add(u)
         void loadImages(missing, { timeoutMs: IMAGE_TIMEOUT_MS, who: 'svg', onError: (url, error) => { failed.add(url); warn(error.message) } }).then((got) => {
           for (const [u, bitmap] of got) loaded.set(u, bitmap)
           for (const u of missing) pending.delete(u)
-          if (live && got.size > 0) changed()
+          if (got.size > 0) listener?.()
         })
       }
-      return () => { live = false }
+      return () => { if (listener === mine) listener = null }
     },
     drawn: (scene) => (loaded.size > 0 ? withSceneImages(scene, loaded) : scene),
   }

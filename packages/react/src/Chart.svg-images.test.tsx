@@ -12,6 +12,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import type { VgSpec } from '@aster-charts/core'
 import { forEachVariant } from './testing/variants'
 import { useChart } from './useChart'
+import { partLoaded, withdrawParts } from '@aster-charts/core/internal'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -43,7 +44,7 @@ beforeEach(() => {
 })
 afterEach(() => { vi.unstubAllGlobals(); document.body.innerHTML = '' })
 
-/** Two images: the first with no size (centred on its point, vega-lite 6.5), the second with one. */
+/** Two images with no size of their own, centred on their points (vega-lite 6.5). */
 const spec = {
   width: 120, height: 40, padding: 0, autosize: 'none',
   data: [{ name: 't', values: [{ u: 'https://img.example/a.png', x: 30 }, { u: 'https://img.example/b.png', x: 90 }] }],
@@ -72,6 +73,19 @@ forEachVariant(['svg'], (Chart) => {
       ])
       act(() => root.unmount())
     })
+
+    it('is drawn when its load finishes after the chart drew the scene again (a re-render in between)', async () => {
+      const container = document.createElement('div')
+      document.body.appendChild(container)
+      const root = createRoot(container)
+      await act(async () => { root.render(<Chart spec={spec} width={120} height={40} a11y={false} />) })
+      // (the loads are in flight: a new size makes the scene again before they finish)
+      await act(async () => { root.render(<Chart spec={spec} width={121} height={40} a11y={false} />) })
+      await settle()
+      expect(requested.sort()).toEqual(['https://img.example/a.png', 'https://img.example/b.png'])
+      expect([...container.querySelectorAll('image')].map((i) => [i.getAttribute('width'), i.getAttribute('height')])).toEqual([['8', '6'], ['8', '6']])
+      act(() => root.unmount())
+    })
   })
 })
 
@@ -88,5 +102,31 @@ describe('useChart', () => {
     await settle()
     expect([...container.querySelectorAll('image')].map((i) => i.getAttribute('width'))).toEqual(['8', '8'])
     act(() => root.unmount())
+  })
+})
+
+describe('a chart whose first spec has no image mark', () => {
+  it('draws the sizeless images of a later spec that has, once the images part has loaded', async () => {
+    const restore = withdrawParts(['images'])
+    try {
+      const container = document.createElement('div')
+      document.body.appendChild(container)
+      const root = createRoot(container)
+      const plain = { width: 120, height: 40, padding: 0, autosize: 'none', marks: [{ type: 'rect', encode: { update: { width: { value: 5 }, height: { value: 5 } } } }] } as unknown as VgSpec
+      const Host = ({ s }: { s: VgSpec }): React.ReactElement => {
+        const { svg } = useChart(s, { width: 120, height: 40 })
+        return <div dangerouslySetInnerHTML={{ __html: svg ?? '' }} />
+      }
+      await act(async () => { root.render(<Host s={plain} />) })
+      await settle()
+      expect(partLoaded('images')).toBe(false)
+      await act(async () => { root.render(<Host s={spec} />) })
+      await settle()
+      expect(partLoaded('images')).toBe(true)
+      expect([...container.querySelectorAll('image')].map((i) => i.getAttribute('width'))).toEqual(['8', '8'])
+      act(() => root.unmount())
+    } finally {
+      restore()
+    }
   })
 })

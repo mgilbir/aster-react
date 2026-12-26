@@ -11,7 +11,9 @@ import type { SceneRoot } from '@aster-charts/core'
 /** `scene` with its sizeless images' bitmaps as far as they have loaded (`scene` itself until one has); `enabled` false: `scene`. */
 export function useSizelessImages(scene: SceneRoot | null, enabled: boolean, logger?: { warn(message: string): void } | null): SceneRoot | null {
   const loads = enabled && partLoaded('images')
-  const [store] = React.useState(() => (partLoaded('images') ? part('images').imageStore() : null))
+  // (made once the part is there: a chart whose first spec has no image mark, and a later one has, has a store from then on. The store
+  // is a cache: one made again only loads its bitmaps again)
+  const store = React.useMemo(() => (loads ? part('images').imageStore() : null), [loads])
   const [epoch, setEpoch] = React.useState(0)
   const loggerRef = React.useRef(logger)
   loggerRef.current = logger
