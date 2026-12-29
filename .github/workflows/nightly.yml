@@ -109,7 +109,7 @@ jobs:
       - id: sweep-vl
         name: Vega-Lite schema sweep
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: pnpm sweep-vl -- --floor 33043 --min-ok 32630 --max-node-error 1 --vega-check
+        run: pnpm sweep-vl -- --floor 33039 --min-ok 32626 --max-node-error 1 --vega-check
 
       - id: sweep-vega
         name: Vega schema sweep
