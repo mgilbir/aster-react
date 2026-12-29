@@ -78,13 +78,17 @@ const RENDERERS: Renderer[] = arg('renderer', '') ? [arg('renderer', '') as Rend
  * the brush a drag in such a cell makes carries the shift. Aster equals vega's FRESH render of the same state (its first layout)
  * exactly: matching the drift would mean copying vega's layout history, not its behaviour. Deterministic (three runs, identical).
  *
- * For these runs and these values only, every number of the brush signal and its store is compared by its distance in ulps (on
- * the doubles' bit patterns, never a relative epsilon), within ULP_DRIFT_BOUND; everything else in them, and every other run,
- * is compared exactly. The list is held both ways: a run not on it that drifts fails (as any difference does), and a listed run
- * that no longer drifts fails too, naming the entry to remove. The largest drift measured is 42 ulps.
+ * For these runs and these values only (the brush signal and its store, and the per-cell brush signals of each facet cell's
+ * scope, which the brush is made from), every number is compared by its distance in ulps (on the doubles' bit patterns, never a
+ * relative epsilon), within ULP_DRIFT_BOUND; every other value in them, and every run off the list, is compared exactly. The list
+ * is held both ways: a run not on it that drifts fails (as any difference does), and a listed run that no longer drifts fails
+ * too, naming the entry to remove. The largest drift measured is 42 ulps on the brush and its store, 64 on the cells' signals.
  */
-const ULP_DRIFT_BOUND = 48
-const ULP_DRIFT_VALUES: ReadonlySet<string> = new Set(['signal brush', 'store brush_store'])
+const ULP_DRIFT_BOUND = 72
+const ULP_DRIFT_VALUES: ReadonlySet<string> = new Set([
+  'signal brush', 'store brush_store',
+  'scoped brush_x', 'scoped brush_a', 'scoped brush_tuple', 'scoped brush_translate_anchor', 'scoped brush_translate_delta',
+])
 const ULP_DRIFT_RUNS: ReadonlySet<string> = new Set([
   'facet: a brush in each cell, the latest wins [svg]',
   'facet: a brush in each cell, the latest wins [canvas]',
@@ -1089,13 +1093,30 @@ async function main(gate: Gate): Promise<void> {
           if (why !== null) problems.push(`${label}: signal ${n}${drifts ? ` (${why})` : ''}: vega=${String(vs.signals[n]).slice(0, 160)} aster=${String(as.signals[n]).slice(0, 160)}`)
         }
         if (vs.scoped !== as.scoped) {
-          // name the first scope that has no counterpart
           const vsc = JSON.parse(vs.scoped!) as string[]
           const asc = JSON.parse(as.scoped!) as string[]
-          const onlyV = vsc.find((x) => !asc.includes(x))
-          const onlyA = asc.find((x) => !vsc.includes(x))
-          const where = `${vsc.length} vs ${asc.length} scopes; only in vega: ${String(onlyV).slice(0, 300)}; only in aster: ${String(onlyA).slice(0, 300)}`
-          problems.push(`${label}: scoped signals: ${where}`)
+          // (a listed run: the scopes pair up in order and differ only in the named signals' numbers, within the bound)
+          const scopedDrift = drifts && vsc.length === asc.length && vsc.every((vx, j) => {
+            const vo = JSON.parse(vx) as Record<string, unknown>
+            const ao = JSON.parse(asc[j]!) as Record<string, unknown>
+            const keys = Object.keys(vo)
+            if (keys.length !== Object.keys(ao).length || keys.some((k, i) => k !== Object.keys(ao)[i])) return false
+            return keys.every((k) => {
+              const x = JSON.stringify(vo[k])
+              const y = JSON.stringify(ao[k])
+              if (x === y) return true
+              const why = withinDrift(`scoped ${k}`, x, y)
+              if (why !== null) problems.push(`${label}: scoped signal ${k} (${why}): vega=${x.slice(0, 160)} aster=${y.slice(0, 160)}`)
+              return why === null
+            })
+          })
+          if (!scopedDrift) {
+            // name the first scope that has no counterpart
+            const onlyV = vsc.find((x) => !asc.includes(x))
+            const onlyA = asc.find((x) => !vsc.includes(x))
+            const where = `${vsc.length} vs ${asc.length} scopes; only in vega: ${String(onlyV).slice(0, 300)}; only in aster: ${String(onlyA).slice(0, 300)}`
+            problems.push(`${label}: scoped signals: ${where}`)
+          }
         }
         const how = i > 0 ? c.tooltip?.[i - 1] : undefined
         const want = how === 'equal' ? vs.tip : how === 'current' ? v.snaps[i + 1]?.tip : how === 'hidden' ? 'null' : undefined
@@ -1148,7 +1169,7 @@ async function main(gate: Gate): Promise<void> {
     }
     // (the list is held both ways: a listed run that equals vega exactly has no drift left to allow)
     if (compared && drifts && drifted === 0) problems.push(`STALE DRIFT ENTRY: this run equals vega's live view exactly: remove ${JSON.stringify(name)} from ULP_DRIFT_RUNS`)
-    if (compared && drifts && drifted > 0) console.log(`  drift ${name}: brush within ${drifted} ulps of vega's live view (bound ${ULP_DRIFT_BOUND})`)
+    if (compared && drifts && drifted > 0) console.log(`  drift ${name}: brush and cell signals within ${drifted} ulps of vega's live view (bound ${ULP_DRIFT_BOUND})`)
     const detail = problems.slice(0, Number(process.env.SEL_MAX ?? 6)).join('\n      ')
     if (!compared) gate.error(name, detail)
     else if (problems.length) gate.differ(name, detail)
