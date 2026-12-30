@@ -50,6 +50,26 @@ function mount(node: React.ReactElement): { container: HTMLElement; render(n: Re
 async function settle(ms = 30): Promise<void> {
   await act(async () => { await new Promise((r) => setTimeout(r, ms)) })
 }
+/**
+ * After a mount: settle, then wait until the chart is past its first render's wait for the parts of the engine it needs (ADR 0011;
+ * a chart that waits renders nothing, so its bound inputs are not on the page). A fixed sleep assumed that wait ends within 30 ms,
+ * which a CI runner did not grant once (main 9ed526d, unit (node 22)). Bounded: a chart that never gets there fails the test's
+ * own assertions after 5 s.
+ */
+/**
+ * Re-check `check` (an assertion that something ARRIVES: a load's rows drawn) until it holds, for up to 5 s, then throw its own
+ * failure. Only for arrivals: an assertion that something has NOT happened yet, or happened once, keeps its fixed moment.
+ */
+async function until(check: () => void): Promise<void> {
+  for (const deadline = Date.now() + 5000; ;) {
+    try { check(); return } catch (e) { if (Date.now() >= deadline) throw e }
+    await settle(10)
+  }
+}
+async function ready(container: HTMLElement): Promise<void> {
+  await settle()
+  for (const deadline = Date.now() + 5000; !container.querySelector('input, select') && Date.now() < deadline;) await settle(10)
+}
 /** The x of each rect drawn: the `v` of each row. */
 const drawn = (ref: React.RefObject<ChartHandle | null>): number[] => {
   const out: number[] = []
@@ -95,14 +115,12 @@ forEachVariant(['svg', 'interaction'], (Chart) => {
       const f = fakeFetch()
       const ref = React.createRef<ChartHandle>()
       const { container } = mount(<Chart ref={ref} spec={SPEC} urlLoad={{ fetch: f.fetch, allow }} />)
-      await settle()
-      expect(drawn(ref)).toEqual([10, 20])
+      await ready(container)
+      await until(() => expect(drawn(ref)).toEqual([10, 20]))
       pick(container, 'b')
-      await settle()
-      expect(drawn(ref)).toEqual([10, 20, 30])
+      await until(() => expect(drawn(ref)).toEqual([10, 20, 30]))
       pick(container, 'c')
-      await settle()
-      expect(drawn(ref)).toEqual([5])
+      await until(() => expect(drawn(ref)).toEqual([5]))
       expect(f.calls).toEqual(['a.json', 'b.json', 'c.json'])
     })
 
@@ -110,24 +128,22 @@ forEachVariant(['svg', 'interaction'], (Chart) => {
       const f = fakeFetch(new Set(['a.json', 'b.json']))
       const ref = React.createRef<ChartHandle>()
       const { container } = mount(<Chart ref={ref} spec={SPEC} urlLoad={{ fetch: f.fetch, allow }} />)
-      await settle()
+      await ready(container)
       expect(drawn(ref)).toEqual([])
       f.release['a.json']!()
-      await settle()
-      expect(drawn(ref)).toEqual([10, 20])
+      await until(() => expect(drawn(ref)).toEqual([10, 20]))
       pick(container, 'b')
       await settle()
       expect(drawn(ref)).toEqual([10, 20])
       f.release['b.json']!()
-      await settle()
-      expect(drawn(ref)).toEqual([10, 20, 30])
+      await until(() => expect(drawn(ref)).toEqual([10, 20, 30]))
     })
 
     it('loads nothing again for a signal change that leaves every url as it was', async () => {
       const f = fakeFetch()
       const ref = React.createRef<ChartHandle>()
       const { container } = mount(<Chart ref={ref} spec={SPEC} urlLoad={{ fetch: f.fetch, allow }} />)
-      await settle()
+      await ready(container)
       const range = container.querySelector('input[type="range"]') as HTMLInputElement
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(range, '5')
       act(() => { range.dispatchEvent(new Event('input', { bubbles: true })) })
@@ -141,7 +157,7 @@ forEachVariant(['svg', 'interaction'], (Chart) => {
       const ref = React.createRef<ChartHandle>()
       const onError = vi.fn()
       const { container } = mount(<Chart ref={ref} spec={SPEC} urlLoad={{ fetch: f.fetch, allow }} onError={onError} />)
-      await settle()
+      await ready(container)
       pick(container, 'b')
       await settle()
       expect(f.signals['b.json']!.aborted).toBe(false)
@@ -154,8 +170,8 @@ forEachVariant(['svg', 'interaction'], (Chart) => {
 
     it('aborts a load still running when the chart unmounts', async () => {
       const f = fakeFetch(new Set(['a.json']))
-      const { render } = mount(<Chart spec={SPEC} urlLoad={{ fetch: f.fetch, allow }} />)
-      await settle()
+      const { container, render } = mount(<Chart spec={SPEC} urlLoad={{ fetch: f.fetch, allow }} />)
+      await ready(container)
       expect(f.signals['a.json']!.aborted).toBe(false)
       render(<div />)
       await settle()
@@ -167,7 +183,7 @@ forEachVariant(['svg', 'interaction'], (Chart) => {
       const ref = React.createRef<ChartHandle>()
       const onError = vi.fn()
       const { container } = mount(<Chart ref={ref} spec={SPEC} urlLoad={{ fetch: f.fetch, allow }} onError={onError} />)
-      await settle()
+      await ready(container)
       pick(container, 'missing')
       await settle()
       expect(onError).toHaveBeenCalledTimes(1)
@@ -217,8 +233,8 @@ forEachVariant(['svg', 'interaction'], (Chart) => {
     it('the host\'s signals prop that changes the url loads the new one', async () => {
       const f = fakeFetch()
       const ref = React.createRef<ChartHandle>()
-      const { render } = mount(<Chart ref={ref} spec={SPEC} signals={{ which: 'a' }} urlLoad={{ fetch: f.fetch, allow }} />)
-      await settle()
+      const { container, render } = mount(<Chart ref={ref} spec={SPEC} signals={{ which: 'a' }} urlLoad={{ fetch: f.fetch, allow }} />)
+      await ready(container)
       render(<Chart ref={ref} spec={SPEC} signals={{ which: 'b' }} urlLoad={{ fetch: f.fetch, allow }} />)
       await settle()
       expect(drawn(ref)).toEqual([10, 20, 30])

@@ -2623,7 +2623,7 @@ function compileFacetedView(spec: VLSpec, ctx: CompileCtx, nested = ''): VLSpec 
     }
   }
 
-  // facet sorts (compile/facet.ts assembleFacet / facetSortFields, data/facet.ts, joinaggregatefacet.ts, calculate.ts): a sort by an
+  // facet sorts (compile/facet.ts assembleFacet / facetSortFields, data/facet.ts, calculate.ts): a sort by an
   // aggregate of another field (`{op, field}`) or by a list of values orders the cells and their headers by a field the facet derives
   interface FacetSortInfo { cellField: string; domainFields: string[]; domainOps: string[]; domainAs: string[]; facetAgg?: { field: string; op: string; as: string }; headerField: string; lookup?: true }
   // (vega-lite 6.5, data/facet.ts isCrossedFacetWithCustomSort: a row x column facet with a channel sorted by a field or a list sorts its
