@@ -193,12 +193,13 @@ export interface StepRecord {
 }
 
 /**
- * Instrumentation, not behaviour (C702): how many steps ran and how many were kept, and how many rows of another dataset a pipeline
- * copied to make rows of its own, since the counters were last read. The tests that pin what is kept read them; nothing in a build
- * does, and no public entry exports them (the increments are the only cost). They live here, beside what they count, so that the
- * counts are of the steps the engine runs and not of a copy of its loop.
+ * Instrumentation, not behaviour (C702): how many steps ran and how many were kept, how many rows of another dataset a pipeline
+ * copied to make rows of its own, and how many rows the bookkeeping of a tuple history walked (runtime.ts: the tuples rows stand for,
+ * the order they were made in, whether a derived dataset was given the same tuples), since the counters were last read. The tests that
+ * pin what is kept read them; nothing in a build does, and no public entry exports them (the increments are the only cost). They live
+ * here, beside what they count, so that the counts are of the steps the engine runs and not of a copy of its loop.
  */
-export const stepCounts = { ran: 0, reused: 0, copied: 0 }
+export const stepCounts = { ran: 0, reused: 0, copied: 0, historyRows: 0 }
 
 /**
  * Instrumentation, not behaviour (C702): whether a step may be kept at all. On unless a test turns it off: the differential that pins

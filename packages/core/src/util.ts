@@ -782,11 +782,19 @@ export function copyTupleWith<T extends object>(r: T, more: Record<string, unkno
 }
 
 /**
+ * How many times a row was said to stand for a tuple (`standFor`): the only way the tuple a row already made stands for changes (a
+ * copy records its origin when it is made). While this count holds, what was found of the tuples an unwritten array's rows stand for
+ * still holds (runtime.ts `TupleHistory`).
+ */
+let relinks = 0
+export const originRelinks = (): number => relinks
+
+/**
  * Say that row `r` stands for the tuple `t` stands for: a host's row equal to the one it replaces, in an array the host's session found
  * equal to the one before (the rows are the same tuples: vega's view keeps them). Recorded only while origins are (see above).
  */
 export function standFor(r: object, t: object): void {
-  if (linking && r !== t) ORIGINS.set(r, ORIGINS.get(t) ?? t)
+  if (linking && r !== t) { ORIGINS.set(r, ORIGINS.get(t) ?? t); relinks++ }
 }
 
 /** The row a copy stands for (the first row of the chain of copies it was made by), or the row itself (see above). */
