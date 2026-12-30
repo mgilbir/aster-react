@@ -141,15 +141,7 @@ export function detachRows(out: Obj, payloads: RowPayloads): void {
       if (v === null || typeof v !== 'object') continue
       if (payloads.has(v)) {
         let copy = copies.get(v)
-        if (copy === undefined) {
-          copies.set(v, (copy = Array.isArray(v) ? v.slice() : { ...v }))
-          // (development builds: the chart's watch for rows changed in place looks at the user's array, not at this copy)
-          try {
-            if (process.env.NODE_ENV !== 'production' && Array.isArray(v)) registerRowOrigin(copy as unknown[], v)
-          } catch (e) {
-            if (typeof process !== 'undefined') throw e
-          }
-        }
+        if (copy === undefined) copies.set(v, (copy = payloadCopy(v)))
         ;(node as Record<string | number, unknown>)[k] = copy
       } else {
         visit(v)
@@ -157,6 +149,85 @@ export function detachRows(out: Obj, payloads: RowPayloads): void {
     }
   }
   visit(out)
+}
+
+/** The payload each copy `payloadCopy` made holds (`compiledAgain` gives the copy's place the other spec's payload). */
+const COPY_OF = new WeakMap<object, object>()
+
+/** A payload's own top-level copy in a compiled spec (`detachRows`). */
+function payloadCopy(v: object): object {
+  const copy = Array.isArray(v) ? v.slice() : { ...v }
+  COPY_OF.set(copy, v)
+  // (development builds: the chart's watch for rows changed in place looks at the user's array, not at this copy)
+  try {
+    if (process.env.NODE_ENV !== 'production' && Array.isArray(v)) registerRowOrigin(copy as unknown[], v)
+  } catch (e) {
+    if (typeof process !== 'undefined') throw e
+  }
+  return copy
+}
+
+/** A compile `compiledAgain` can give again: the structure of the spec as it was compiled (`snap`: its rows by reference), and the compile. */
+export interface Kept {
+  readonly snap: object
+  readonly out: object
+}
+
+/**
+ * At the end of a compile (in its `withRows`): `out`, the compile of `input`, kept for `compiledAgain`, unless the compile read what a
+ * payload holds (`sameRows`, `sameData`, `jsonWithRows`): only then is the compile of a spec of other rows the same one, and the rows
+ * are not kept. (`input` is as the compile found it: compile never edits its input.)
+ */
+export function keepCompile(input: object, out: object): Kept | undefined {
+  return scope!.equal.size + scope!.deep.size + scope!.json.size > 0 ? undefined : { snap: cloneSpecStructure(input, new Set()), out }
+}
+
+/**
+ * What `compile(to)` returns, made from a kept compile without compiling, when `to` is the kept spec again: the same keys in the same
+ * order and the same values, an object shared wherever the kept spec shares one (the compile edits its copy in place, and a shared
+ * object is shared in the copy), and a payload of the same kind wherever the kept spec has one, shared alike. The compile reads nothing
+ * else (it reads no row: see `keepCompile`), so the result is a copy of the kept compile with `to`'s payloads where it held the kept
+ * spec's, each in a private top-level copy as `detachRows` gives it. `undefined` when `to` is another spec (or a value of a class, which
+ * only the compile tells apart).
+ */
+export function compiledAgain(kept: Kept, to: object): Obj | undefined {
+  // (each object of the kept spec stands for one of `to`, and the other way round. What cloneSpecStructure and the compile make is arrays
+  // and objects that are `dict`s or ordinary ones)
+  const twin = new Map<object, object>()
+  const twinOf = new Set<object>()
+  const dictProto = Object.getPrototypeOf(dict()) as object
+  const node = (v: object): boolean => isPlain(v) || Object.getPrototypeOf(v) === dictProto
+  const same = (a: unknown, b: unknown, parentKey: string, key: string): boolean => {
+    if (a === null || typeof a !== 'object' || b === null || typeof b !== 'object') return Object.is(a, b)
+    if (twin.has(a) || twinOf.has(b)) return twin.get(a) === b
+    twin.set(a, b)
+    twinOf.add(b)
+    if (!node(a) || !isPlain(b) || Array.isArray(a) !== Array.isArray(b)) return isPayload(parentKey, key) && a === b
+    if (isPayload(parentKey, key)) return true
+    const ka = Object.keys(a)
+    const kb = Object.keys(b)
+    return ka.length === kb.length && (a as unknown[]).length === (b as unknown[]).length
+      && ka.every((k, i) => k === kb[i] && same((a as Obj)[k], (b as Obj)[k], key, Array.isArray(a) ? '' : k))
+  }
+  const copies = new Map<object, unknown>()
+  const copy = (v: unknown): unknown => {
+    if (v === null || typeof v !== 'object') return v
+    let c = copies.get(v)
+    if (c === undefined) {
+      const payload = COPY_OF.get(v)
+      if (payload !== undefined) c = payloadCopy(twin.get(payload)!)
+      else if (!node(v)) c = structuredClone(v)
+      else {
+        const o = (Array.isArray(v) ? new Array(v.length) : Object.create(Object.getPrototypeOf(v) as object | null)) as Obj
+        copies.set(v, o)
+        for (const k of Object.keys(v)) o[k] = copy((v as Obj)[k])
+        return o
+      }
+      copies.set(v, c)
+    }
+    return c
+  }
+  return same(kept.snap, to, '', '') ? (copy(kept.out) as Obj) : undefined
 }
 
 // --- the compile in progress ---------------------------------------------------------------------------------------

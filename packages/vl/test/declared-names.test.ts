@@ -1,7 +1,18 @@
 // @vitest-environment node
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { GLOBAL_NAMES, declaredSignals, readNames, refuseUndeclaredNames } from '../src/declared.js'
 import { isRows } from '../src/rows.js'
+import { prevSolid, nextSolid, tokenize } from '../src/expr-tokens.js'
+import { compile } from '../src/index.js'
+import { readdirSync, readFileSync, existsSync } from 'node:fs'
+import { join } from 'node:path'
+
+/** The texts the tokenizer was asked for (readNames' tokens, when its plain path cannot read the text). */
+const tokenized = vi.hoisted(() => ({ count: 0 }))
+vi.mock('../src/expr-tokens.js', async (importOriginal) => {
+  const m = await importOriginal<typeof import('../src/expr-tokens.js')>()
+  return { ...m, tokenize: (text: string) => { tokenized.count++; return m.tokenize(text) } }
+})
 
 type Obj = Record<string, unknown>
 const isObj = (v: unknown): v is Obj => v !== null && typeof v === 'object' && !Array.isArray(v)
@@ -79,5 +90,68 @@ describe('the check that an expression reads only declared names', () => {
     }
     // (the generator reaches both outcomes often enough for the comparison to mean something)
     expect(refused).toBeGreaterThan(150)
+  })
+})
+
+/** readNames read by the tokens alone (declared.ts readNames without its plain path): what the plain path must agree with. */
+function namesByTokens(expr: string): string[] {
+  const names: string[] = []
+  const tokens = tokenize(expr)
+  if (tokens.some((t) => t.kind === 'punct' && t.raw === '\\')) return names
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i]!
+    if (t.kind !== 'name') continue
+    const before = tokens[prevSolid(tokens, i)]?.raw
+    const after = tokens[nextSolid(tokens, i)]?.raw
+    if (before === '.' || after === '(' || (after === ':' && (before === '{' || before === ','))) continue
+    if (after === ')' && tokens[nextSolid(tokens, nextSolid(tokens, i))]?.raw === '(' && before === '(') continue
+    names.push(t.value!)
+  }
+  return names
+}
+
+describe('the names an expression reads, without the tokens where the text is plain', () => {
+  // (every expression text of the compiled corpus, and texts made to sit on each edge of the plain path: strings, divisions, regular
+  // expressions, the keywords a regular expression may follow, numbers, comments' slashes, unclosed strings, escapes)
+  const compiled = new Set<string>()
+  const CONFORMANCE = join(__dirname, '..', '..', 'conformance')
+  for (const dir of ['corpus', 'corpus-vega-only']) {
+    const d = join(CONFORMANCE, dir)
+    if (!existsSync(d)) continue
+    for (const f of readdirSync(d).filter((x) => x.endsWith('.vl.json'))) {
+      const doc = JSON.parse(readFileSync(join(d, f), 'utf8'))
+      let out: unknown
+      try { out = compile((doc.$schema ? doc : (doc.spec ?? doc)) as never) } catch { continue }
+      const walk = (v: unknown, k: string): void => {
+        if (typeof v === 'string') { if (['signal', 'expr', 'test', 'update', 'init', 'filter', 'a'].includes(k)) compiled.add(v); return }
+        if (isRows(v)) return
+        if (Array.isArray(v)) for (const x of v) walk(x, k === 'filter' ? 'filter' : k)
+        else if (isObj(v)) for (const [kk, x] of Object.entries(v)) if (kk !== 'values') walk(x, kk)
+      }
+      walk(out, '')
+    }
+  }
+  const texts = new Set(compiled)
+  const atoms = ['a', 'datum.x', '"s/t"', "'q'", '1', '2.5', '1e3', '0x1F', '(b)', 'c[0]', '{k: d}', 'typeof', 'in', 'return', 'x.in', '/re/g', '"', 'é', '\\n']
+  const ops = [' / ', '/', ' // ', '/*', ' + ', ' ? ', ' : ', ', ']
+  const rnd = lcg(7)
+  for (let i = 0; i < 4000; i++) {
+    let t = atoms[Math.floor(rnd() * atoms.length)]!
+    for (let j = 0, n = 1 + Math.floor(rnd() * 4); j < n; j++) t += ops[Math.floor(rnd() * ops.length)]! + atoms[Math.floor(rnd() * atoms.length)]!
+    texts.add(t)
+  }
+  it('found the texts', () => {
+    expect(texts.size).toBeGreaterThan(4000)
+  })
+  it('reads every text as the tokens read it', () => {
+    const differ = [...texts].filter((t) => JSON.stringify(readNames(t)) !== JSON.stringify(namesByTokens(t)))
+    expect(differ).toEqual([])
+  })
+  it('reads the compiled corpus\'s texts without the tokens, but for a few (a text with a string or a division is plain too)', () => {
+    const corpus = [...compiled]
+    tokenized.count = 0
+    for (const t of corpus) readNames(t)
+    expect(corpus.length).toBeGreaterThan(900)
+    expect(tokenized.count).toBeLessThan(corpus.length / 20)
   })
 })
