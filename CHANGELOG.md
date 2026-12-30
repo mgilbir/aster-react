@@ -5,6 +5,234 @@ and Fixed, per package. Everything built before the first release is in [Pre-rel
 
 ## Unreleased
 
+### Performance, size and dependencies (2026-12)
+
+Measured on chart-bench (GusevP/chart-bench: hand-written SVG, visx, TanStack, Chart.js, ECharts, Recharts, nivo, vega and
+vega-lite beside Aster, mount and a 61-move hover in headless Chromium at 1x and 4x CPU), against 0.4.1, main (fc8fd0af) and
+this tree side by side, five alternating rounds, the vega arms as controls. Every hover regression since 0.4.1 is gone (the
+Vega-Lite survival chart's worst hover frame at 4x CPU: 0.4.1 133 ms, main 183, now 133; the SVG and canvas survival charts'
+half of 0.4.1's); every mount is within 10% of 0.4.1 but the canvas scatter of 500 points at 4x CPU (x1.12, main x1.14), which
+a follow-up takes on; the SVG scatter of 10 000 points mounts in under half 0.4.1's time. Pixels, tooltips and console output
+are main's in every chart-bench cell.
+
+#### Changed (breaking)
+
+- `@aster-charts/core`, `@aster-charts/vl` and `@aster-charts/react` now require Node 22.12 or newer (`engines.node`
+  `>=22.12`, was `>=20`); CI no longer runs anything on Node 20.
+  **Migration:** Node 20 reached end of life in April 2026, and Vitest 5, the test runner, supports Node 22.12 and newer
+  only. The packages now require Node 22.12 or newer; stay on 0.4.x for Node 20. Browsers, workers and edge runtimes are
+  unaffected.
+
+- **The Vega-Lite check loads on demand in a browser build** (maintainer's decisions of 2026-12-01 and 2026-12-07; ADR 0011, amendment of
+  2026-12-01). The compiler checks every spec before it compiles it (what Aster does not implement, then the Vega-Lite JSON schema's
+  verdict); that check and its table are most of the compiler's size, and `import '@aster-charts/react/vl'` no longer puts them in the
+  bundle up front: the import starts fetching them, and a Vega-Lite chart that renders before they arrive waits once (Suspense), for the
+  check and the parts of the engine its compiled spec needs together, and compiles once. The chart then draws, or is refused, exactly as
+  before (same refusals, same messages, same order); a Vega chart never loads the check. What Vega-Lite adds to `<Chart>` up front: 141.3 ->
+  113.7 kB gzip (`<Chart>` + `/vl` 367.2 -> 322.2 with the other size work below). `compile` and `normalizeChartSpec` exported by `@aster-charts/react/vl` stay synchronous in
+  every build: an app that imports either carries the check up front. In a browser build three routes no longer find the check there:
+  `hydrateChart` and `renderChartToStaticMarkup` given a Vega-Lite spec throw `[aster/vl] the Vega-Lite check is not loaded, so no
+  Vega-Lite spec is compiled: ...` (the message names the fix), and `import '@aster-charts/react/all'` no longer means that no chart
+  waits: it bundles every part of the engine, not the Vega-Lite check. Servers, test runners under Node's default conditions,
+  `@aster-charts/vl` and the worker entry are unaffected. **Migration:** a browser app that hydrates or renders Vega-Lite synchronously,
+  or that wants no Vega-Lite chart ever to wait, imports `@aster-charts/react/vl/all` (new) instead of `@aster-charts/react/vl`, or
+  calls `await preloadParts(['vlcheck'])` (new name; `preloadParts()` includes it) before the first synchronous call; or it compiles with
+  `compile` of `@aster-charts/react/vl` (or of `@aster-charts/vl`) and passes the Vega spec, which needs neither.
+
+#### Performance
+
+- **Canvas: less CPU for large translucent scatters, with the same pixels.** A symbol mark of 256 symbols or more is drawn in runs of
+  symbols alike in shape, size and paint. Since the layering fix (C37/C413), a scatter whose sizes vary per point paid per symbol for
+  a run key built as text, a fresh layering grid per run, and a lone symbol traced from its segments through a closure. The runs are
+  now cut by comparing fields (no array per run), a run of one is drawn alone without a grid, and a lone circle is the full-turn arc
+  the item-by-item path and vega's canvas draw, built in its frame without a closure. Chromium and WebKit paint exactly the pixels
+  they painted; Firefox paints a lone circle the way vega's own call does. No bundle row grows (core/canvas 7.48 -> 7.41 kB gzip).
+  CPU per mount of chart-bench's aster-canvas scatter (Chromium, unthrottled, median of 8 alternating rounds): 10 000 points
+  91.6 -> 78.9 ms, 500 points 21.6 -> 19.7 ms (0.4.1: 71.3 / 17.9).
+
+- **A pointer move pays only for what it changed (hover-core).** A dataset that keeps a tuple history (a step reads what a later
+  step writes: Vega-Lite's two casts of one field) recorded it anew on every evaluation, walking every row three times though no
+  step ran again; the history is now carried while its input and output arrays are the same, unwritten, and no row's origin changed
+  (`originRelinks`), and whether a derived dataset was given the same tuples is found once per array. The canvas hit index measured
+  every group item's bounds (every series' line and area) on every pointer move; a group the engine kept keeps the bounds measured
+  for it under the same text measurer. An item's `datum` records the tuple it stands for only where something may ask (an expression
+  that compares objects, or a tuple-history step that reads a signal): every Vega-Lite chart over a quantitative field recorded one
+  WeakMap entry per item at every encode. And a running view (`<Chart>`'s session) keeps a group mark from the first evaluation after
+  the mount: its key held the tick order of the view it continues even with no axis inside, so the first pointer move after every
+  mount made every group mark again (the chart-bench survival chart's first hover frame, 2 -> 3 frames at 4x CPU since 0.4.1).
+  The same holds for axes: an axis is kept while its scales and its tick values are unchanged, compared with the ticks the view
+  it continues retained rather than keyed on them, so the first pointer move no longer rebuilds every axis (worst hover frame of
+  the Vega-Lite survival chart at 4x CPU, 150 -> 133 ms, 0.4.1 133 ms). And when a tuple history is recorded, a derived dataset
+  whose rows each stand for one given row is known to hold the given tuples without walking them.
+  Datum identity, tuple histories and what the hit index finds are unchanged (`tuple-history-carry.test.ts`,
+  `hit-group-bounds-keep.test.ts`, `datum-links.test.ts`, `group-mark-keep-running.test.ts`, `guide-keep-running.test.ts`).
+
+- **A pointer move over a chart forces no layout, and renders the tooltip once.** Since 0.4.2 (#152) the tooltip rendered every
+  move hidden, read its box after the move's commit (a forced layout of the page the chart had just patched) and rendered again to
+  place it; and a hover that re-renders the chart (a signal the pointer sets, as Vega-Lite's hover rules do) read the pointer's map
+  into the svg after the chart's own patch, in the signal loop and in `<Chart>`. Now the pointer's map, where the tooltip's
+  containing block is and the viewport are read once at the start of each move, before anything is patched (on the page as the
+  browser laid it out: no forced layout), and shared by the signal loop, the tooltip, the cursor and the gestures; the tooltip's size
+  is read when the browser has laid it out (a `ResizeObserver`), a move places it in one render, and a new size that moves it moves it
+  in the same frame. A chart that its page moved with no event (content above it, an ancestor's style) and a viewport that changed
+  (a classic scrollbar) are seen at the next move. The tooltip ships with the `interaction` capability: `<SvgChart>` without it is
+  0.7 kB smaller. `PointMapper.map(x, y, at)` reads once per event `timeStamp`, and `bindSceneSignals` takes the host's map as
+  `point(x, y, at)` (without it the loop reads the element's CTM at each call, as before). (chart-bench, 61-move hover sweep at 4x CPU:
+  no layout forced by script on any Aster arm, one layout per frame and one commit per move as in 0.4.1.)
+
+- **Vega-Lite charts whose first render waits for a part of the engine compile their spec once.** React renders such a chart again
+  from nothing once the part is loaded, and a spec made in a memo of the tree that waited is made again: a new object of the same
+  content, often of new rows, which was compiled a second time. The compiler `@aster-charts/react/vl` registers now gives a spec that
+  is one it compiled before again -- the same keys in the same order, the same values, the same sharing, payloads of the same kind --
+  a copy of that compile holding the spec's own rows, as `compile` holds them; a compile that read what its rows hold is not kept, and
+  an edit in place is a new spec. The Vega-Lite wait's hand-off of its compile and `<Chart>`'s identity cache for a suspended first
+  render go, being subsumed. The chart-bench Vega-Lite survival chart (which waits for parts on its first render) mounts 8% faster at 4x
+  CPU (x1.12 -> x1.02 of 0.4.1; 6% under main fc8fd0af), the scatter chart 4% faster (x1.08 -> x1.06 of 0.4.1). The
+  first compile of a page also decodes the mark-definition tables only for the mark types it asks for, reads the names of an
+  expression with strings or divisions without tokenizing it (most of a compiled spec's expressions), and builds the schema check's
+  shapes without intermediate lists.
+
+- **`<Chart>` loads less before its first render (bundle-core).** The hit index (what finds the item under the pointer: tooltips,
+  a click's point selection, an item cursor) is an engine part loaded on demand: a chart that picks without a signal loop draws
+  first and loads it two frames after its first commit or at the first pointer event that would pick, whichever is first, and
+  builds the scene's index while the page is idle (the first pointer move no longer builds it: 136 -> 29 ms of CPU on the
+  chart-bench Vega-Lite survival chart at 4x CPU); a chart whose signal handlers read the item under the pointer still waits for
+  it, so `event.item` and `group()` are never briefly wrong. **A pointer move in the moment before the hit index arrives picks
+  nothing and shows no tooltip** (ARCHITECTURE.md, deviations); it never picks wrongly. What only runs under `limits` (the meter,
+  `validateLimits`, the clock, the pre-flight walk, the regular-expression screen) is a part loaded for a chart given limits; the
+  legend part builds and places a scope's legends; a force layout's continuation of a running view is the transforms add-on's.
+  Every part's detector is checked over the corpus and the galleries (`parts-needed.test.ts`) and the bundle-shaking gate.
+
+- The Vega-Lite schema table is 0.8 kB gzip smaller (colour-scheme runs and type-index lists are written compactly), and the check
+  imports nothing of the compiler (it is handed what it uses when it is installed), so a browser build of `/vl` is the compiler's chunk
+  and the check's, with no third chunk the two would share.
+
+#### Changed
+
+- **The oracles are vega 6.4.4 and vega-lite 6.5.0** (from vega 6.3.1 and vega-lite 6.4.3), with every vega-* module, vega-embed 8,
+  vega-datasets 3.3 and the d3 patch releases they bring. Aster draws what they draw; the changes a chart can show follow.
+- **The Vega-Lite schema check is vega-lite 6.5.0's.** Specs are checked against the 6.5.0 JSON schema and its messages say
+  `(Vega-Lite 6.5.0 schema)`. It admits what 6.5.0 adds: `{exponential: r}` / `{exponentialb: r}` aggregates, a tooltip field's
+  `filter`, `tooltip: false` on a field, `container:resize` event streams; the string aggregates `"exponential"` / `"exponentialb"`
+  are no longer valid there.
+- **Vega-Lite 6.5 features compile as vega-lite 6.5 compiles them:** exponentially weighted moving-average aggregates; a tooltip
+  field shown only where its `filter` holds (and the description made from the encoding the same way), and `tooltip: false`
+  leaving a field out of both; `cornerRadiusEnd` rounding the value end of a bar (stacked bars included); a bar or an area ranged
+  by a quantitative `xOffset` / `yOffset`, with its axis placed as vega-lite places it; an image with a position but no size (or a
+  size of 0) placed at its point by its `align` / `baseline`, centred by default; a container-sized view also listening for
+  `container:resize`; a `yOffset` on a band reversed for a quantitative offset.
+- **Faceted Vega-Lite charts sort their cells as vega-lite 6.5 does.** A row x column facet sorted by a field or by a list sorts
+  its cells by the header's own order (cells of the cross that hold no rows included), and a facet sorted by a field over a view
+  that aggregates sorts by the rows before the aggregate (trellis_area_seattle and similar charts: the rows no longer keep their
+  data order). A line or an area beside an offset is one path, no longer split by the field the offset is beside.
+- **A Vega-Lite 6.5 animation shows its first frame when the chart is first drawn**, before any tick, in every entry
+  (`renderSpec`, SSR, PNG, `<Chart>`): vega-lite 6.5 writes the frame as a signal `update` that edits the selection store, and a
+  signal whose `update` calls `modify(...)` now edits its dataset as the view is built, as vega does. A timer selection over the row
+  identifier, or one that projects no field, is refused: vega cannot run vega-lite 6.5's chart of either.
+- **New expression functions (vega 6.4):** the d3-ease curves `easeLinear`, `easeQuad`, `easeQuadIn`, ... `easeElastic`
+  (37 in all) and `interpolateLinear(values, t)`; `isoweek` / `utcisoweek`; `geoTranslate` (with the geo add-on). `isoweek` is
+  also a time unit, with `year-isoweek` and `isoweek-day` reading.
+- **Expression arguments are checked as vega 6.4.4 checks them, with its messages:** `test`, `regexp`, `split` and `replace` take a
+  string or a real RegExp (`Please pass a string or RegExp argument to test.`), `replace` refuses a function replacement
+  (`Function argument passed to replace.`), `regexp` a flags argument that is no string; `join`, `indexof`, `lastindexof`, `slice`,
+  `reverse` and `sort` take an array, a typed array (or, for the search and slice ones, a string) and say
+  `Expected an array or typed array argument.` otherwise; `rgb`, `hsl`, `lab`, `hcl`, `luminance` and `contrast` refuse a colour
+  that is no string or colour object (`Color argument must be a string or color object.`) and a channel that is no number or
+  string. A spec that relied on the old coercions (`test(datum.b > 50, ...)`) now logs that error.
+- **More names are refused where vega refuses them:** an object key `then` or `toJSON` in an expression, and a quoted key
+  (`{'__proto__': 1}`) as an unquoted one is; a transform output (`as`) that names a member of `Object.prototype`, `__proto__`,
+  `then` or `toJSON` (`Illegal property: __proto__`), checked again where `as` is a signal; an encode set or channel named like
+  one, `prototype`, a scenegraph field (`mark`, `bounds`, `items`, `datum`, ...) or starting with `_` (but `_anchor`).
+- **Marks draw what vega-scenegraph 5.3.3 draws.** A path or a symbol shape that is no text no longer fails the render: a path draws
+  nothing, a symbol shape is a circle; a path whose text starts with `t`/`T` or `s`/`S` reflects its control points as vega does; an
+  arc between coincident points draws nothing, and one of no radius a line; a shape mark's literal shape draws nothing and no longer
+  logs an error; text that is an object is no text (a number, a boolean or a date is its text), a `lineBreak` that is neither text
+  nor a RegExp breaks nothing, and fonts, ellipses and links that are not text are ignored; SVG attribute values are written as
+  vega writes them.
+- **Layout follows vega 6.4:** an axis's bounds include its domain line's stroke (charts with an axis may be a pixel larger with
+  `autosize: pad`); a grid of facet cells keeps fractional cell offsets (headers and legends stay rounded); labels: a label that
+  cannot be placed sits at the centre of its mark (still hidden), a rotated label is tested as its rotated box, and a label placed
+  inside a mark takes that space from the labels after it.
+- **Data and transforms follow vega 6.4:** a `Date` in inline or host rows is wrapped as a tuple; a value a few ulps past a bin's
+  extent is in the last bin; `cume_dist` and `ntile` count the first row's peers; `impute` writes `__proto__`-named fields as own
+  fields; `crossfilter` orders nulls as vega does; the lognormal CDF is 0 at and below 0; `dotbin` over no rows is no rows; a
+  UTC floor in the years 0-99 is that date (no longer an Invalid Date); an ordinal scale with a scheme honours its `count`; a
+  domain union may hold signals, and a datum on a temporal Vega-Lite channel is a date signal.
+- **A mark's `clip: {signal}` is read as a boolean** (a truthy signal clips to the frame; a shape a signal holds is no longer a clip
+  path), as vega-parser 7.1.5 does; a `{path}` clip that is no text is no clip path.
+- **A failing projection that reads a dataset no longer blanks the view:** its error is logged, the marks are drawn (the geo
+  transforms through it write nothing), as vega 6.4.4 draws them.
+- **An image with no `width` or `height` is drawn at its loaded size in the SVG shells too**: `<Chart>` and `<SvgChart>` with
+  the SVG renderer and `useChart`'s markup load such an image (under the URL policy) and draw it at the bitmap's size once it
+  arrives, as vega's SVG view does; canvas already did. `renderSpec`, SSR and `renderChartToStaticMarkup` load no image, so a
+  sizeless image there is 0 x 0, as in headless vega. Image loading is an on-demand engine part (`images`), fetched only by
+  specs with an image mark.
+- **A selection store tuple's date is a number after the store is tested**, as vega's point test leaves it, so a timer
+  selection over a time unit (vega-lite 6.5's animated year charts) settles on its first frame in re-evaluation as in the live
+  view.
+- **`<Chart>` on canvas sets its CSS size at every pixel ratio** (`width` / `height` style also at a ratio of 1), as vega 6.4 does.
+- **Signal bindings:** a binding's `on*` property (an event handler) is ignored with a warning, as vega 6.4 does; a `container`
+  event source takes `resize` (the chart's container, observed) and warns on any other type.
+- **The function-argument refusal of the expression sandbox speaks vega's message where vega checks the argument itself** (above);
+  any other function argument is still refused as `Function argument refused: <name>`.
+
+- **The tooltip's width is its content's wherever it is placed** (`width: max-content`, at most `min(240px, 100% - 16px)`), so it
+  can be placed with no layout read per pointer move. One layout differs: in a containing block narrower than 256px (in practice a
+  transformed `tooltipContainer`), a piece of content that cannot break and is wider than the block keeps the box at the block's
+  width and overflows the box's background, where the box used to grow past the block (INTERACTION.md).
+
+#### Fixed
+
+- `<Chart incremental={false}>` (and `<SvgChart incremental={false}>`) hydrated from server markup that the client draws
+  differently (another time zone, another text measurer) now shows the client's scene under React 19.3. React 19.3 compares
+  `dangerouslySetInnerHTML.__html` by string and no longer re-applies an equal one after hydration, so the server's picture
+  stayed on screen while the chart hit-tested and overlaid the client's. The hydration commit now patches the adopted
+  `<svg>` on that path too, as the incremental path already did.
+- The canvas renderer builds a symbol whose fill or stroke is a gradient as vega's canvas builds it (its own frame, let go by
+  the inverse transform before the paint). WebKit 27 rasterized the hard stop of a radial-gradient legend symbol a pixel
+  differently from vega when the frame was let go by a `restore`; Chromium and Firefox were and stay bit-exact.
+
+#### Sizes
+
+By the budget's method, this tree against main (fc8fd0af), both measured with the reachable-chunk totals
+(gzip kB): `<Chart>` up front 225.9 -> 208.5, `<Chart>` + Vega-Lite 367.2 -> 322.2, `<SvgChart>` + `interaction` 225.5 -> 208.3,
+`<SvgChart>` 210.8 -> 204.8, `useChart` 181.8 -> 179.5. What an app can load in all (up front + on demand) grew +6.4 to +11.6, and
+the full-engine rows (`/all`, `useChartWorker`, `hydrateChart`, `/ssr`) +6.4 to +8.1 up front; `@aster-charts/core` 206.0 -> 210.8.
+About two thirds of that growth is matching vega 6.4.4 and vega-lite 6.5 (below); the rest is the overhead of the on-demand
+parts above. docs/PERFORMANCE.md has every row; a follow-up works on the totals and the full-engine rows.
+
+- The engine parts this release adds are on demand for `<Chart>`, `<SvgChart>` and the hooks: the easing table
+  (`ease*` functions), `modify()` evaluated as the view is built, and image loading (`images`, for specs with an image mark).
+  The synchronous entries carry every part, as ADR 0011 says, so that `renderSpec` and `hydrateChart` draw any spec with
+  nothing to load: `@aster-charts/core`, `hydrateChart` and `@aster-charts/react/ssr` carry the easing table (+0.73 kB gzip in
+  `@aster-charts/core`, +0.86 kB in `hydrateChart`) and static `modify()` (+0.89 kB, +1.06 kB). Up front, a chart grows by what every spec runs (vega 6.4.4's
+  expression argument checks, the refused names, the axis bounds, the scenegraph 5.3.3 marks): `<Chart>` +2.7 kB gzip, `<Chart>`
+  with Vega-Lite +5.3 kB (vega-lite 6.5's compile adds 2.5), `@aster-charts/core` +4.5 kB.
+
+#### Development
+
+- The toolchain: TypeScript 7.1 (the native `tsc`; the repository's scripts read the compiler API from
+  `@typescript/typescript6`), Vitest 5.1, Vite 8.4, `@vitejs/plugin-react` 6, jsdom 31, esbuild 0.28, Playwright 1.66
+  (its WebKit runs on Ubuntu 26.04), React 19.3 for the tests and the demo, `@types/node` 26, and patch/minor updates of
+  tsx, knip, axe-core, regexpp and wrangler. The published packages' `engines`, peer ranges and emitted JavaScript are
+  unchanged by the toolchain (the emit differs only in the order of one import's specifiers); declaration files differ in
+  quote style.
+- The bundle budget's totals count the chunks an app can fetch, followed from its entry through static and dynamic imports
+  (maintainer, 2026-12-08): esbuild emits a chunk for every `import()` it scans, also one in code tree-shaking drops, which no
+  kept code can fetch; the run prints how many it leaves out. Ceilings are re-set to the measured sizes + 0.5 kB.
+- The nightly Vega-Lite schema sweep's floors follow vega-lite 6.5.0's schema (33039 cases, 32626 ok): 38 cases of the removed
+  string `exponential` / `exponentialb` aggregates went, 34 of the new `tooltip: true/false` came; the non-ok count is unchanged.
+- The Vega-Lite selections gate allows 14 named facet-brush runs to differ from vega by at most 72 ulps in their brush values
+  (vega's live view re-lays out fractional facet cells on each update; Aster equals vega's fresh render); it fails if a run is
+  added, a value passes the bound, or a listed run becomes exact. Every other value is compared exactly.
+- The gallery's seeded path also seeds an animation's clock, so vega-lite 6.5's animated examples are compared in a seeded state.
+
+- jsdom 31 (the benchmarks' DOM) makes two jsdom-measured paths slower, with the shipped JavaScript byte-identical:
+  `bench:differential` DOM patch, fixed-scale symbol, full re-encode 5.7 -> 9.6 ms (x1.63, 5 alternating rounds), and
+  `bench:runtime` scatter @ 4000 points, `asterDom` update 7.9 -> 11.1 ms (x1.40). The same tree with jsdom 30 linked in
+  instead measures x0.77 and x1.03 against the old toolchain (3 rounds), so the difference is jsdom's. Most other jsdom
+  paths got 25-40% faster under jsdom 31, the vega controls included.
+
 The fixes of the 2026-11-22 codebase audit (finding IDs `C<n>` in parentheses, design tensions `T1`
 to `T5` and the maintainer's decisions `Q<n>` are the audit's). Many entries are **breaking**: each is marked and carries its **Migration**. Sizes: every
 bundle row grew with the correctness work (core entry 177.1 to 206.0 kB gzip, `<Chart>` 190.4 to 225.9, `<Chart>` + Vega-Lite 296.7 to 367.2, by the

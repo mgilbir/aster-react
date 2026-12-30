@@ -431,7 +431,12 @@ scrolled box. Long values wrap inside the box (at most 240px wide plus its paddi
 the default content and `renderTooltip`'s alike. The box is placed before the browser paints, and a move renders the tooltip once, not the chart, and forces no layout:
 where its containing block is and the viewport are read at the start of each move (before the move patches anything, on the page
 as the browser laid it out), its size when the browser has laid it out (a `ResizeObserver`: its first frame, hidden, and each new
-size of its content), and a new size that moves it moves it in the same frame. Its width is its content's wherever it is placed. Nothing is rendered on the server: the
+size of its content), and a new size that moves it moves it in the same frame. Its width is its content's wherever it is placed
+(`width: max-content`, at most `min(240px, 100% - 16px)`), so it is known before the box is placed. One layout differs from a box that
+takes its width from where it lands: in a containing block narrower than 256px (in practice a transformed `tooltipContainer`), a piece of
+content that cannot break and is wider than the block minus the box's padding keeps the box at the block's width, and the piece overflows
+the box's background (a 220px element in a 200px block: a 200px box, where a box that grew to fit would be 236px and overflow the block
+instead). Every other layout is the same. Nothing is rendered on the server: the
 tooltip exists only after a hover. `tooltipContainer` chooses another place: an element to portal the box into (a modal
 `<dialog>` or a popover, whose top layer covers the body; a shadow root, whose styles do not reach the body), or `null` for
 inside the chart's own element. The box stays `position: fixed` and placed in the viewport; a transformed ancestor of the
