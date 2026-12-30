@@ -472,7 +472,7 @@ on its own and the figures are the sums, because a browser fetches separately co
 are MARGINAL: the add-on's gzip added to the `@aster-charts/core` app (the old rows measured each add-on standalone, which double counted
 the code it shares with core). A row counts the code a page loads up front: the entry and every chunk it imports statically. The React rows
 also carry a TOTAL, the up-front size plus every chunk the app can fetch later, so code moved behind an `import()` that every chart triggers
-cannot lower a row unseen. Each ceiling is the measured size plus 0.5 kB, and the measure must stay 0.3 to 0.7 kB under it: a change that grows
+cannot lower a row unseen. Only chunks the app can fetch count: esbuild also emits a chunk for an `import()` in code that tree-shaking then drops, which no kept code reaches, and the total leaves it out (the run prints how many such files it left out). Each ceiling is the measured size plus 0.5 kB, and the measure must stay 0.3 to 0.7 kB under it: a change that grows
 a row past that, or shrinks it past the other side (a ceiling gone stale, or an import that was shaken out and now measures nothing), fails
 and re-sets the ceiling in its own change. The rows and ceilings are in `packages/benchmarks/scripts/budget-rows.mjs` (the history of why a
 row grew is the git log of that file); the run prints the measure, the ceiling and the headroom of each. A row that names no ceiling, a

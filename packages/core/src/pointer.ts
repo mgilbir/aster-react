@@ -8,9 +8,10 @@ import type { HostElement } from './host-types.js'
  * padding, any CSS transform on an ancestor. Without a CTM (a canvas, no layout) it unscales the bounding rect by its size
  * over the untransformed layout size, then subtracts the border.
  *
- * `createPointMapper` is the same map read once and reused: a pointermove then costs no layout read. The host forgets it
- * (`invalidate`) when anything that can change it happens -- a render that can have moved the element (`<Chart>`: a render by its
- * parent, another element, a new size of it or of the container), a resize, a scroll, the pointer entering.
+ * `createPointMapper` is the same map read once and reused. Given the event's `timeStamp` (`map(x, y, at)`), it is read once per
+ * event: every listener of one pointer move -- its pointerout, pointerover, pointermove and mousemove share their timeStamp --
+ * maps through what the first one read, which a host reads at the start of the move, before it patches anything, where the
+ * browser laid the page out last frame and reading it forces no layout. Without one it is kept until `invalidate`.
  */
 export function clientToSvg(el: HostElement, clientX: number, clientY: number): [number, number] {
   return measurePoint(el)(clientX, clientY)
@@ -41,8 +42,11 @@ function measurePoint(el: Element): (clientX: number, clientY: number) => [numbe
 }
 
 export interface PointMapper {
-  /** A client point in the element's coordinates (measures the element once after an `invalidate`). */
-  map(clientX: number, clientY: number): [number, number]
+  /**
+   * A client point in the element's coordinates. `at`, the event's `timeStamp`: the map read for another event (or for none) is
+   * read again; without it, the map read last is kept until `invalidate`.
+   */
+  map(clientX: number, clientY: number, at?: number): [number, number]
   /** Forget the measurement: the next `map` reads the layout again. */
   invalidate(): void
 }
@@ -53,12 +57,14 @@ export interface PointMapper {
  */
 export function createPointMapper(getEl: () => HostElement | null): PointMapper {
   let m: ((clientX: number, clientY: number) => [number, number]) | null = null
+  let read: number | undefined
   return {
-    map(clientX, clientY) {
-      if (m == null) {
+    map(clientX, clientY, at) {
+      if (m == null || at !== read) {
         const el = getEl()
         if (el == null) return [NaN, NaN]
         m = measurePoint(el)
+        read = at
       }
       // (the same arithmetic as `clientToSvg`: a point the signal loop maps is the one vega's point() gives, to the last bit)
       return m(clientX, clientY)

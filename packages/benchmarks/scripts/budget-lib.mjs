@@ -15,8 +15,13 @@ export const gzipBytes = (buf) => gzipSync(buf).length
 
 /**
  * What an app weighs, from esbuild's metafile. `initial` is the entry and every chunk it imports statically; `lazy` is every other
- * output (chunks an `import()` starts). Each file is gzipped on its own, as a browser fetches them, and the numbers are the sums.
- * `read(path)` returns an output's bytes.
+ * chunk the app can fetch: what an `import()` in the code it keeps starts, and what those import in turn, followed through the
+ * metafile's import edges from the entry (static and dynamic). Each file is gzipped on its own, as a browser fetches them, and the
+ * numbers are the sums. `read(path)` returns an output's bytes.
+ *
+ * esbuild emits a chunk for every `import()` it scans, also one in code tree-shaking then drops: such a chunk is no edge of any output
+ * the app keeps, so no code of the app can fetch it, and it is not counted (`unreached` says how many such files there were). A chunk an
+ * `import()` the app keeps can start is counted: moving code behind an `import()` cannot lower a total unseen (maintainer, 2026-12-08).
  */
 export function weigh(outputs, entryOut, read) {
   const initial = new Set()
@@ -36,8 +41,20 @@ export function weigh(outputs, entryOut, read) {
     }
     return { files: paths.length, min, gz }
   }
-  const lazy = Object.keys(outputs).filter((o) => !initial.has(o) && !o.endsWith('.map'))
-  return { initial: sum([...initial]), lazy: sum(lazy) }
+  const reached = new Set(initial)
+  const stack = [...initial]
+  while (stack.length) {
+    const o = stack.pop()
+    for (const imp of outputs[o].imports) {
+      if ((imp.kind === 'import-statement' || imp.kind === 'dynamic-import') && outputs[imp.path] && !reached.has(imp.path)) {
+        reached.add(imp.path)
+        stack.push(imp.path)
+      }
+    }
+  }
+  const lazy = [...reached].filter((o) => !initial.has(o) && !o.endsWith('.map'))
+  const unreached = Object.keys(outputs).filter((o) => !reached.has(o) && !o.endsWith('.map')).length
+  return { initial: sum([...initial]), lazy: sum(lazy), unreached }
 }
 
 /**

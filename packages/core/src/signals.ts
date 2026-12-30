@@ -207,11 +207,11 @@ export interface SignalBindOptions {
    */
   containerSize?: () => [number | undefined, number | undefined]
   /**
-   * A client point in the element's coordinates, as the host maps it (`createPointMapper`: the element's screen CTM read once and
-   * kept until the host forgets it). Without it the element's CTM is read at every event (`clientToSvg`), as vega reads its
-   * element's rect: a read of layout that forces one where the page changed since the browser laid it out.
+   * A client point in the element's coordinates, as the host maps it, given the event's `timeStamp` (`createPointMapper`'s `map`:
+   * the element's screen CTM read once per event, which a host reads at the start of the event, before anything is patched).
+   * Without it the element's CTM is read at every call (`clientToSvg`), as vega reads its element's rect.
    */
-  point?: (clientX: number, clientY: number) => [number, number]
+  point?: (clientX: number, clientY: number, at?: number) => [number, number]
 }
 
 /** Which `window` and CSS-selector event sources the host lets a spec listen to (see `SignalBindOptions.eventSources`). */
@@ -1070,21 +1070,22 @@ function bindSignalEventsDefs(
     height: () => el.clientHeight,
   })
   /** A client point in view coordinates (the view's origin, inside its padding). */
-  const viewPoint = (src: { clientX: number; clientY: number }): [number, number] => {
-    const [x, y] = opts.point ? opts.point(src.clientX, src.clientY) : clientToSvg(el, src.clientX, src.clientY)
+  const viewPoint = (src: { clientX: number; clientY: number }, at: number | undefined): [number, number] => {
+    const [x, y] = opts.point ? opts.point(src.clientX, src.clientY, at) : clientToSvg(el, src.clientX, src.clientY)
     return [x - originX, y - originY]
   }
   const clientPoint = (e: ExtEvent): { clientX: number; clientY: number } => {
     const t = (e as unknown as { changedTouches?: ArrayLike<{ clientX: number; clientY: number }> }).changedTouches
     return t ? t[0]! : (e as unknown as { clientX: number; clientY: number })
   }
-  const pointOf = (e: ExtEvent): [number, number] => viewPoint(clientPoint(e))
+  const pointOf = (e: ExtEvent): [number, number] => viewPoint(clientPoint(e), e.timeStamp)
   const sceneInfo = opts.scene ? sceneIndex(opts.scene) : null
 
   /** The scene item under a client point (described: its mark, its groups), from the scene hit index; null for none. */
-  const resolveAt = (src: { clientX: number; clientY: number }): PickedItem | null => {
+  // (`at`: the timeStamp of the event the point is of -- the view's events hand the event itself over)
+  const resolveAt = (src: { clientX: number; clientY: number }, at = (src as { timeStamp?: number }).timeStamp): PickedItem | null => {
     let picked: PickedItem | null = null
-    const p = viewPoint(src)
+    const p = viewPoint(src, at)
     if (opts.pick) {
       // the scene hit index decides what the item is, as vega's pick does: the rendered markup carries no stamp of it, and a
       // DOM element the browser finds where the scene's geometry has nothing (a glyph past the text's box) is not an item
@@ -1114,7 +1115,7 @@ function bindSignalEventsDefs(
 
   /** `event.item` of an event the renderer left to the loop: the item under its point (no picker: what the DOM under it says). */
   const resolveItem = (e: ExtEvent): PickedItem | null => {
-    if (opts.pick) return resolveAt(clientPoint(e))
+    if (opts.pick) return resolveAt(clientPoint(e), e.timeStamp)
     // no picker: what the DOM under the event says (a legend's marks are named by the spec, `<field>_legend_symbols`...)
     const picked = domPick(el, e.target)
     const inLegend = typeof (e.target as Element | null)?.closest === 'function' && (e.target as Element).closest('.role-legend') != null
