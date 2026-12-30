@@ -30,7 +30,11 @@ vi.mock('@aster-charts/core/internal', async () => {
   }
   return { ...lean, specNeeds }
 })
-vi.mock('@aster-charts/core/internal/hit', async () => await import('../../core/dist/hit.js'))
+// (the hit index: the browser variant, hit-deferred.ts, loads part-hit.js when a chart that reads the pointer first renders)
+// (outside a browser build `/internal/hit` IS part-hit.js: mocked by what the deferred module does, loading the real one when asked)
+vi.mock('@aster-charts/core/internal/hit', async (importOriginal) => ({
+  loadHitPart: async () => (await importOriginal<{ loadHitPart: () => Promise<void> }>()).loadHitPart(),
+}))
 // (the same for the signal loop: the browser variant, signals-deferred.ts, loads part-signals.js when a chart first binds it)
 vi.mock('@aster-charts/core/internal/signals', async () => ({
   loadSignalsPart: async () => (await import('../../core/dist/part-signals.js')).loadSignalsPart(),
@@ -42,16 +46,18 @@ vi.mock('@aster-charts/core/internal/canvas', async (importOriginal) => ({
 }))
 
 const { forEachVariant } = await import('./testing/variants')
+const { chartTooltip } = await import('./testing/tooltip')
 const { ENGINE_PARTS, loadParts, partLoaded, specNeeds, withdrawParts } = await import('@aster-charts/core/internal')
 const { preloadParts } = await import('./preload')
 const { loadCanvasPart } = await vi.importActual<{ loadCanvasPart: () => Promise<void> }>('@aster-charts/core/internal/canvas')
 const { loadSignalsPart } = await import('@aster-charts/core/internal/signals')
+const { loadHitPart } = await vi.importActual<{ loadHitPart: () => Promise<void> }>('@aster-charts/core/internal/hit')
 
 const CORPUS = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'conformance', 'corpus')
 const corpus = (name: string): VgSpec => JSON.parse(readFileSync(join(CORPUS, name), 'utf8')) as VgSpec
 const PLAIN = corpus('bar-bands.vg.json')
 const LEGEND = corpus('bar-color-blues-reversed-legend.vg.json')
-const SPEC_PARTS = ENGINE_PARTS.filter((p) => p !== 'canvas' && p !== 'signals')
+const SPEC_PARTS = ENGINE_PARTS.filter((p) => p !== 'canvas' && p !== 'hit' && p !== 'signals')
 /** A spec whose signal a click on its view sets, shown by a text mark: what the signal loop drives. */
 const CLICKS: VgSpec = {
   width: 120, height: 60, padding: 0, autosize: 'none',
@@ -105,7 +111,7 @@ function mount(el: React.ReactElement): HTMLDivElement {
   return c
 }
 /** Every part in its slot: what a chart draws with the whole engine. */
-async function full(): Promise<void> { await loadParts(SPEC_PARTS); await loadCanvasPart(); await loadSignalsPart() }
+async function full(): Promise<void> { await loadParts(SPEC_PARTS); await loadCanvasPart(); await loadHitPart(); await loadSignalsPart() }
 /** What `el` draws with every part, as markup. */
 async function drawnWithEveryPart(el: React.ReactElement): Promise<string> {
   await full()
@@ -142,7 +148,8 @@ forEachVariant(['svg'], (Chart, variant) => describe(`${variant.name} on the lea
     const c = mount(<Chart spec={CLICKS} width={120} height={60} />)
     expect(c.innerHTML).toBe('<i id="fb"></i>')
     await settle()
-    expect(ENGINE_PARTS.filter(partLoaded)).toEqual(['signals'])
+    // (and the hit index: the loop's handlers pick the event's item with it)
+    expect(ENGINE_PARTS.filter(partLoaded)).toEqual(['hit', 'signals'])
     expect(c.innerHTML).toBe(expected)
     // bound: a click on the view runs the stream
     act(() => { c.querySelector('svg')!.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: 30, clientY: 30 })) })
@@ -178,6 +185,78 @@ forEachVariant(['svg'], (Chart, variant) => describe(`${variant.name} on the lea
     expect(partLoaded('legend')).toBe(true)
     expect(partLoaded('canvas')).toBe(false)
     expect(c.innerHTML).toBe(expected)
+  })
+
+  variant.it(['interaction'], 'what reads the pointer waits for the hit index; a chart nothing reads the pointer of never loads it', async () => {
+    // (no tooltip, no point selection, no item cursor, no signal loop: nothing picks)
+    const quiet = mount(<Chart spec={PLAIN} width={300} height={200} />)
+    expect(quiet.querySelector('svg')).not.toBeNull()
+    await settle()
+    expect(partLoaded('hit')).toBe(false)
+    const CURSOR = { ...PLAIN, marks: (PLAIN.marks as Array<Record<string, unknown>>).map((m) => ({ ...m, encode: { ...(m.encode as object), enter: { ...((m.encode as { enter?: object }).enter ?? {}), cursor: { value: 'pointer' } } } })) } as VgSpec
+    expect(specNeeds(CURSOR).cursor).toBe(true)
+    for (const [what, el] of [
+      ['tooltip', <Chart key="t" spec={PLAIN} width={300} height={200} tooltip />],
+      ['renderTooltip', <Chart key="r" spec={PLAIN} width={300} height={200} renderTooltip={() => null} />],
+      ['onPointSelect', <Chart key="p" spec={PLAIN} width={300} height={200} onPointSelect={() => {}} />],
+      ['onSelectionChange', <Chart key="s" spec={PLAIN} width={300} height={200} onSelectionChange={() => {}} />],
+      ['an item cursor', <Chart key="c" spec={CURSOR} width={300} height={200} />],
+    ] as const) {
+      withdrawParts(ENGINE_PARTS)
+      const c = mount(el)
+      expect(c.innerHTML, what).toBe('<i id="fb"></i>')
+      await settle()
+      expect(ENGINE_PARTS.filter(partLoaded), what).toEqual(['hit'])
+      expect(c.querySelector('svg'), what).not.toBeNull()
+    }
+  })
+
+  variant.it(['interaction'], 'a tooltip shown on the lean engine is the one shown with every part', async () => {
+    const TIP = {
+      width: 400, height: 300, padding: 5, autosize: 'none',
+      data: [{ name: 'table', values: [{ x: 1, y: 2 }, { x: 2, y: 3 }] }],
+      scales: [{ name: 'x', type: 'linear', domain: [0, 10], range: 'width' }, { name: 'y', type: 'linear', domain: [0, 10], range: 'height' }],
+      marks: [{ type: 'symbol', from: { data: 'table' }, encode: { update: { x: { scale: 'x', field: 'x' }, y: { scale: 'y', field: 'y' }, size: { value: 50 }, tooltip: { signal: 'datum' } } } }],
+    } as VgSpec
+    const tipShown = async (): Promise<string> => {
+      const c = mount(<Chart spec={TIP} width={400} height={300} tooltip />)
+      await settle()
+      const sym = c.querySelector('.mark-symbol path')!
+      const rect = c.getBoundingClientRect()
+      act(() => { sym.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: rect.left + 45, clientY: rect.top + 245 })) })
+      return chartTooltip()?.textContent ?? ''
+    }
+    await full()
+    const expected = await tipShown()
+    expect(expected).toContain('x:')
+    for (const p of pending.splice(0)) await p
+    act(() => { for (const r of roots) r.unmount() })
+    roots = []
+    document.body.innerHTML = ''
+    withdrawParts(ENGINE_PARTS)
+    expect(await tipShown()).toBe(expected)
+    expect(partLoaded('hit')).toBe(true)
+  })
+
+  it('a Vega-Lite spec whose first render suspends for a part is compiled once for the mount, not again when React renders it anew', async () => {
+    const { compile } = await import('@aster-charts/vl')
+    const { registerVegaLiteCompiler, resetVegaLiteCompiler } = await import('./vl-registry')
+    let compiles = 0
+    registerVegaLiteCompiler((s) => { compiles++; return compile(s as never) as unknown as VgSpec })
+    try {
+      const vl = {
+        $schema: 'https://vega.github.io/schema/vega-lite/v6.json', width: 100, height: 80,
+        data: { values: [{ a: 'x', b: 1 }, { a: 'y', b: 2 }] }, mark: 'bar',
+        encoding: { x: { field: 'a', type: 'nominal' }, y: { field: 'b', type: 'quantitative' }, color: { field: 'a', type: 'nominal' } },
+      } as unknown as VgSpec
+      const c = mount(<Chart spec={vl} width={100} height={80} />)
+      // (a legend: the first render suspends for its part)
+      expect(c.innerHTML).toBe('<i id="fb"></i>')
+      await settle()
+      expect(c.querySelector('svg')).not.toBeNull()
+      expect(partLoaded('legend')).toBe(true)
+      expect(compiles).toBe(1)
+    } finally { resetVegaLiteCompiler() }
   })
 
   variant.it(['canvas'], 'renderer="canvas" waits for the canvas renderer; an svg chart never loads it', async () => {
@@ -353,8 +432,8 @@ forEachVariant(['svg'], (Chart, variant) => describe(`${variant.name} on the lea
     const c = mount(<Chart spec={spec} signals={host} width={300} height={200} onError={(e) => errors.push(e)} />)
     await settle()
     expect(errors).toEqual([])
-    // (and the signal loop, for a shell that binds it: the spec declares signals)
-    expect(ENGINE_PARTS.filter(partLoaded).filter((p) => p !== 'signals')).toEqual(['color', 'scales'])
+    // (and the signal loop and the hit index it picks with, for a shell that binds it: the spec declares signals)
+    expect(ENGINE_PARTS.filter(partLoaded).filter((p) => p !== 'signals' && p !== 'hit')).toEqual(['color', 'scales'])
     expect(c.innerHTML).toBe(expected)
   })
 }))

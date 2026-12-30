@@ -10,8 +10,8 @@
  *
  * Every function here is one of the public entries' functions, except the plumbing `@aster-charts/react` needs and that is not public
  * API (`scaleSpace`, `panIn`, `zoomIn`, `tickStep`: the interactive scale moves and the slider step, so React has no second copy); the public entries themselves (`@aster-charts/core`, `/dom`,
- * `/signals`, `/hit`, `/canvas`, `/png`) carry their parts, so their synchronous API works for every spec with nothing to load. The hit
- * index and the loader of the signal loop are `@aster-charts/core/internal/hit` and `/internal/signals`, so that a chart without interaction (`<SvgChart>`)
+ * `/signals`, `/hit`, `/canvas`, `/png`) carry their parts, so their synchronous API works for every spec with nothing to load. The loaders
+ * of the hit index and of the signal loop are `@aster-charts/core/internal/hit` and `/internal/signals`, so that a chart without interaction (`<SvgChart>`)
  * can be seen, from its imports alone, not to reach them; the chart stream is `/internal/stream`, so that the pulse path it carries is not
  * reached through this module by a chart that does not stream.
  */

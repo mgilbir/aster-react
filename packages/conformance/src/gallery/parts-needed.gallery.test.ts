@@ -13,7 +13,7 @@ import '@aster-charts/core/transforms'
 import { loadSpecData, TRUSTED_LOAD_OPTIONS } from '@aster-charts/core/load'
 import { compile } from '@aster-charts/vl'
 import type { VgSpec } from '@aster-charts/core'
-import { checkLoad, checkParts } from '../parts-needed.testlib.js'
+import { checkCursor, checkLoad, checkParts } from '../parts-needed.testlib.js'
 import { BASE_URL, fileFetch, listGallery, readSpec } from './lib.js'
 import { seededRandom, withFrozenClock } from './seeded.js'
 
@@ -41,6 +41,13 @@ describe('specNeeds names every part the engine reads, over the galleries', asyn
     expect(wrong.slice(0, 20).join('\n'), `${wrong.length} wrong`).toBe('')
     expect(loaded).toBeGreaterThan(650)
   }, 3_600_000)
+
+  it('says an item may have a cursor for every chart whose scene has one', () => {
+    const { missed, withCursor, named } = checkCursor(specs, () => ({ random: seededRandom(), urlPolicy: { baseURL: BASE_URL } }), withFrozenClock)
+    console.log(`[parts-needed.gallery] item cursor: in ${withCursor} scenes, named for ${named} of ${specs.length}`)
+    expect(missed.slice(0, 20)).toEqual([])
+    expect(withCursor).toBeGreaterThan(5)
+  }, 600_000)
 
   it('names every part the drawing reads, and draws with just those what it draws with all', async () => {
     const input = () => ({ random: seededRandom(), urlPolicy: { baseURL: BASE_URL } })

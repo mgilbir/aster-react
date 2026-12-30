@@ -19,15 +19,17 @@ import { part as legend } from './part-legend.js'
 import { part as layout } from './part-layout.js'
 import { part as pulse } from './part-pulse.js'
 import { part as selections } from './part-selections.js'
-import { part as regex } from './part-regex.js'
+import { part as regex } from './regex-screen.js'
+import { part as limits } from './limits-meter.js'
 import { part as svgpath } from './part-svgpath.js'
 import { part as intersect } from './part-intersect.js'
 import { part as modify } from './part-modify.js'
 import { part as timer } from './part-timer.js'
 import { part as canvas } from './part-canvas.js'
+import { part as hit } from './part-hit.js'
 import { part as signals } from './part-signals.js'
 
 const EVERY_PART: { [K in EnginePart]: EngineParts[K] } = {
-  aggregate, window, reshape, time, curves, color, scales, legend, layout, pulse, selections, regex, svgpath, intersect, modify, timer, canvas, signals,
+  aggregate, window, reshape, time, curves, color, scales, legend, layout, pulse, selections, regex, limits, svgpath, intersect, modify, timer, canvas, hit, signals,
 }
 for (const name of Object.keys(EVERY_PART) as EnginePart[]) installPart(name, EVERY_PART[name] as never)

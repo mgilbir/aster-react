@@ -67,7 +67,7 @@ flowchart LR
   ADD -. "dynamic import on demand" .-> GEO & TRX & LOAD
 ```
 
-*Package map. Solid arrows are static imports, dotted ones are dynamic imports or injected values. The shells (`<Chart>`, `<SvgChart>`) import `@aster-charts/core/internal`, the engine with the slots of its parts left empty; in a browser build the canvas renderer and the signal loop are separate chunks fetched on demand (`canvas-deferred.ts`, `signals-deferred.ts`), and only the hit index is imported statically (by the `interaction` capability `<Chart>` carries). `<SvgChart>` imports none of them and receives the interaction capability only through its `interaction` prop, and the PNG export only through its `png` prop. `core/dom` is imported by `session.ts` and `ssr.ts` alone, `core/addons` by the worker modules alone, and the barrel `@aster-charts/core` as a value by `ssr.ts`, `worker-impl.ts`, `producerQueue.ts` and `useChartWorkerStream.ts`: the worker shells (`<ChartWorkerStream>`, `useChartWorkerStream`) carry the whole synchronous engine, `<ChartStream>` does not (C82). `scripts/docs-claims.test.mjs` checks the entry lists of this section against the `exports` maps.*
+*Package map. Solid arrows are static imports, dotted ones are dynamic imports or injected values. The shells (`<Chart>`, `<SvgChart>`) import `@aster-charts/core/internal`, the engine with the slots of its parts left empty; in a browser build the canvas renderer, the hit index and the signal loop are separate chunks fetched on demand (`canvas-deferred.ts`, `hit-deferred.ts`, `signals-deferred.ts`; the hit index's loader is carried by the `interaction` capability `<Chart>` carries). `<SvgChart>` imports none of them and receives the interaction capability only through its `interaction` prop, and the PNG export only through its `png` prop. `core/dom` is imported by `session.ts` and `ssr.ts` alone, `core/addons` by the worker modules alone, and the barrel `@aster-charts/core` as a value by `ssr.ts`, `worker-impl.ts`, `producerQueue.ts` and `useChartWorkerStream.ts`: the worker shells (`<ChartWorkerStream>`, `useChartWorkerStream`) carry the whole synchronous engine, `<ChartStream>` does not (C82). `scripts/docs-claims.test.mjs` checks the entry lists of this section against the `exports` maps.*
 
 **The render lifecycle** of a `<Chart>`: read what the spec needs (`specNeeds`: the add-ons, and in a browser build the parts of the engine) and suspend until they are loaded, evaluate the spec in a chart session, write the output (full SVG on the first commit, a patch afterwards, or a canvas paint), then bind the signal event loop, whose signal and data changes feed the next evaluation. The sequence is drawn under "ChartCore and the two shells".
 
@@ -410,7 +410,9 @@ the legend builder (`guide-legend.ts`), the
 grid layout (`trellis.ts`), the SVG path reader for custom symbol shapes and path marks (`path-data.ts`), vega-selections' functions
 (`selections.ts`), the regular-expression screen (`regex-screen.ts`, which runs only under `limits`), the pulse path of the incremental
 engine (`incremental-engine.ts`, needed only once a chart's data changes), and in the signal loop `intersect()` (`scene-intersect.ts`),
-`modify()` / `setdata()` (`modify.ts`) and `timer` streams (`timer.ts`); and the canvas renderer, which only `renderer="canvas"` uses.
+`modify()` / `setdata()` (`modify.ts`) and `timer` streams (`timer.ts`); what runs only under `limits` (`limits-meter.ts`: the meter of a
+scope, the check of a `limits` object, the pre-flight walk, the scene check, the regular-expression guard); the canvas renderer, which only
+`renderer="canvas"` uses; and the hit index (`hit.ts`), which only what reads the pointer uses.
 Their callers read them from slots (`engine-parts.ts`) instead of importing them.
 
 - **The synchronous API is unchanged.** Every public entry fills the slots its functions can read, by importing the `part-*.ts`
@@ -436,8 +438,11 @@ Their callers read them from slots (`engine-parts.ts`) instead of importing them
   a pulse, so the pulse path is there from the first). `useAddons` loads them with the add-ons, through the same Suspense wait;
   `renderer="canvas"` adds the canvas renderer (`CanvasCapability.load`), and an interactive chart that binds the signal loop adds it
   (`InteractionCapability.loadSignals`, the `signals` part): a scope of the spec declares signals (`specNeeds(...).eventLoop`), or the
-  host listens to signals. The item cursor (`createCursorTracker`, `sceneHasCursor`, in `cursor.ts`) is read on every render of a
-  chart with or without signals, so it is outside the loop and loaded up front.
+  host listens to signals. The hit index (`InteractionCapability.loadHit`, the `hit` part) is added for whatever picks with it: tooltips
+  (`tooltip`, `renderTooltip`), a click's point selection (`onPointSelect`, `onSelectionChange`), an item cursor the spec may give (a key
+  `cursor` anywhere in it: `specNeeds(...).cursor`), a scene from outside, and the signal loop. `limits` add the limits part. The item
+  cursor's tracker (`createCursorTracker`, `sceneHasCursor`, in `cursor.ts`) is read on every render of a chart with or without signals,
+  so it is outside the loop and loaded up front.
 - **The pulse path** is the part an evaluation goes on without (the colour part is read optionally by the interpolator too, `optionalPart('color')`, because a colour object can exist only once it is loaded): a re-evaluation that could have taken a pulse derives the dataset
   in full (the same rows and the same state for the next pulse) and asks for the part (`requestPart`), which `setUpShell` loads; the
   following evaluations are incremental.
@@ -620,6 +625,7 @@ Everything else that runs at import time only fills the module's own tables (`sc
 | core `addon-load.js` | `dataFormatRegistry.set('csv' \| 'tsv' \| 'dsv' \| 'topojson')` | `import '@aster-charts/core/load'` for the readers alone must register them |
 | core `guide-caption.js` | `installGuideCaptions(...)` into `render.ts` | imported bare by `index.ts` and `dom.ts`; without it axis/legend `aria-label` captions vanish. Canvas and hit never import it, so they do not pay for it |
 | core `part-*.js`, `parts-evaluate.js`, `parts-signals.js`, `parts-all.js` | `installPart(...)` into `engine-parts.ts`'s slots | imported bare by the entries that carry the parts (below) |
+| core `limits-meter.js`, `regex-screen.js` | `installPart('limits' \| 'regex', ...)`: each is its part's own module | imported bare by `parts-evaluate.js` (and `limits-meter.js` by `addon-load.js`), the entries that can open a limits scope |
 | core `index.js`, `addon-dom.js`, `entry-signals.js`, `entry-hit.js`, `entry-canvas.js`, `entry-png.js`, `lean-full.js`, `lean-signals-full.js` | bare imports of the parts their functions read | the entries re-export their implementation modules; a bundler that sees a module with no code of its own as side-effect free drops its bare imports, and the synchronous API loses its parts. (A React module never re-exports one of them: `@aster-charts/react`'s `createChartSession` is a function of its own, so an app that does not call it does not carry the parts) |
 | core `lean-all.js` | `installPart(...)` of every part, by a call when the module runs | `import '@aster-charts/react/all'` (through the react entry below) puts every part in its slot and nothing else uses it |
 | react `all.js` | the bare import of `@aster-charts/core/internal/all` | the entry exists only for that effect: a bundler that dropped it would leave the shells waiting for parts the app asked to have up front |

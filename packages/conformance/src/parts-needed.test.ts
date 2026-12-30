@@ -20,7 +20,7 @@ import '@aster-charts/core/transforms'
 import { loadSpecData, TRUSTED_LOAD_OPTIONS } from '@aster-charts/core/load'
 import { partLoaded, specNeeds, withdrawParts } from '@aster-charts/core/internal'
 import { compileChart, type SpecLimits, type VgSpec } from '@aster-charts/core'
-import { checkLoad, checkParts } from './parts-needed.testlib.js'
+import { checkCursor, checkLoad, checkParts } from './parts-needed.testlib.js'
 
 const CORPUS = join(dirname(fileURLToPath(import.meta.url)), '..', 'corpus')
 const CORPUS_VEGA_ONLY = join(dirname(fileURLToPath(import.meta.url)), '..', 'corpus-vega-only')
@@ -106,6 +106,14 @@ describe('specNeeds names every part the engine reads, over the whole corpus', a
     expect(named).toBeLessThanOrEqual(bound * 1.1 + 5)
     expect(specs.length - named).toBeGreaterThan(300)
   })
+
+  it('says an item may have a cursor for every chart whose scene has one (the hit index the shells pick it with), and for few others', () => {
+    const { missed, withCursor, named } = checkCursor(specs, () => ({}))
+    console.log(`[parts-needed] item cursor: in ${withCursor} scenes, named for ${named} of ${specs.length}`)
+    expect(missed.slice(0, 12)).toEqual([])
+    expect(withCursor).toBeGreaterThan(5)
+    expect(named).toBeLessThanOrEqual(withCursor * 1.5 + 10)
+  }, 600_000)
 
   for (const [mode, input] of [['without limits', {}], ['under limits', { limits: LIMITS }]] as const) {
     it(`${mode}: names every part the drawing reads, and draws with just those what it draws with all`, async () => {
