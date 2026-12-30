@@ -169,7 +169,7 @@ describe('specNeeds names every part the engine reads, over the whole corpus', a
       // not vacuous: the parts a spec's drawing can read are read by some corpus specs, and most specs read none of them
       expect(counts.legend).toBeGreaterThan(50)
       expect(counts.layout).toBeGreaterThan(5)
-      expect(counts.svgpath).toBeGreaterThan(3) // (a legend brings the path reader with it: part-legend.ts)
+      expect(counts.svgpath).toBeGreaterThan(3) // (a legend brings the path reader with it: legend-build.ts)
       expect(counts.selections).toBeGreaterThan(5)
       expect(counts.aggregate).toBeGreaterThan(100)
       expect(counts.reshape).toBeGreaterThan(100)

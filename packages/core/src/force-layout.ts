@@ -14,6 +14,8 @@ import type { Row, TransformContext } from './transform.js'
 import { allot, copiedRows, meterTick } from './limits.js'
 import { layoutRandom } from './layout-random.js'
 import { buildQuadTree, NO_CELL } from './quadtree.js'
+import { forceContinuation } from './registry.js'
+import type { SceneItem, SceneRoot } from './types.js'
 
 type Node = Row & { index?: number; x: number; y: number; vx: number; vy: number; fx?: number | null; fy?: number | null }
 type Random = () => number
@@ -514,3 +516,70 @@ export function forceRows(rows: Row[], t: Record<string, unknown>, ctx: Transfor
   if (t.static) while (--iters >= 0) sim.tick()
   return nodes as Row[]
 }
+
+/** The force parameters (without `restart`) an item's layout was run with, kept on the items the layout placed. */
+const FORCE_KEYS = new WeakMap<object, string>()
+
+/**
+ * vega's `force` transform keeps its simulation and its nodes: when a pulse reaches it again it runs the simulation (static: its
+ * iterations, from alpha 1) only when its parameters changed, its nodes came or went, its configuration changed, or the pulse
+ * changed something while `restart` holds; any other pulse leaves the nodes where they were. A node's `fx` / `fy` (what a mark's
+ * `modify` trigger writes) is read by the simulation's ticks, so pinning a node does not move anything until one runs. Nothing of
+ * this is known to an evaluation that does not continue a view (`RuntimeInput.retainFrom`: the layout is made from its inputs, as the
+ * first run of vega's is); one that does continues over the same nodes from the positions and velocities they had.
+ * Returns `settled` when no simulation is to be run (the nodes were put where they were: the transform then only binds its forces to
+ * them), `continued` when the nodes were seeded and the simulation runs from them, and nothing when the layout is made from the inputs.
+ */
+export function continueForce(
+  name: string | undefined, spec: Record<string, unknown>, items: SceneItem[], retainFrom: SceneRoot | undefined,
+  signal: (name: string) => unknown, fingerprint: (v: unknown) => string, datumText: (datum: unknown) => string,
+): 'settled' | 'continued' | undefined {
+  const record = (key: string): void => { for (const it of items) FORCE_KEYS.set(it, key) }
+  if (!items.length) return undefined
+  const param = (v: unknown): unknown => {
+    const sig = v !== null && typeof v === 'object' ? (v as { signal?: unknown }).signal : undefined
+    // (a signal by its name, as the transform reads it: a name an expression could not spell, `static`, included)
+    return typeof sig === 'string' ? signal(sig) : v
+  }
+  const { restart, ...rest } = spec
+  const key = fingerprint(rest)
+  // (what this layout was run with stays with the items it placed, for the evaluation that continues them)
+  if (retainFrom === undefined || !param(spec.static)) { record(key); return undefined }
+  const container = name !== undefined ? itemsOfMarkNamed(retainFrom, name) : undefined
+  if (container === undefined || container.length !== items.length) { record(key); return undefined }
+  for (let i = 0; i < items.length; i++) {
+    const was = container[i] as unknown as Record<string, unknown>
+    if (datumText(was.datum) !== datumText((items[i] as { datum?: unknown }).datum) || typeof was.x !== 'number' || typeof was.y !== 'number') { record(key); return undefined }
+  }
+  const same = FORCE_KEYS.get(container[0]!) === key
+  // (vega: `(pulse.changed() && _.restart)`: a pulse that reaches the layout has changed something)
+  const rerun = !same || !!param(restart)
+  for (let i = 0; i < items.length; i++) {
+    const was = container[i] as unknown as Record<string, unknown>
+    const it = items[i] as unknown as Record<string, unknown>
+    it.x = was.x
+    it.y = was.y
+    it.vx = was.vx
+    it.vy = was.vy
+    it.index = was.index
+  }
+  record(key)
+  return rerun ? 'continued' : 'settled'
+}
+
+/** The items of the one leaf mark of this name in a scene (a mark in several group items is not one: undefined). */
+function itemsOfMarkNamed(scene: SceneRoot, name: string): readonly SceneItem[] | undefined {
+  let found: readonly SceneItem[] | undefined
+  let count = 0
+  const walk = (n: unknown, depth: number): void => {
+    if (n === null || typeof n !== 'object' || depth > 64) return
+    const g = n as { marktype?: string; name?: string; cssName?: string; role?: string; items?: unknown[] }
+    if (g.role === 'mark' && g.marktype !== undefined && g.marktype !== 'group' && g.cssName === name) { count++; found = (g.items ?? []) as SceneItem[]; return }
+    for (const c of g.items ?? []) if (c !== null && typeof c === 'object' && Array.isArray((c as { items?: unknown }).items)) walk(c, depth + 1)
+  }
+  for (const g of scene.items) walk(g, 0)
+  return count === 1 ? found : undefined
+}
+
+// (the evaluation of a mark's force layout reads it from here: it is the transforms add-on's, as the transform is)
+forceContinuation.run = continueForce

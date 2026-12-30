@@ -57,9 +57,10 @@ export interface PngCapability {
 export interface InteractionCapability {
   readonly buildHitIndex: typeof buildHitIndex
   /**
-   * Load the hit index before a chart reads the pointer with it (`ChartCore` waits for it, a Suspense wait like the add-ons', for a chart
-   * with tooltips, a click's point selection, an item cursor in its spec, or a bound signal loop). Resolves at once once it is loaded.
-   * Absent: `buildHitIndex` is there already.
+   * Load the hit index for a chart that reads the pointer with it. A chart that binds the signal loop waits for it with the loop (a
+   * Suspense wait like the add-ons'); one with tooltips, a click's point selection or an item cursor does not wait: it loads it after
+   * it is painted (or at the first pointer event, if that comes first) and picks nothing until it is in. Resolves at once once it is
+   * loaded. Absent: `buildHitIndex` is there already.
    */
   readonly loadHit?: () => Promise<void>
   readonly bindSceneSignals: typeof bindSceneSignals

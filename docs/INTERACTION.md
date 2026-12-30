@@ -416,7 +416,7 @@ vega's generated `{}` it is called only with a `tooltip` value), and receives th
 so a host can restyle Vega's tooltip or build its own. Two differences from vega are deliberate ([ARCHITECTURE.md](ARCHITECTURE.md#deviations-from-vega)): a tooltip that reads a
 signal a pointermove sets shows the value for that move (vega's shows the previous move's), and moving off the marks onto an axis
 hides the tooltip on both renderers (vega's SVG keeps it there; its canvas hides it). The hovered item is resolved through the scene hit index on every
-renderer (the SVG carries no per-item datum attribute, as vega's does not). Tooltips are off by default.
+renderer (the SVG carries no per-item datum attribute, as vega's does not). Tooltips are off by default. In a browser build the hit index is loaded after the chart is drawn (a chart that binds the signal loop waits for it with the loop instead): a move in the moment before it arrives shows no tooltip, and the next move after it does ([ARCHITECTURE.md](ARCHITECTURE.md#deviations-from-vega)).
 
 **Where the tooltip shows.** As vega-tooltip's: a `position: fixed` box (`data-testid="chart-tooltip"`, `pointer-events: none`)
 rendered through a React portal into the document's body, or into the fullscreen element while one is shown, so an ancestor

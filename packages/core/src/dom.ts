@@ -19,7 +19,6 @@ import { ClipCollector, sceneDefIds } from './svg-defs.js'
 import { isEngineNode, keptInto } from './scene-registry.js'
 import { getTextMetricsProvider } from './text-metrics.js'
 import { formatEnvironmentKey } from './locale.js'
-import { drawnPathCommands } from './path-data.js'
 import { symbolGeometry, type PathData } from './geometry.js'
 import { paintOrder } from './paint-order.js'
 import { SymbolLayers } from './overlap-batch.js'
@@ -114,48 +113,11 @@ export interface DomDesc {
  * one order of float operations (320.5855) and a hair under it in the other (the group's translate added to the item's own, as an
  * element's `transform` does) lands on the same thousandth as the element it replaces.
  */
-function round3(v: number): string {
+export function round3(v: number): string {
   const r = Math.round((v + Math.sign(v) * 1e-9) * 1000) / 1000
   return Object.is(r, -0) ? '0' : String(r)
 }
 
-/**
- * Translate every absolute coordinate in an SVG path by (dx, dy), and write the path as the commands the text holds. Relative
- * commands are deltas and need no change; the one exception is a path's first moveto, which SVG defines as absolute even when
- * written `m` (its extra pairs are relative linetos). The text is read by the engine's own reader of path text (`drawnPathCommands`:
- * vega's grammar, so `.5.5` is two numbers, an arc's flags need no separator, `1e1` is ten), and as far as it reads: what a
- * malformed path holds after its first error is not drawn by a browser and is not written. Arguments that do not move (arc radii,
- * rotation and flags, relative deltas) are written as read. The reader caches per text, so a symbol shape shared by 100k items is
- * read once. Used by the dense-mark batcher to bake a symbol's position into its `d` instead of emitting a per-item `transform`
- * (Chrome makes transformed SVG nodes ~3x more expensive to mutate: 145ms vs 45ms per append in a 100k-node scene).
- */
-export function translatePathData(d: string, dx: number, dy: number): string {
-  if (!d || (dx === 0 && dy === 0)) return d
-  let out = ''
-  let prev = '' // the letter the last command was written with, so a repeat of it can share it
-  let first = true
-  for (const c of drawnPathCommands(d)) {
-    const letter = c[0]
-    const type = letter.toLowerCase()
-    // (a first `m` is absolute: it is read from the origin, where a relative moveto and an absolute one agree)
-    const absolute = letter === letter.toUpperCase() || (first && type === 'm')
-    first = false
-    if (letter === prev && type !== 'm' && type !== 'z') {
-      out += ','
-    } else {
-      out += letter
-      prev = letter
-    }
-    for (let k = 1; k < c.length; k++) {
-      const v = c[k] as number
-      // (the axis the argument moves on: 1 x, 2 y, 0 none -- a relative one; an arc's rx ry rotation large-arc sweep, only its end
-      // point moves; every other absolute argument alternates x, y)
-      const axis = !absolute ? 0 : type === 'a' ? (k === 6 ? 1 : k === 7 ? 2 : 0) : type === 'h' ? 1 : type === 'v' ? 2 : 2 - (k % 2)
-      out += (k > 1 ? ',' : '') + (axis ? round3(v + (axis === 1 ? dx : dy)) : String(v))
-    }
-  }
-  return out
-}
 
 /**
  * A path data's text cut at its absolute coordinates: `parts[0]`, the first coordinate, `parts[1]`, ... `parts[n]`. Coordinate `i` is
@@ -190,6 +152,34 @@ function movedText(d: PathData): MovedText {
   }
   parts.push(cur)
   return { parts, values, axes }
+}
+
+/**
+ * `translatePathData(d.text(), dx, dy)` of a path data with an argument that is not finite, written from the path data instead of
+ * read back from its text. The text prints such an argument `NaN` or `Infinity`, where the reader of path text (path-data.ts
+ * `drawnPathCommands`) stops: what is drawn, and written, is the commands before the first one with such an argument, each with
+ * its letter (a repeated one shared), its absolute coordinates moved and rounded to 3 digits, its other arguments as the numbers
+ * they are. (The path data is the engine's own: one letter per command, every argument a number the text reads back as itself.)
+ * dom.test.ts compares the two over every shape and the sizes that make such a text.
+ */
+export function finitePrefixTranslated(d: PathData, dx: number, dy: number): string {
+  let out = ''
+  let prev = ''
+  for (let c = 0, k = 0; c < d.letters.length; c++) {
+    const letter = d.letters[c]!
+    const n = d.counts[c]!
+    for (let j = 0; j < n; j++) if (!Number.isFinite(d.values[k + j]!)) return out
+    const type = letter.toLowerCase()
+    const absolute = letter === letter.toUpperCase() || (c === 0 && type === 'm')
+    if (letter === prev && type !== 'm' && type !== 'z') out += ','
+    else { out += letter; prev = letter }
+    for (let j = 1; j <= n; j++, k++) {
+      const v = d.values[k]!
+      const axis = !absolute ? 0 : type === 'a' ? (j === 6 ? 1 : j === 7 ? 2 : 0) : type === 'h' ? 1 : type === 'v' ? 2 : 2 - (j % 2)
+      out += (j > 1 ? ',' : '') + (axis ? round3(v + (axis === 1 ? dx : dy)) : String(v))
+    }
+  }
+  return out
 }
 
 const MOVED = new WeakMap<PathData, MovedText>()
@@ -375,8 +365,9 @@ function disjointMember(it: SceneItem): boolean {
 function symbolPiece(it: SceneItem): string {
   const g = symbolGeometry((it as Record<string, unknown>).shape as string | undefined, Math.sqrt((it.size as number) ?? SYMBOL_DEFAULT_SIZE) / 2)
   const d = g.rounded()
-  // (a text that is not finite is read as the browser reads it)
-  return d.finite ? dataTranslated(d, it.x as number, it.y as number) : translatePathData(g.text(), it.x as number, it.y as number)
+  // (a text that is not finite is read as the browser reads it: see `finitePrefixTranslated`)
+  if (d.finite) return dataTranslated(d, it.x as number, it.y as number)
+  return it.x === 0 && it.y === 0 ? g.text() : finitePrefixTranslated(d, it.x as number, it.y as number)
 }
 
 /**

@@ -213,6 +213,56 @@ describe('hygiene', () => {
     })
   })
 
+  forEachVariant(['svg', 'interaction'], (Chart) => {
+    it('builds the hit index of the scene on screen while the page is idle, once, and not for a scene replaced before then', () => {
+      const pending = new Map<number, () => void>()
+      const frames = new Map<number, () => void>()
+      const cancelled: number[] = []
+      let next = 1
+      const w = window as unknown as {
+        requestIdleCallback?: (cb: () => void) => number; cancelIdleCallback?: (h: number) => void
+        requestAnimationFrame: (cb: () => void) => number; cancelAnimationFrame: (h: number) => void
+      }
+      const realRaf = w.requestAnimationFrame
+      const realCaf = w.cancelAnimationFrame
+      w.requestIdleCallback = (cb) => { const h = next++; pending.set(h, cb); return h }
+      w.cancelIdleCallback = (h) => { cancelled.push(h); pending.delete(h) }
+      w.requestAnimationFrame = (cb) => { const h = next++; frames.set(h, cb); return h }
+      w.cancelAnimationFrame = (h) => { frames.delete(h) }
+      const frame = (): void => act(() => { const due = [...frames.values()]; frames.clear(); for (const cb of due) cb() })
+      try {
+        hit.builds = 0
+        const { container, rerender } = mount(<Chart spec={barSpec([{ cat: 'a', v: 5 }, { cat: 'b', v: 7 }])} width={100} height={100} tooltip />)
+        // (nothing is built while the chart renders and commits, nor in the two frames after: the build waits for the page to be idle)
+        expect(hit.builds).toBe(0)
+        expect(pending.size).toBe(0)
+        frame()
+        expect(pending.size).toBe(0)
+        frame()
+        expect(pending.size).toBe(1)
+        expect(hit.builds).toBe(0)
+        // new rows before the page was idle: the callback of the scene they replace is cancelled, one is asked for the new one
+        rerender(<Chart spec={barSpec([{ cat: 'a', v: 6 }, { cat: 'b', v: 7 }])} width={100} height={100} tooltip />)
+        expect(cancelled.length).toBe(1)
+        frame()
+        frame()
+        expect(pending.size).toBe(1)
+        act(() => { for (const cb of [...pending.values()]) cb(); pending.clear() })
+        expect(hit.builds).toBe(1)
+        // the first pointer move picks from that index: a tooltip, and no second build
+        const bar = container.querySelector('.mark-rect path')!
+        act(() => { bar.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 20, clientY: 80 })) })
+        expect(chartTooltip()).not.toBeNull()
+        expect(hit.builds).toBe(1)
+      } finally {
+        delete w.requestIdleCallback
+        delete w.cancelIdleCallback
+        w.requestAnimationFrame = realRaf
+        w.cancelAnimationFrame = realCaf
+      }
+    })
+  })
+
   it('<ChartStream> server-renders its first frame (ADR 0003) and hydrates in place', async () => {
     const rows = [{ x: 10, y: 10, k: 'p0' }, { x: 20, y: 20, k: 'p1' }]
     const spec = dotSpec(rows)
