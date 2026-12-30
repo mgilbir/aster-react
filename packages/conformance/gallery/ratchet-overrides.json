@@ -1,17 +1,1 @@
-[
-  {
-    "field": "manifest.vega.commit",
-    "to": "cbf25f8622e6b9f96b96bf19646255a8c1ddd1d7",
-    "reason": "the oracle moved to vega 6.4.4: the gallery is that release's (tag v6.4.4), one spec more (parallel-coordinates-interactive)"
-  },
-  {
-    "field": "manifest.vega-lite.commit",
-    "to": "e415f441845e198629f2049b46849ddcfdbf6596",
-    "reason": "the oracle moved to vega-lite 6.5.0: the gallery is that release's (tag v6.5.0), six specs more"
-  },
-  {
-    "field": "manifest.vega-lite.hashes",
-    "to": 1,
-    "reason": "vega-lite 6.5.0 rewrote examples/specs/line_slope.vl.json upstream; the spec stays in the gallery at its new content"
-  }
-]
+[]

@@ -21,7 +21,7 @@
  * is compared within the replay's tolerance because its maths goes through Math.cbrt/pow, whose last
  * bit differs between V8 builds). Two recorded strings depend on the recording engine's ICU data:
  * type `d` (and `,d`) on |x| >= 1e21 and on +-Infinity goes through `toLocaleString('en')` in d3-format
- * (formatDecimal.js), so those eight wants are ICU output (`"1000000000000000000000"`, `"∞"`, `"−∞"`).
+ * (d3-format's `formatDecimalParts`), so those eight wants are ICU output (`"1000000000000000000000"`, `"∞"`, `"−∞"`).
  * A runtime without full Intl would record `"1e+21"` / `"Infinity"` and fail them; every supported
  * Node ships full ICU. Every other string comes from toFixed, toExponential, toString(radix) or toPrecision.
  *
