@@ -1,7 +1,7 @@
 {
   "suites": {
     "toBoolean": {
-      "oracle": "vega-util@2.1.2",
+      "oracle": "vega-util@2.1.5",
       "cases": [
         {
           "args": [
@@ -148,7 +148,7 @@
       ]
     },
     "toNumber": {
-      "oracle": "vega-util@2.1.2",
+      "oracle": "vega-util@2.1.5",
       "cases": [
         {
           "args": [
@@ -340,7 +340,7 @@
       ]
     },
     "toDate": {
-      "oracle": "vega-util@2.1.2",
+      "oracle": "vega-util@2.1.5",
       "cases": [
         {
           "args": [
@@ -459,7 +459,7 @@
       ]
     },
     "toString": {
-      "oracle": "vega-util@2.1.2",
+      "oracle": "vega-util@2.1.5",
       "cases": [
         {
           "args": [
@@ -574,7 +574,7 @@
       ]
     },
     "isArray": {
-      "oracle": "vega-util@2.1.2",
+      "oracle": "vega-util@2.1.5",
       "cases": [
         {
           "args": [
@@ -639,7 +639,7 @@
       ]
     },
     "isBoolean": {
-      "oracle": "vega-util@2.1.2",
+      "oracle": "vega-util@2.1.5",
       "cases": [
         {
           "args": [
@@ -694,7 +694,7 @@
       ]
     },
     "isDate": {
-      "oracle": "vega-util@2.1.2",
+      "oracle": "vega-util@2.1.5",
       "cases": [
         {
           "args": [
@@ -751,7 +751,7 @@
       ]
     },
     "isNumber": {
-      "oracle": "vega-util@2.1.2",
+      "oracle": "vega-util@2.1.5",
       "cases": [
         {
           "args": [
@@ -821,7 +821,7 @@
       ]
     },
     "isObject": {
-      "oracle": "vega-util@2.1.2",
+      "oracle": "vega-util@2.1.5",
       "cases": [
         {
           "args": [
@@ -912,7 +912,7 @@
       ]
     },
     "isRegExp": {
-      "oracle": "vega-util@2.1.2",
+      "oracle": "vega-util@2.1.5",
       "cases": [
         {
           "args": [
@@ -969,7 +969,7 @@
       ]
     },
     "isString": {
-      "oracle": "vega-util@2.1.2",
+      "oracle": "vega-util@2.1.5",
       "cases": [
         {
           "args": [
@@ -1018,7 +1018,7 @@
       ]
     },
     "extent": {
-      "oracle": "vega-util@2.1.2",
+      "oracle": "vega-util@2.1.5",
       "cases": [
         {
           "args": [
@@ -1180,7 +1180,7 @@
       ]
     },
     "ascending": {
-      "oracle": "vega-util@2.1.2",
+      "oracle": "vega-util@2.1.5",
       "cases": [
         {
           "args": [
@@ -1361,7 +1361,7 @@
       ]
     },
     "pluck": {
-      "oracle": "vega-functions@6.1.3",
+      "oracle": "vega-functions@6.2.4",
       "cases": [
         {
           "args": [
@@ -1497,7 +1497,7 @@
       ]
     },
     "field": {
-      "oracle": "vega-util@2.1.2",
+      "oracle": "vega-util@2.1.5",
       "kind": "accessor",
       "cases": [
         {

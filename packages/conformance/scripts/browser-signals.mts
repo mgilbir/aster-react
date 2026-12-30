@@ -994,6 +994,15 @@ const ANIM_CASES: AnimCase[] = [
   },
   {
     name: 'anim-time-unit-year',
+    // (projected by the time channel, the unit's field: a selection over the raw `date` tests the year's start against dates of
+    // June, which vega-lite 6.5's first frame -- in the store from the start -- holds no row of, in vega as in Aster)
+    vl: animBase({ params: [{ name: 'anim', select: { type: 'point', on: 'timer', encodings: ['time'] } }], mark: 'point', encoding: { x: { field: 'life', type: 'quantitative' }, y: { field: 'fert', type: 'quantitative' }, time: { field: 'date', type: 'temporal', timeUnit: 'year' } } }),
+    at: SAMPLES,
+  },
+  {
+    // (the raw `date` projected: every frame is blank, in vega as in Aster -- what is compared is the store's tuple, whose date vega's
+    // test of it has made a number, and the signals that read it)
+    name: 'anim-time-unit-year-raw-date-first-frame-blank',
     vl: animBase({ params: [{ name: 'anim', select: { type: 'point', on: 'timer', fields: ['date'] } }], mark: 'point', encoding: { x: { field: 'life', type: 'quantitative' }, y: { field: 'fert', type: 'quantitative' }, time: { field: 'date', type: 'temporal', timeUnit: 'year' } } }),
     at: SAMPLES,
   },

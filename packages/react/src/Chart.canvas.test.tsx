@@ -45,12 +45,12 @@ forEachVariant(['svg', 'canvas'], (Chart) => {
       })
       const canvas = container.querySelector('canvas')
       expect(canvas).not.toBeNull()
-      // Scene size = spec size + padding (autosize pad). At a pixel ratio of 1 the backing store is the canvas's size, as in
-      // vega's canvas renderer (no CSS size, so a host's CSS sizes it as an image)
+      // Scene size = spec size + padding (autosize pad). At a pixel ratio of 1 the backing store is the canvas's size, and so is its
+      // CSS size, as in vega's canvas renderer since 6.4 (which sets the CSS size at every ratio)
       expect(Number(canvas!.getAttribute('width'))).toBe(210)
       expect(Number(canvas!.getAttribute('height'))).toBe(110)
-      expect(canvas!.style.width).toBe('')
-      expect(canvas!.style.height).toBe('')
+      expect(canvas!.style.width).toBe('210px')
+      expect(canvas!.style.height).toBe('110px')
       await act(async () => {
         root.unmount()
       })

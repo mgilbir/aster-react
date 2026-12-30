@@ -158,9 +158,11 @@ function boxPrimitiveRows(rows: readonly unknown[]): Record<string, unknown>[] {
 }
 
 const isPrimitiveRow = (v: unknown): boolean => v === null || (typeof v !== 'object' && typeof v !== 'function')
+/** A row `ingest` wraps: a primitive, or a Date (vega-dataflow 6.1.4: a Date is a value, not a row). */
+const isWrappedRow = (v: unknown): boolean => isPrimitiveRow(v) || v instanceof Date
 
 /**
- * vega-dataflow `ingest`: a datum that is not an object is wrapped as `{data: datum}` (`[12, 23]` is two rows
+ * vega-dataflow `ingest`: a datum that is not an object, or is a Date, is wrapped as `{data: datum}` (`[12, 23]` is two rows
  * `{data: 12}`, `{data: 23}`). Returns the input array when every row is already an object, so the common case
  * costs one scan and no copy. The rows before `from` are known to be objects already, but for the ones listed in
  * `changed`: only the others are looked at (an append to a long dataset looks at what was appended).
@@ -172,14 +174,14 @@ const isPrimitiveRow = (v: unknown): boolean => v === null || (typeof v !== 'obj
 export function ingestRows<T>(rows: readonly T[], from = 0, changed?: readonly number[], inserted?: RowOrigin): Record<string, unknown>[] {
   const n = rows.length
   let found = false
-  for (let i = from; i < n && !found; ++i) found = isPrimitiveRow(rows[i])
-  if (!found && changed) for (const i of changed) if (i < from && isPrimitiveRow(rows[i])) { found = true; break }
+  for (let i = from; i < n && !found; ++i) found = isWrappedRow(rows[i])
+  if (!found && changed) for (const i of changed) if (i < from && isWrappedRow(rows[i])) { found = true; break }
   if (!found) return rows as unknown as Record<string, unknown>[]
   const out: Record<string, unknown>[] = new Array(n)
   for (let j = 0; j < n; ++j) {
     const r = rows[j]
     if (inserted && r == null) throw notATuple(r as null | undefined, inserted, j)
-    out[j] = isPrimitiveRow(r) ? { data: r } : (r as Record<string, unknown>)
+    out[j] = isWrappedRow(r) ? { data: r } : (r as Record<string, unknown>)
   }
   return out
 }

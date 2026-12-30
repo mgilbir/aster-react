@@ -1138,7 +1138,9 @@ function conditionGivesField(cond: unknown): boolean {
 
 // --- encoding ----------------------------------------------------------------
 
-const FIELD_DEF_KEYS = set('field type aggregate bin timeUnit sort stack bandPosition axis scale legend title format formatType condition value datum header impute band')
+const FIELD_DEF_KEYS = set('field type aggregate bin timeUnit sort stack bandPosition axis scale legend title format formatType condition value datum header impute band tooltip')
+/** a tooltip's field definitions add the predicate that shows the field (vega-lite 6.5 `filter`) */
+const TOOLTIP_FIELD_DEF_KEYS = new Set([...FIELD_DEF_KEYS, 'filter'])
 /** facet channel definitions (row/column/facet) add the layout controls */
 const FACET_CHANNEL_DEF_KEYS = set('field type aggregate bin timeUnit sort bandPosition title header columns spacing align center bounds')
 /**
@@ -1207,7 +1209,9 @@ function validateEncoding(enc: unknown, path: string, where: 'unit' | 'layer', m
 
 function validateChannelDef(ch: string, def: unknown, at: string, shared = false): void {
   if (!isObj(def)) fail(at, 'a channel definition must be an object')
-  keysOf(def, ch === 'row' || ch === 'column' || ch === 'facet' ? FACET_CHANNEL_DEF_KEYS : FIELD_DEF_KEYS, at, 'channel definition')
+  keysOf(def, ch === 'row' || ch === 'column' || ch === 'facet' ? FACET_CHANNEL_DEF_KEYS : ch === 'tooltip' ? TOOLTIP_FIELD_DEF_KEYS : FIELD_DEF_KEYS, at, 'channel definition')
+  // (vega-lite 6.5: `tooltip: false` leaves the field out of the tooltip and the description the encoding makes)
+  if (def.tooltip !== undefined && typeof def.tooltip !== 'boolean') mustBe(`${at}.tooltip`, 'a boolean')
   if (def.value !== undefined && (def.field !== undefined || def.datum !== undefined)) fail(at, '`value` cannot be combined with `field`/`datum`')
   if (def.field !== undefined && def.datum !== undefined) fail(at, '`field` and `datum` cannot be combined')
   if (def.field !== undefined) checkFieldName(def.field, `${at}.field`)
@@ -1235,7 +1239,12 @@ function validateChannelDef(ch: string, def: unknown, at: string, shared = false
     if (def.field === undefined) fail(at, 'a geojson shape needs a `field`')
   }
   if (def.aggregate !== undefined) {
-    if (isObj(def.aggregate)) {
+    if (isObj(def.aggregate) && Object.keys(def.aggregate).length === 1 && ['exponential', 'exponentialb'].includes(Object.keys(def.aggregate)[0]!)) {
+      // {exponential: r} / {exponentialb: r} (vega-lite 6.5): the exponentially weighted moving average of `field`, weight `r`
+      const op = Object.keys(def.aggregate)[0]!
+      if (typeof def.aggregate[op] !== 'number') mustBe(`${at}.aggregate.${op}`, 'a number')
+      if (def.field === undefined) fail(`${at}.aggregate`, `aggregate "${op}" needs a field`)
+    } else if (isObj(def.aggregate)) {
       // {argmax: field} / {argmin: field}: the value of `field` on the row where the argument is extreme
       const ks = Object.keys(def.aggregate)
       if (ks.length !== 1 || (ks[0] !== 'argmax' && ks[0] !== 'argmin') || typeof def.aggregate[ks[0]!] !== 'string') {

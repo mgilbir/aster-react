@@ -7,7 +7,6 @@
  */
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { dirname, join } from 'node:path'
 import * as d3 from 'd3-color'
 import { describe, expect, it, vi } from 'vitest'
 import * as aster from '../../core/src/color.ts'
@@ -17,7 +16,8 @@ vi.setConfig({ testTimeout: 60_000 })
 
 const require = createRequire(import.meta.url)
 const NAMES = Object.keys(
-  Function(`${/var named = (\{[\s\S]*?\});/.exec(readFileSync(join(dirname(require.resolve('d3-color')), 'color.js'), 'utf8'))![1]!.replace(/^/, 'return ')}`)() as Record<string, number>,
+  // (the named colours as the module d3-color resolves to defines them: one bundle since 3.1.1)
+  Function(`${/var named = (\{[\s\S]*?\});/.exec(readFileSync(require.resolve('d3-color'), 'utf8'))![1]!.replace(/^/, 'return ')}`)() as Record<string, number>,
 )
 
 type AnyColor = Record<string, unknown> & {

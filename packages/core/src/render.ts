@@ -5,7 +5,7 @@
  */
 import { frameSize, SYMBOL_DEFAULT_SIZE } from './util.js'
 import type { SceneDef, SceneGroup, SceneItem, SceneRoot } from './types.js'
-import { baselineOffset, fontSize as vegaFontSize, textLines } from './bounds.js'
+import { baselineOffset, fontSize as vegaFontSize, lineText, textLines } from './bounds.js'
 import { checkPathLength, metering } from './limits.js'
 export { baselineOffset }
 import { textAnchor, truncateToLimit } from './text-metrics.js'
@@ -622,11 +622,11 @@ export function tspanAttrs(i: number, lineHeight: number, w: AttrSink): void {
 
 /**
  * The lines of a text item, as vega-scenegraph draws them: its `textLines` (bounds.ts, the one the extent is measured with), each
- * line through `textValue` -- a null or undefined line is an empty one, anything else its text, trimmed.
+ * line's text as `lineText` reads it.
  */
 function textLinesOf(it: SceneItem): string[] {
   const tl = textLines(it) as unknown
-  return (Array.isArray(tl) ? tl : [tl]).map((l) => (l == null ? '' : String(l).trim()))
+  return (Array.isArray(tl) ? tl : [tl]).map(lineText)
 }
 
 /** vega-scenegraph `textAlign`: left/center/right -> start/middle/end; anything else is `start`. */
@@ -1125,6 +1125,35 @@ function urlText(kind: OutputUrlKind, value: unknown): string | null {
 /** A list value's text: numbers formatted, anything else as its string. */
 const listText = (values: readonly unknown[]): string => values.map((v) => (typeof v === 'number' ? num(v) : String(v))).join(',')
 
+const isPrimitive = (v: unknown): boolean => typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean'
+
+/**
+ * The text vega-scenegraph 5.3.3 writes an attribute value as (`svgValue`), or null for no attribute: a string, a number or a boolean
+ * as its text; a list of those joined by commas; an object only when its own properties are all data holding such values and it has
+ * a `toString` of its own (a Date), as what that returns. Anything else (an object literal, a function, a list holding an object)
+ * writes nothing.
+ */
+export function svgValueText(value: unknown): string | null {
+  if (typeof value === 'string') return value
+  if (typeof value === 'number') return num(value)
+  if (typeof value === 'boolean') return String(value)
+  if (Array.isArray(value)) return value.every(isPrimitive) ? listText(value) : null
+  if (!value || typeof value !== 'object') return null
+  for (const key of Reflect.ownKeys(value)) {
+    if (typeof key === 'symbol') return null
+    const d = Object.getOwnPropertyDescriptor(value, key)!
+    if (!('value' in d) || !isPrimitive(d.value)) return null
+  }
+  const toText = (value as { toString?: unknown }).toString
+  if (typeof toText !== 'function' || toText === Object.prototype.toString) return null
+  try {
+    const text = (toText as () => unknown).call(value)
+    return typeof text === 'string' ? text : null
+  } catch {
+    return null
+  }
+}
+
 /** Sink producing the serialized attribute text of the string renderer. */
 export class StringAttrSink implements AttrSink {
   s = ''
@@ -1132,12 +1161,13 @@ export class StringAttrSink implements AttrSink {
     if (value == null || value === 'transparent') return
     // a number is written as is, a paint's too (`fill="0.43"`): vega's SVG renderer does not reinterpret it
     if (typeof value === 'number') { this.s += ` ${name}="${num(value)}"`; return }
-    const x = writtenText(name, Array.isArray(value) ? listText(value) : String(value))
+    const text = svgValueText(value)
+    const x = text === null ? null : writtenText(name, text)
     if (x !== null) this.s += ` ${name}="${escAttr(x)}"`
   }
   v(name: string, value: unknown): void {
-    if (value == null) return
-    const x = writtenText(name, String(value))
+    const text = svgValueText(value)
+    const x = text === null ? null : writtenText(name, text)
     if (x !== null) this.s += ` ${name}="${escAttr(x)}"`
   }
   u(name: string, kind: OutputUrlKind, value: unknown): void {
@@ -1152,9 +1182,7 @@ export class StringAttrSink implements AttrSink {
 /** The value `attr(name, value)` would write, or null when it writes nothing (before the sink's vetting). */
 function attrValue(value: unknown): string | null {
   if (value == null || value === 'transparent') return null
-  if (Array.isArray(value)) return listText(value)
-  if (typeof value === 'number') return num(value)
-  return String(value)
+  return svgValueText(value)
 }
 
 /** Sink collecting `[name, value]` pairs for the DOM descriptor builder. */
@@ -1163,12 +1191,13 @@ export class PairAttrSink implements AttrSink {
   a(name: string, value: unknown): void {
     if (value == null || value === 'transparent') return
     if (typeof value === 'number') { this.out.push([name, num(value)]); return }
-    const x = writtenText(name, Array.isArray(value) ? listText(value) : String(value))
+    const text = svgValueText(value)
+    const x = text === null ? null : writtenText(name, text)
     if (x !== null) this.out.push([name, x])
   }
   v(name: string, value: unknown): void {
-    if (value == null) return
-    const x = writtenText(name, String(value))
+    const text = svgValueText(value)
+    const x = text === null ? null : writtenText(name, text)
     if (x !== null) this.out.push([name, x])
   }
   u(name: string, kind: OutputUrlKind, value: unknown): void {
@@ -1189,7 +1218,8 @@ const recOf = (it: SceneItem): Record<string, unknown> => it as Record<string, u
  */
 export function itemHref(it: SceneItem): string | null {
   const h = recOf(it).href
-  return h ? outputUrl('link', h, outputPolicy()) : null
+  // (only a link that is text: vega-scenegraph 5.3.3)
+  return h && typeof h === 'string' ? outputUrl('link', h, outputPolicy()) : null
 }
 
 /** The `<a>` element's attributes. */
@@ -1457,7 +1487,7 @@ export function textAttrs(it: SceneItem, w: AttrSink): ReturnType<typeof textIte
   if (wordAngle(it)) w.v('transform', d.transform)
   else w.t('transform', d.transform)
   w.a('text-anchor', svgTextAnchor(it.align))
-  w.a('font-family', rec.font || 'sans-serif')
+  w.a('font-family', (typeof rec.font === 'string' && rec.font) || 'sans-serif')
   w.t('font-size', `${num(d.fontSize)}px`)
   w.a('font-style', rec.fontStyle)
   w.a('font-variant', rec.fontVariant)

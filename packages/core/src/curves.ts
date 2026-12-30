@@ -3,7 +3,7 @@
  * into a path sink, by the conventions of shape.ts. The engine's `curves` part (engine-parts.ts), which shape.ts reads when a line or
  * an area names one of them.
  *
- * Provenance as in shape.ts: the arithmetic follows d3-shape 3.2.0 (ISC, Mike Bostock), checked by the differentials in
+ * Provenance as in shape.ts: the arithmetic follows d3-shape 3.2.1 (ISC, Mike Bostock), checked by the differentials in
  * `conformance/scripts/differential-d3-shape*.test.mts`.
  */
 import { BOTTOM, LINE, end, linearClosed, open, type PathSink, type Run } from './shape.js'

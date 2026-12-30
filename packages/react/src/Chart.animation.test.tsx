@@ -6,6 +6,7 @@ import { describe, expect, vi, afterEach, beforeEach } from 'vitest'
 import './vl' // Vega-Lite is opt-in: this registers the compiler
 import type { ChartHandle } from './Chart'
 import { forEachVariant } from './testing/variants'
+import { datasetsOfScene } from '@aster-charts/core'
 
 // A Vega-Lite 6 animation end to end through the component: the `time` channel's timer selection ticks, `modify` writes the
 // frame to the selection store, the chart reads the store as data, and the marks of the current frame are what is drawn.
@@ -44,11 +45,14 @@ forEachVariant(['svg'], (Chart, variant) => {
     variant.it(['signals'], 'draws every row until the first tick, then one year per frame, and wraps around', () => {
       const ref = React.createRef<ChartHandle>()
       const { container, root } = mount(<Chart ref={ref} spec={vl} width={200} height={100} />)
-      expect(items(container)).toBe(6) // the store is empty: the whole data
-      // 2 fps: a frame is 500 ms; the 60 fps clock ticks every ~17 ms, so 100 ms in, the first tuple is the first year
+      // (the store holds the first frame from the first pulse, before any tick: vega-lite 6.5 writes the frame as an update)
+      const store = (): unknown => (datasetsOfScene(ref.current!.getScene()!).get('anim_store') as Array<{ values: unknown[] }>).map((t) => t.values)
+      expect(items(container)).toBe(2)
+      expect(store()).toEqual([[1990]])
+      // 2 fps: a frame is 500 ms; the 60 fps clock ticks every ~17 ms, so 100 ms in, the clock is still in the first year's frame
       act(() => { vi.advanceTimersByTime(100) })
       expect(items(container)).toBe(2)
-      expect((ref.current!.getSignals().anim_tuple as { values: unknown[] }).values).toEqual([1990])
+      expect(store()).toEqual([[1990]])
       act(() => { vi.advanceTimersByTime(500) })
       expect((ref.current!.getSignals().anim_tuple as { values: unknown[] }).values).toEqual([1991])
       expect(items(container)).toBe(2)

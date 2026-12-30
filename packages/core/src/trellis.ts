@@ -6,7 +6,8 @@
  * cell is mapped to its track (its column or its row) differs, so the two axes are one function with a flag.
  *
  * What the numbers must be (they decide where every pixel of a faceted chart lands, so the arithmetic is Vega's, operation for
- * operation): extents are whole pixels, rounded up; a box that starts before its origin pushes its track on by the overhang,
+ * operation): the extents of a legend's entries and of the legends of a view are whole pixels, rounded up, and those of a facet's
+cells keep their fractions (vega 6.4.3, #4412); a box that starts before its origin pushes its track on by the overhang,
  * rounded up; a header margin rounds outward; an anchor and a band position round to the nearest pixel; and only an alignment of
  * `each` or `all` lets a cell be centred in its track.
  */
@@ -41,12 +42,13 @@ interface Axis {
 }
 
 /**
- * How far each cell moves along one axis. The cells of a track share an extent (the widest of them, in whole pixels); a track
+ * How far each cell moves along one axis. The cells of a track share an extent (the widest of them, in whole pixels when
+ * `roundExtents`); a track
  * starts where the one before it ends, plus the padding and the overhang of the cells that stick out before their origin. `align`
  * says whether the offsets of a track are made equal across tracks (`each`: against the track before, `all`: against the widest
  * track), and so whether a cell smaller than its track may be centred in it.
  */
-function shiftAlong(axis: Axis, boxes: Bounds[], at: number[], padding: number, align: unknown, center: unknown): number[] {
+function shiftAlong(axis: Axis, boxes: Bounds[], at: number[], padding: number, align: unknown, center: unknown, roundExtents: boolean): number[] {
   const { columns, ncols } = axis
   const tracks = columns ? ncols : axis.nrows
   const n = boxes.length
@@ -58,7 +60,7 @@ function shiftAlong(axis: Axis, boxes: Bounds[], at: number[], padding: number, 
   let total = 0
   for (let i = 0; i < n; ++i) {
     const box = boxes[i]!
-    const reach = Math.ceil(box[far])
+    const reach = roundExtents ? Math.ceil(box[far]) : box[far]
     const t = trackOf(i)
     total = Math.max(total, reach)
     extent[t] = Math.max(extent[t]!, reach)
@@ -119,18 +121,19 @@ function shiftAlong(axis: Axis, boxes: Bounds[], at: number[], padding: number, 
 }
 
 /**
- * Place boxes in a grid. `at` is where each box's group stands now (the shifts are relative to it). `opt` is a Vega layout:
+ * Place boxes in a grid. `at` is where each box's group stands now (the shifts are relative to it). `roundExtents`: the extents of
+ * the tracks are whole pixels (a legend's entries, the legends of a view; not the cells of a facet). `opt` is a Vega layout:
  * `columns` (none or 0: one row), `align`, `padding` and `center` (each one value or `{row, column}`), and `anchor`, the point the
  * whole grid hangs from and which of its edges that point is (`{x, y, column: 'end' | 'middle', row: 'end' | 'middle'}`).
  */
-export function placeGrid(boxes: Bounds[], at: ReadonlyArray<{ x: number; y: number }>, opt: Opt): GridPlan {
+export function placeGrid(boxes: Bounds[], at: ReadonlyArray<{ x: number; y: number }>, opt: Opt, roundExtents = true): GridPlan {
   const n = boxes.length
   const ncols = (opt.columns as number) || n
   // `columns` comes from the spec: bound the per-column arrays before allocating them
   if (ncols > 0) allot('items', ncols, 'facet columns')
   const nrows = ncols <= 0 ? 1 : Math.ceil(n / ncols)
-  const dx = shiftAlong({ columns: true, ncols, nrows }, boxes, at.map((a) => a.x || 0), option(opt.padding, 'column'), option(opt.align, 'column'), option(opt.center, 'column'))
-  const dy = shiftAlong({ columns: false, ncols, nrows }, boxes, at.map((a) => a.y || 0), option(opt.padding, 'row'), option(opt.align, 'row'), option(opt.center, 'row'))
+  const dx = shiftAlong({ columns: true, ncols, nrows }, boxes, at.map((a) => a.x || 0), option(opt.padding, 'column'), option(opt.align, 'column'), option(opt.center, 'column'), roundExtents)
+  const dy = shiftAlong({ columns: false, ncols, nrows }, boxes, at.map((a) => a.y || 0), option(opt.padding, 'row'), option(opt.align, 'row'), option(opt.center, 'row'), roundExtents)
 
   const bounds = new Bounds().set(0, 0, 0, 0)
   for (let i = 0; i < n; ++i) bounds.union(boxes[i]!.translate(dx[i]!, dy[i]!))
@@ -174,7 +177,7 @@ function layoutCells(groups: SceneGroup[], opt: Opt): Bounds {
   for (const g of groups) g.y = g.y || 0
   const boxes = groups.map((g) => cellBox(g, opt.bounds === 'flush'))
   const measured = groups.map((g) => layoutBounds(g))
-  const { dx, dy } = placeGrid(boxes, groups.map((g) => ({ x: g.x || 0, y: g.y || 0 })), opt)
+  const { dx, dy } = placeGrid(boxes, groups.map((g) => ({ x: g.x || 0, y: g.y || 0 })), opt, false)
   const bounds = new Bounds()
   groups.forEach((g, i) => {
     g.x = (g.x as number) + dx[i]!

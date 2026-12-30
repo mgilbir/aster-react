@@ -936,6 +936,9 @@ function paintsPattern(p: unknown, defs: SceneDefs[] | undefined): boolean {
   return (def.x1 ?? 0) !== (def.x2 ?? 1) && (def.y1 ?? 0) !== (def.y2 ?? 0)
 }
 
+/** Whether a symbol's shape is the circle: its name, or a shape that is no text or an empty one (vega-scenegraph 5.3.3 `symbols`). */
+const isCircle = (shape: unknown): boolean => typeof shape !== 'string' || shape === '' || shape === 'circle'
+
 /**
  * Build the path of a symbol of `shape` and radius `r` at (x, y), turned by `angle` degrees, at full precision, as vega's canvas draws a
  * symbol: a circle as one full-turn arc about the item's origin (the same curve as two half turns, rasterized a pixel or two
@@ -943,7 +946,7 @@ function paintsPattern(p: unknown, defs: SceneDefs[] | undefined): boolean {
  * shape is built in the item's frame, and a circle of no radius is its segments' lone point. `plain`: neither paint is a gradient.
  */
 function traceSymbol(ctx: CanvasLike, shape: string | undefined, r: number, x: number, y: number, angle: number, inFrame?: boolean, plain?: boolean, inverse?: boolean): PathSeg[] {
-  const arc = (shape == null || shape === 'circle') && (r > 0 || !inFrame)
+  const arc = isCircle(shape) && (r > 0 || !inFrame)
   // (an arc-drawn circle's segments are read only for a gradient's box)
   const segs = arc && plain ? NO_SEGS : symbolSegs(shape, r)
   if (arc) buildInItemFrame(ctx, x, y, angle, 1, 1, r, inverse)
@@ -1234,7 +1237,7 @@ function renderSymbolRuns(items: SceneItem[], ctx: CanvasLike, defs: SceneDefs[]
   const paintAsOne = (its: readonly SceneItem[], from = 0, to = its.length): void => {
     const first = its[from]!
     const shape0 = (first as Record<string, unknown>).shape as string | undefined
-    const closed = shape0 != null && shape0 !== 'circle' && symbolSegs(shape0, radiusOfSize(first)).some((sg) => sg.cmd === 'Z')
+    const closed = !isCircle(shape0) && symbolSegs(shape0, radiusOfSize(first)).some((sg) => sg.cmd === 'Z')
     const whole = closed ? runPath(ctx) : null
     if (whole !== null) {
       for (let k = from; k < to; k++) {
@@ -1253,7 +1256,7 @@ function renderSymbolRuns(items: SceneItem[], ctx: CanvasLike, defs: SceneDefs[]
       const y = it.y || 0
       const r = radiusOfSize(it)
       const shape = (it as Record<string, unknown>).shape as string | undefined
-      if (shape == null || shape === 'circle') {
+      if (isCircle(shape)) {
         ctx.moveTo(x + r, y)
         ctx.arc(x, y, r, 0, 2 * Math.PI, false)
       } else {
@@ -1376,7 +1379,8 @@ function renderMark(type: string, group: SceneGroup, ctx: CanvasLike, scene: Sce
       // a path mark's text, as far as it reads, drawn as vega draws it (path-data.ts `renderSvgPath`): scaled by (scaleX||1,
       // scaleY||1) and moved to the item in the replay's numbers, or, turned, at the origin of the item's turned frame
       for (const it of paintOrder(group.items ?? [])) {
-        if (!it.path) continue
+        // (a path that is no text has no commands: it has no bounds, so vega's canvas, which draws what meets the view, skips it)
+        if (!it.path || typeof it.path !== 'string') continue
         const rec = it as Record<string, unknown>
         const angle = (rec.angle as number) || 0
         const sx = (rec.scaleX as number) || 1

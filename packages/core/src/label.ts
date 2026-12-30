@@ -256,6 +256,14 @@ function spotsOf(offsets: unknown[], anchors: string[]): Spot[] {
 const ALIGN = ['right', 'center', 'left']
 const BASELINE = ['bottom', 'middle', 'top']
 
+/** The width and height of the box around a text of that size turned by `angle` degrees. */
+function rotatedSize(width: number, height: number, angle: number): [number, number] {
+  const radians = (angle * Math.PI) / 180
+  const sin = Math.abs(Math.sin(radians))
+  const cos = Math.abs(Math.cos(radians))
+  return [width * cos + height * sin, width * sin + height * cos]
+}
+
 /** Put a label beside (or inside) its mark: the first spot where it fits, taking the cells it covers. */
 function placeBeside(field: Field, spots: Spot[], width: number, height: number): (label: Label) => boolean {
   const { cells, occupied, outlines } = field
@@ -264,11 +272,14 @@ function placeBeside(field: Field, spots: Spot[], width: number, height: number)
 
   return (label) => {
     const box = label.box
-    const textHeight = label.item.fontSize as number
+    const angle = (label.item.angle as number) % 360 || 0
     // a mark that is outside the view has no label
     if (box[2]! < 0 || box[5]! < 0 || box[0]! > width || box[3]! > height) return false
 
+    // (a rotated label is tested as the box around the rotated text: vega-label 2.1.5)
+    let textHeight = label.item.fontSize as number
     let textWidth = label.width ?? 0
+    if (angle) [textWidth, textHeight] = rotatedSize(label.width ?? itemTextWidth(label.item, label.item.text as string), textHeight, angle)
     for (const { dx, dy, offset, inside, diagonal, side } of spots) {
       let left = box[1 + dx]! + offset * dx * diagonal
       const middle = box[4 + dy]! + (side * textHeight * dy) / 2 + offset * dy * diagonal
@@ -277,7 +288,7 @@ function placeBeside(field: Field, spots: Spot[], width: number, height: number)
       const row1 = cells.at(top)
       const row2 = cells.at(bottom)
 
-      if (!textWidth) {
+      if (!angle && !textWidth) {
         // a first look with the width of one cell spares measuring the text where even that does not fit
         const col = cells.at(left)
         if (!fits(col, col, row1, row2, inside)) continue
@@ -291,11 +302,21 @@ function placeBeside(field: Field, spots: Spot[], width: number, height: number)
       const col2 = cells.at(right)
       if (!fits(col1, col2, row1, row2, inside)) continue
 
-      label.x = !dx ? centre : dx * side < 0 ? right : left
-      label.y = !dy ? middle : dy * side < 0 ? bottom : top
-      label.align = ALIGN[dx * side + 1]
-      label.baseline = BASELINE[dy * side + 1]
+      if (angle) {
+        // (turned about its centre, the text keeps the box it was tested as)
+        label.x = centre
+        label.y = middle
+        label.align = 'center'
+        label.baseline = 'middle'
+      } else {
+        label.x = !dx ? centre : dx * side < 0 ? right : left
+        label.y = !dy ? middle : dy * side < 0 ? bottom : top
+        label.align = ALIGN[dx * side + 1]
+        label.baseline = BASELINE[dy * side + 1]
+      }
       occupied.fill(col1, row1, col2, row2)
+      // (a label placed inside a mark is tested against the outlines: those cells are taken there too, vega-label 2.1.4)
+      outlines?.fill(col1, row1, col2, row2)
       return true
     }
     return false
@@ -543,19 +564,21 @@ function layOut(items: Rec[], p: Params): Label[] {
   const inArea = groupMark === 'area'
   const readBox = boxReader(marktype, groupMark, lineAnchor, markIndex)
 
-  // an unbounded padding is as much as the biggest label (and offset) can reach
+  // an unbounded padding is as much as the biggest label (its box once rotated, but in an area) and offset can reach
   const unbounded = p.padding === null || p.padding === Infinity
-  let widest = -1
-  let tallest = -1
+  let extent = 0
   const labels: Label[] = items.map((item) => {
     const width = unbounded ? itemTextWidth(item, item.text as string) : undefined
     if (unbounded) {
-      widest = Math.max(widest, width!)
-      tallest = Math.max(tallest, item.fontSize as number)
+      const angle = inArea ? 0 : (item.angle as number) % 360 || 0
+      const [w, h] = angle ? rotatedSize(width!, item.fontSize as number, angle) : [width!, item.fontSize as number]
+      extent = Math.max(extent, w, h)
     }
-    return { item, opacity: 0, x: undefined, y: undefined, align: undefined, baseline: undefined, box: readBox(item), width }
+    const box = readBox(item)
+    // (a label that cannot be placed stays at its mark's centre, so its hidden text adds no bounds at the group's origin: vega-label 2.1.4)
+    return { item, opacity: 0, x: box[1], y: box[4], align: 'center', baseline: 'middle', box, width }
   })
-  const padding = unbounded ? Math.max(widest, tallest) + greatest(offset as number[]) : p.padding!
+  const padding = unbounded ? extent + greatest(offset as number[]) : p.padding!
   const cells = new Cells(size[0], size[1], padding)
 
   let field: Field | undefined

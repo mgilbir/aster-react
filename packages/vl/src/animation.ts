@@ -81,21 +81,12 @@ export function animationSignals(selectionName: string, scaleName: string): Obj[
 }
 
 /**
- * point.ts `signals` of a timer selection: the tuple of the frame the clock is at. A selection over no field is one over the row
- * identifier (the datum the clock has none of), as `signals` writes it before it looks at the timer.
+ * point.ts `signals` of a timer selection: the tuple of the frame the clock is at, an `update` (vega-lite 6.5) so that the first
+ * render has a frame, before any tick. (A timer over the row identifier, or over no field, is refused: selection-signals.ts.)
  */
-export function animationTupleSignal(selectionName: string, unitName: string, rowId = false, datum = 'datum'): Obj {
+export function animationTupleSignal(selectionName: string, unitName: string): Obj {
   const tuple = `${selectionName}_tuple`
-  return {
-    name: tuple,
-    on: [{
-      events: [{ signal: 'eased_anim_clock' }, { signal: 'anim_value' }],
-      update: rowId
-        ? `{unit: ${unitName}, _vgsid_: ${datum}["_vgsid_"]}`
-        : `{unit: ${unitName}, fields: ${tuple}_fields, values: [anim_value ? anim_value : min_extent]}`,
-      force: true,
-    }],
-  }
+  return { name: tuple, update: `{unit: ${unitName}, fields: ${tuple}_fields, values: [anim_value ? anim_value : min_extent]}` }
 }
 
 /** The `time` scale's range: one step per frame (vega-lite scale/range.ts, TIME). */

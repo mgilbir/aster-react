@@ -19,7 +19,7 @@
  * for the point indexing, the sink interface shared by the SVG writer and the tests' recorders.
  *
  * Provenance. The curve arithmetic (B-spline, cardinal, Catmull-Rom, Steffen monotone, natural-spline control
- * points, step) and the path text follow the algorithms of d3-shape 3.2.0 and d3-path 3.1.0 (ISC, Mike Bostock),
+ * points, step) and the path text follow the algorithms of d3-shape 3.2.1 and d3-path 3.1.1 (ISC, Mike Bostock),
  * which Vega's renderers use; their notices are in THIRD_PARTY_NOTICES.md. The code is an independent
  * implementation checked against those libraries by the differentials in
  * `conformance/scripts/differential-d3-shape*.test.mts`.
@@ -154,8 +154,9 @@ export class ArcPathWriter {
   /**
    * A circular arc about (x, y) from angle a0 to a1, clockwise unless `ccw`, joined to the current point by a
    * line when it does not start there (and starting the path when there is none). A sweep the wrong way round
-   * is taken the long way; a full turn is drawn as two half arcs; no radius, or a sweep under a millionth of a
-   * radian, draws nothing but that join. A negative radius is an error.
+   * is taken the long way; a full turn is drawn as two half arcs, and so is half a turn or more whose ends round to
+   * one point; no radius, or a sweep under a millionth of a radian, draws nothing but that join. A negative radius
+   * is an error.
    */
   arc(x: number, y: number, radius: number, a0: number, a1: number, ccw = false): void {
     if (radius < 0) throw new Error(`negative radius: ${radius}`)
@@ -179,6 +180,13 @@ export class ArcPathWriter {
     } else if (sweep > ARC_EPSILON) {
       const ex = x + radius * Math.cos(a1)
       const ey = y + radius * Math.sin(a1)
+      // half a turn or more whose ends are one point once rounded is no arc in SVG (it omits an arc between coincident points):
+      // two arcs of half the sweep each, the first to the point at the start angle plus that half (d3-path 3.1.1)
+      if (sweep >= Math.PI && this.round(x0) === this.round(ex) && this.round(y0) === this.round(ey)) {
+        sweep /= 2
+        const mid = a0 + sweep
+        this.putArc(r, sweep >= Math.PI ? 1 : 0, side, this.round(x + radius * Math.cos(mid)), this.round(y + radius * Math.sin(mid)))
+      }
       this.putArc(r, sweep >= Math.PI ? 1 : 0, side, this.round(ex), this.round(ey))
       this.cx = ex
       this.cy = ey

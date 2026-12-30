@@ -1,7 +1,7 @@
 {
   "suites": {
     "localeFormat": {
-      "oracle": "vega-format@2.1.2",
+      "oracle": "vega-format@2.1.5",
       "kind": "apply1",
       "tz": "UTC",
       "cases": [
@@ -400,7 +400,7 @@
       ]
     },
     "localeFormatFloat": {
-      "oracle": "vega-format@2.1.2",
+      "oracle": "vega-format@2.1.5",
       "kind": "apply1",
       "tz": "UTC",
       "cases": [
@@ -617,7 +617,7 @@
       ]
     },
     "localeFormatSpan": {
-      "oracle": "vega-format@2.1.2",
+      "oracle": "vega-format@2.1.5",
       "kind": "apply1",
       "tz": "UTC",
       "cases": [
@@ -1374,7 +1374,7 @@
       ]
     },
     "localeTimeFormat": {
-      "oracle": "vega-format@2.1.2",
+      "oracle": "vega-format@2.1.5",
       "kind": "apply1",
       "tz": "America/New_York",
       "cases": [
@@ -8518,7 +8518,7 @@
       ]
     },
     "localeUtcFormat": {
-      "oracle": "vega-format@2.1.2",
+      "oracle": "vega-format@2.1.5",
       "kind": "apply1",
       "tz": "UTC",
       "cases": [
@@ -11451,7 +11451,7 @@
       ]
     },
     "localeTimeParse": {
-      "oracle": "vega-format@2.1.2",
+      "oracle": "vega-format@2.1.5",
       "kind": "fn",
       "tz": "America/New_York",
       "cases": [
@@ -11749,7 +11749,7 @@
       ]
     },
     "localeUtcParse": {
-      "oracle": "vega-format@2.1.2",
+      "oracle": "vega-format@2.1.5",
       "kind": "fn",
       "tz": "UTC",
       "cases": [

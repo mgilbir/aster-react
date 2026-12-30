@@ -31,6 +31,7 @@ import { orientationOf, type Position } from './orient.js'
 import { nonPositionScaleType } from './scaletype.js'
 import { scalePropApplies, scaleTypeFits, zeroByDefault } from './scaleprops.js'
 import { isTimerSelection, selectionExtent } from './selection.js'
+import { canonicalJson } from './selection-model.js'
 import { ASSEMBLED_FROM, GEO_POSITION_CHANNELS, assembleProjection, finalProjectionName, geoDataTransforms, geoshapeTransform, hasProjection, mergeLayerProjections, parseUnitProjection, renameComponentSignals, type GeoUnit, type ProjectionComponent, type UnitGeo } from './geo.js'
 import { scaleConfigOf, discreteStep, viewDiscreteStep, viewContinuousSize, viewDiscreteSize, sizeRange, countRange, discreteCount, usesUnaggregatedDomain, type ScaleCfg } from './scaleconfig.js'
 import { getTimeUnitParts, normalizeTimeUnit, timeUnitFieldName, timeUnitTransform, type NormalTimeUnit } from './timeunit.js'
@@ -91,6 +92,8 @@ export interface FieldDef {
   datumOnly?: boolean
   /** argmax/argmin aggregates: the arg field's flat key and the value path read from the winning row. */
   argAgg?: { op: 'argmax' | 'argmin'; arg: string; argSource: string; valuePath: string }
+  /** the parameter of a parameterized aggregate (`{exponential: 0.5}`: vega's `aggregate_params`, vega-lite 6.5) */
+  aggParam?: number
   bin?: boolean | Record<string, unknown>
   /** normalized bin params (maxbins default applied) when `bin` is set */
   binParams?: BinParams
@@ -580,6 +583,15 @@ function exprRefsToSignals(node: unknown): unknown {
     // (a signal's `value` is a literal, whatever it holds: a parameter's `value: {expr: "x"}` is that object, as in vega-lite (C442))
     else if (k === 'signals' && Array.isArray(v)) out[k] = v.map((sg) => (isObject(sg) ? signalDefinition(sg) : exprRefsToSignals(sg)))
     else if (k === 'values' || (keepFields && k === 'fields')) out[k] = plainCopy(v)
+    // (a list in a domain's union is rows of literal values, as vega-lite writes them: a datum `{expr}` there is a row, not a signal --
+    // which vega 6.4 would evaluate)
+    else if (k === 'domain' && isObject(v) && Array.isArray(v.fields)) {
+      out[k] = { ...(exprRefsToSignals({ ...v, fields: [] }) as Record<string, unknown>), fields: v.fields.map((f) => (Array.isArray(f) ? plainCopy(f) : exprRefsToSignals(f))) }
+    }
+    // (a group mark's sort field that is an expression is one over the item, vega-parser compareRef: a crossed facet's lookup sort)
+    else if (k === 'sort' && node.type === 'group' && isObject(v) && Array.isArray(v.field)) {
+      out[k] = { ...(exprRefsToSignals({ ...v, field: [] }) as Record<string, unknown>), field: v.field.map((f) => (isObject(f) && typeof f.expr === 'string' ? plainCopy(f) : exprRefsToSignals(f))) }
+    }
     else if (k === 'value' && isObject(v) && !isLiteralValue(v) && Object.keys(v).length === 1 && typeof v.expr === 'string') out.signal = v.expr
     else if (k === '__proto__') setOwn(out, k, exprRefsToSignals(v))
     else out[k] = exprRefsToSignals(v)
@@ -815,7 +827,8 @@ function containerSizing(spec: VLSpec, w: { container?: boolean }, h: { containe
   const fit = { type: w.container && h.container ? 'fit' : w.container ? 'fit-x' : 'fit-y', contains: 'padding' }
   const signal = (name: string, i: number): Record<string, unknown> => {
     const expr = `isFinite(containerSize()[${i}]) ? containerSize()[${i}] : 300`
-    return { name, init: expr, on: [{ update: expr, events: 'window:resize' }] }
+    // (re-read when the window resizes, and when the container does: vega-lite 6.5, vega 6.4's `container:resize`)
+    return { name, init: expr, on: [{ update: expr, events: 'window:resize' }, { update: expr, events: 'container:resize' }] }
   }
   return {
     autosize: { ...fit, ...(typeof user === 'string' ? { type: user } : isObject(user) ? user : {}) },
@@ -1440,12 +1453,12 @@ function compileLayered(spec: VLSpec, ctx: CompileCtx): VLSpec {
       }
       const fieldsOf = (i: number): FieldDef[] => parsed[i]!.fields.filter((f) => f.channel === ch).map(retitled)
       const base = parsed[group.leaves[0]!]!
-      const built = buildAxes(fieldsOf(group.leaves[0]!), axisMark(base.markRaw, base.mark), scales as ScaleSpec[], scaleName, gridScaleName, userConfig)
+      const built = buildAxes(fieldsOf(group.leaves[0]!), axisMark(base.markRaw, base.mark), scales as ScaleSpec[], scaleName, gridScaleName, userConfig, rangedOffsets(undefined, base.fields, base.mark))
       // axis/parse.ts mergeAxisComponent: what the first layer's axis lacks (a time unit's format and tick step, say) comes from the
       // other layers that share it
       for (const i of group.leaves.slice(1)) {
         const o = parsed[i]!
-        for (const a2 of buildAxes(fieldsOf(i), axisMark(o.markRaw, o.mark), scales as ScaleSpec[], scaleName, gridScaleName, userConfig)) {
+        for (const a2 of buildAxes(fieldsOf(i), axisMark(o.markRaw, o.mark), scales as ScaleSpec[], scaleName, gridScaleName, userConfig, rangedOffsets(undefined, o.fields, o.mark))) {
           const a1 = built.find((a) => a.grid === a2.grid && a.orient === a2.orient)
           // (the label align and baseline follow the label angle: an axis that settled its angle settled them too - a null align is a value
           // there, not a missing one - so another layer's, computed from its own angle, does not fill them in)
@@ -2005,7 +2018,7 @@ function mergeLayerScales(perLayer: ScaleSpec[][]): ScaleSpec[] {
       merged.domain = {
         ...(sameData
           ? { data: refs[0]!.data, fields: refs.map((e) => e.field) }
-          : { fields: entries }),
+          : { fields: entries.map(unionDomainField) }),
         ...(sort !== undefined ? { sort } : {}),
       }
     }
@@ -2499,12 +2512,26 @@ function compileFacetedView(spec: VLSpec, ctx: CompileCtx, nested = ''): VLSpec 
   // aggregates, those rows are not the ones it outputs, so the cells facet the data it derives from and re-derive it inside.
   const sortsByAggregate = [rowDef, colDef, wrapDef].some((d) => isObject(d?.sort) && !Array.isArray(d!.sort))
   const unitPipelineDs = innerData.find((d) => d.name === unitMarksData)
-  // (a crossed facet pre-computes its sort field with a joinaggregate on the pipeline's own data, which its aggregate then drops)
-  // The raw table is separate only when the view asks for it (a scale domain sorted by an aggregate reads it: the pipeline is then two
-  // datasets, the raw one and the aggregated one). Otherwise vega-lite merges the whole pipeline into the facet's data, and a sort field the
-  // aggregate drops is missing from the rows the sort aggregates (trellis_area_seattle: every key is undefined, the cells keep their order).
+  // vega-lite 6.5 (data/subtree.ts canMoveFacetBelow, data/facet.ts canMoveBelowAggregate): a facet sorted by a field, or by a list over a
+  // binned field, stays above the view's aggregate -- the sort aggregates the rows the aggregate would drop its field from (#9920). The
+  // pipeline merged into one dataset is split there: the rows before the aggregate are the facet's, the aggregate and what follows it run
+  // in each cell over the cell's rows (and, over every row, for the scales, as before).
+  const staysAboveAggregate = sortsByAggregate || [rowDef, colDef, wrapDef].some((d) => Array.isArray(d?.sort) && (isObject(d!.bin) || d!.bin === true))
+  if (staysAboveAggregate && !innerOwnData && !innerIsFacet && !layeredInner && unitPipelineDs !== undefined && typeof unitPipelineDs.source === 'string'
+    && innerData.find((d) => d.name === unitPipelineDs.source)?.source === undefined) {
+    const ts = (unitPipelineDs.transform as Record<string, unknown>[] | undefined) ?? []
+    const k = ts.findIndex((t) => t.type === 'aggregate')
+    if (k > 0) {
+      const rawName = ctx.fresh(`${unitMarksData}_rows`)
+      innerData.splice(innerData.indexOf(unitPipelineDs), 0, { name: rawName, source: unitPipelineDs.source, transform: ts.slice(0, k) })
+      unitPipelineDs.source = rawName
+      unitPipelineDs.transform = ts.slice(k)
+    }
+  }
+  // The facet reads the rows before the aggregate (split above, or a raw table the view has of its own: a scale domain sorted by an
+  // aggregate reads it, the pipeline is then two datasets, the raw one and the aggregated one).
   const rawFacet = !innerOwnData && !innerIsFacet && !layeredInner && typeof unitPipelineDs?.source === 'string' && (nested !== '' || PRE_FILTER_UNITS.has(inner) || (
-    sortsByAggregate && !(rowDef && colDef)
+    staysAboveAggregate
     && innerData.some((d) => d.name === unitPipelineDs.source)
     // (a pipeline merged into the one dataset that reads the data source, with a calculate or a facet field to make, has no raw table: the
     // facet reads that dataset, whose rows carry what the sort and the cells group by - trellis_area_seattle)
@@ -2598,7 +2625,12 @@ function compileFacetedView(spec: VLSpec, ctx: CompileCtx, nested = ''): VLSpec 
 
   // facet sorts (compile/facet.ts assembleFacet / facetSortFields, data/facet.ts, joinaggregatefacet.ts, calculate.ts): a sort by an
   // aggregate of another field (`{op, field}`) or by a list of values orders the cells and their headers by a field the facet derives
-  interface FacetSortInfo { cellField: string; domainFields: string[]; domainOps: string[]; domainAs: string[]; facetAgg?: { field: string; op: string; as: string }; headerField: string }
+  interface FacetSortInfo { cellField: string; domainFields: string[]; domainOps: string[]; domainAs: string[]; facetAgg?: { field: string; op: string; as: string }; headerField: string; lookup?: true }
+  // (vega-lite 6.5, data/facet.ts isCrossedFacetWithCustomSort: a row x column facet with a channel sorted by a field or a list sorts its
+  // cells by a lookup of each cell's value in that channel's header domain, where the sort value is: the cells of the cross that hold no
+  // rows sort as the headers do; the facet no longer pre-computes the sort field over the rows)
+  const isCustomSort = (def: Record<string, unknown> | undefined): boolean => !!def && def.sort !== undefined && def.sort !== null && typeof def.sort !== 'string'
+  const crossedCustomSort = !!rowFd && !!colFd && (isCustomSort(rowDef) || isCustomSort(colDef))
   const facetSortOf = (def: Record<string, unknown> | undefined, field: string | undefined, channel: 'row' | 'column' | 'facet'): FacetSortInfo | undefined => {
     const sort = def?.sort
     if (!field || sort === undefined || sort === null || typeof sort === 'string') return undefined
@@ -2618,6 +2650,7 @@ function compileFacetedView(spec: VLSpec, ctx: CompileCtx, nested = ''): VLSpec 
         : `datum[${JSON.stringify(field)}]===${JSON.stringify(v)}`
       const expr = `${(sort as unknown[]).map((v, i) => `${equals(v)} ? ${i}`).join(' : ')} : ${sort.length}`
       addToBase({ type: 'formula', expr, as: idx })
+      if (crossedCustomSort) return { cellField: idx, domainFields: [idx], domainOps: ['max'], domainAs: [idx], headerField: idx, lookup: true }
       return { cellField: idx, domainFields: [idx], domainOps: ['max'], domainAs: [idx], facetAgg: { field: idx, op: 'max', as: idx }, headerField: idx }
     }
     if (isObject(sort)) {
@@ -2628,11 +2661,7 @@ function compileFacetedView(spec: VLSpec, ctx: CompileCtx, nested = ''): VLSpec 
       const named = sort.op !== undefined
       const out = sf === null ? genName(op, `by_${field}`) : named ? genName(`${op}_${sf}`, `by_${field}`) : genName(sf, `by_${field}`)
       const domainAs = sf === null ? op : named ? genName(op, sf) : sf
-      if (rowFd && colFd) {
-        // a crossed facet pre-calculates the sort field per channel value, and the cells take its max
-        addToBase({ type: 'joinaggregate', as: [out], ops: [op], fields: [sf], groupby: [field] })
-        return { cellField: out, domainFields: [sf], domainOps: [op], domainAs: [domainAs], facetAgg: { field: out, op: 'max', as: out }, headerField: domainAs }
-      }
+      if (crossedCustomSort) return { cellField: out, domainFields: [sf], domainOps: [op], domainAs: [domainAs], headerField: domainAs, lookup: true }
       return { cellField: out, domainFields: [sf], domainOps: [op], domainAs: [domainAs], facetAgg: { field: sf, op, as: out }, headerField: domainAs }
     }
     return undefined
@@ -2851,6 +2880,19 @@ function compileFacetedView(spec: VLSpec, ctx: CompileCtx, nested = ''): VLSpec 
   const facetGroupby = [...colsOf(rowFd, rowField), ...colsOf(colFd, colField), ...colsOf(wrapFd, wrapField)]
   const facetSortFields = [rowField, colField, wrapField].filter(Boolean) as string[]
   const datumRef = (f: string): string => `datum[${JSON.stringify(f)}]`
+  // (data/facet.ts facetLookupKeyExpr / facetLookupKeyFieldName, compile/facet.ts crossedFacetLookupSortExpr: a cell's value (both ends of a
+  // binned one) as one text, each part its length and itself, so that no two values make one key; a missing value is `-1:`)
+  const lookupDomainName = (ch: 'row' | 'column'): string => childModelName(facetModelName, `${ch}_lookup_domain`)
+  const lookupKeyField = (ch: 'row' | 'column'): string => childModelName(facetModelName, `${ch}_facet_key`)
+  const facetLookupKey = (fd: FieldDef, f: string, datum: string): string => `join([${colsOf(fd, f).map((c) => {
+    const ref = `${datum}[${JSON.stringify(c)}]`
+    return `isValid(${ref}) ? length(toString(${ref})) + ':' + toString(${ref}) : '-1:'`
+  }).join(', ')}], '|')`
+  const lookupSortExpr = (ch: 'row' | 'column', fd: FieldDef, f: string, valueField: string): string => {
+    const lookup = `data(${JSON.stringify(lookupDomainName(ch))})`
+    const index = `indexof(pluck(${lookup}, ${JSON.stringify(lookupKeyField(ch))}), ${facetLookupKey(fd, f, 'datum.datum')})`
+    return `${index} >= 0 ? ${lookup}[${index}][${JSON.stringify(valueField)}] : null`
+  }
   const sizeSignalsOut = facetChildSignals
   // (model.getName: a named root view carries its name in front of every name it makes: `trellis_barley_facet_domain`)
   const facetModelName = ctx.modelName || (typeof spec.name === 'string' && spec.name !== '' ? varName(spec.name) : '')
@@ -3102,7 +3144,7 @@ function compileFacetedView(spec: VLSpec, ctx: CompileCtx, nested = ''): VLSpec 
     ...(cellTitle ? { title: cellTitle } : {}),
     ...(innerIsFacet ? {} : { style: cellStyle }),
     from: { facet: facetFrom(facetGroupby) },
-    sort: { field: [rowSort?.cellField ?? rowField, colSort?.cellField ?? colField].filter(Boolean).map((f) => datumRef(f as string)), order: facetSortFields.map((_, i) => (i === 0 && rowField ? rowOrder : colOrder)) },
+    sort: { field: [[rowSort, rowField, rowFd, 'row'] as const, [colSort, colField, colFd, 'column'] as const].filter(([, f]) => f).map(([sort, f, fd, ch]) => (sort?.lookup ? { expr: lookupSortExpr(ch, fd!, f!, sort.headerField) } : datumRef(sort?.cellField ?? f!))), order: facetSortFields.map((_, i) => (i === 0 && rowField ? rowOrder : colOrder)) },
     // (a cell that holds a facet has no size of its own: the inner cells give it one; the columns it lays them out by are counted by the facet)
     ...(innerIsFacet
       ? nestedColField !== undefined ? { encode: { update: { columns: { field: `distinct_${nestedColField}` } } } } : {}
@@ -3145,6 +3187,10 @@ function compileFacetedView(spec: VLSpec, ctx: CompileCtx, nested = ''): VLSpec 
   }
   if (colField) data.push({ name: columnDomainName, source: crossedName ?? baseName, transform: [{ type: 'aggregate', groupby: colsOf(colFd, colField), ...headerAggregate('x', colSort) }] })
   if (rowField) data.push({ name: rowDomainName, source: crossedName ?? baseName, transform: [{ type: 'aggregate', groupby: colsOf(rowFd, rowField), ...headerAggregate('y', rowSort) }] })
+  // (data/facet.ts assembleFacetSortLookupData: the row's, then the column's, each the header domain keyed by the cell value)
+  for (const [ch, sort, fd, f, domain] of [['row', rowSort, rowFd, rowField, rowDomainName], ['column', colSort, colFd, colField, columnDomainName]] as const) {
+    if (sort?.lookup) data.push({ name: lookupDomainName(ch), source: domain, transform: [{ type: 'formula', expr: facetLookupKey(fd!, f!, 'datum'), as: lookupKeyField(ch) }] })
+  }
 
   const out: Record<string, unknown> = {}
   if (spec.$schema) out.$schema = VEGA_SCHEMA
@@ -3989,7 +4035,13 @@ function parseChannel(channel: string, def: unknown): FieldDef | null {
   // read from the winning row (vega-lite: field `argmax_b["a"]`)
   let aggregate: string | undefined
   let argAgg: FieldDef['argAgg']
-  if (isObject(raw.aggregate)) {
+  let aggParam: number | undefined
+  // (aggregate.ts isParameterizedAggregateDef: `{exponential: r}` / `{exponentialb: r}`, the op and its parameter, vega-lite 6.5)
+  const paramOp = isObject(raw.aggregate) ? (['exponential', 'exponentialb'] as const).find((k) => k in (raw.aggregate as unknown as object)) : undefined
+  if (paramOp !== undefined) {
+    aggregate = paramOp
+    aggParam = (raw.aggregate as unknown as Record<string, number>)[paramOp]
+  } else if (isObject(raw.aggregate)) {
     const op = 'argmax' in raw.aggregate ? 'argmax' : 'argmin'
     const argSource = String((raw.aggregate as Record<string, unknown>)[op])
     aggregate = op
@@ -4008,6 +4060,7 @@ function parseChannel(channel: string, def: unknown): FieldDef | null {
     type,
     aggregate,
     ...(argAgg ? { argAgg } : {}),
+    ...(aggParam !== undefined ? { aggParam } : {}),
     bin,
     ...(bin ? { binParams: normalizeBin(bin, autoMaxBins(channel)) } : {}),
     ...(tu ? { timeUnit: tu.unit, tu } : {}),
@@ -4054,8 +4107,9 @@ function datumExpr(datum: unknown): string {
 
 /** scale/domain.ts convertDomainIfItIsDateTime for a datum: the domain a datum alone gives its scale. */
 function datumDomain(def: FieldDef): unknown {
-  // (mapDomainToDataSignal: a time is a signal that gives the domain as a one-row data set)
-  if (def.type === 'temporal' || def.timeUnit) return { signal: `{data: ${domainValueExpr(def.datum, def.type, def.timeUnit)}}` }
+  // (mapDomainToSignals, vega-lite 6.5: a time is a list of one signal that gives it; `mergeDomains` writes it as a one-row data set
+  // where it is joined to other domains)
+  if (def.type === 'temporal' || def.timeUnit) return [{ signal: domainValueExpr(def.datum, def.type, def.timeUnit) }]
   return [def.datum]
 }
 
@@ -4226,12 +4280,7 @@ function pathGroupingKeys(spec: VLSpec, fields: FieldDef[], mark: string): strin
   for (const ch of Object.keys(enc)) {
     const defs = fields.filter((f) => f.channel === ch && !f.datumOnly && f.field)
     switch (ch) {
-      case 'xOffset': case 'yOffset': {
-        const offsetDef = defs[0]
-        const mainDef = fields.find((f) => f.channel === (ch === 'xOffset' ? 'x' : 'y') && !f.datumOnly)
-        if (offsetDef && mainDef && !mainDef.aggregate && !offsetDef.aggregate && aggFieldName(mainDef) !== aggFieldName(offsetDef)) add(aggFieldName(mainDef))
-        break
-      }
+      // (an offset groups nothing: vega-lite 6.5 no longer splits a line or an area by the field an offset is beside)
       // (a field of a condition is not a field definition of these channels: it groups nothing)
       case 'order':
         if (mark === 'line' || mark === 'trail') break
@@ -5131,8 +5180,9 @@ function buildData(spec: VLSpec, allFields: FieldDef[], mark: string, orient: st
       out.push({ type: 'formula', expr: `isValid(datum[${start}]) && isFinite(+datum[${start}]) ? ${dimDef!.bandPosition ?? 0.5}*datum[${start}]+${1 - (dimDef!.bandPosition ?? 0.5)}*datum[${end}] : datum[${start}]`, as: binMidName(dimDef!) })
     }
     const stackDim = midDim ? binMidName(dimDef!) : dimField
+    const pathMark = mark === 'area' || mark === 'line' || mark === 'trail'
     // (stack.ts: a path mark's stack is imputed over its dimension, discrete or continuous)
-    if ((mark === 'area' || mark === 'line' || mark === 'trail') && stackDim !== undefined && stackDim !== stackField) {
+    if (pathMark && stackDim !== undefined && stackDim !== stackField) {
       out.push({
         type: 'impute',
         field: stackField,
@@ -5142,11 +5192,24 @@ function buildData(spec: VLSpec, allFields: FieldDef[], mark: string, orient: st
         value: 0,
       })
     }
+    // (stack.ts: an offset beside the dimension groups the stack too; a path mark's stack is imputed over it as well, a binned one read by its
+    // middle -- what vega-lite 6.5 draws an area beside an offset by, since it no longer splits the area by the dimension)
+    const offsetKeys = fields.filter((f) => f.channel === (dimensionChannel === 'x' ? 'xOffset' : 'yOffset')).map((f) => {
+      if (!pathMark || !f.bin || isPrebinned(f) || f.binParams === undefined) return aggFieldName(f)
+      const bn = binNames(f.binParams, f.field)
+      out.push({ type: 'formula', expr: `isValid(datum[${JSON.stringify(bn.start)}]) && isFinite(+datum[${JSON.stringify(bn.start)}]) ? ${f.bandPosition ?? 0.5}*datum[${JSON.stringify(bn.start)}]+${1 - (f.bandPosition ?? 0.5)}*datum[${JSON.stringify(bn.end)}] : datum[${JSON.stringify(bn.start)}]`, as: binMidName(f) })
+      return binMidName(f)
+    })
+    if (pathMark) {
+      for (const key of offsetKeys) {
+        if (key !== stackField && key !== stackDim) out.push({ type: 'impute', field: stackField, groupby: seriesFields.map((f) => aggFieldName(f)), key, method: 'value', value: 0 })
+      }
+    }
     out.push({
       type: 'stack',
       // (stack.ts: the stacked field is not a group of its own - a dimension or an offset that reads it stacks as one group)
       // (stack.ts: a binned dimension is grouped by both ends of its bin)
-      groupby: [stackDim, ...(dimDef !== undefined && dimDef.bin && !midDim && !isPrebinned(dimDef) && dimDef.binParams !== undefined ? [binNames(dimDef.binParams, dimDef.field).end] : []), ...fields.filter((f) => f.channel === (dimensionChannel === 'x' ? 'xOffset' : 'yOffset')).map((f) => aggFieldName(f))].filter((g) => g && g !== stackField),
+      groupby: [stackDim, ...(dimDef !== undefined && dimDef.bin && !midDim && !isPrebinned(dimDef) && dimDef.binParams !== undefined ? [binNames(dimDef.binParams, dimDef.field).end] : []), ...offsetKeys].filter((g) => g && g !== stackField),
       field: stackField,
       sort: stackSortParams(fields, seriesFields, measureChannel, specEncodingOf(spec)),
       as: [`${stackField}_start`, `${stackField}_end`],
@@ -5197,7 +5260,7 @@ function buildData(spec: VLSpec, allFields: FieldDef[], mark: string, orient: st
           fieldsOut.push({ op: f.argAgg.op, field: f.argAgg.arg, as: argObjName(f) })
           argFlats.push(f)
         } else {
-          fieldsOut.push({ op: f.aggregate, field: f.field, as: aggregateAs(f) })
+          fieldsOut.push({ op: f.aggregate, field: f.field, as: aggregateAs(f), ...(f.aggParam !== undefined ? { param: f.aggParam } : {}) })
           // a scale over the unaggregated domain also needs the raw min and max
           if (SCALE_CHANNELS.includes(f.channel) && usesUnaggregatedDomain(f, scaleCfg)) {
             for (const op of ['min', 'max']) fieldsOut.push({ op, field: f.field, as: genName(op, f.field) })
@@ -5229,7 +5292,9 @@ function buildData(spec: VLSpec, allFields: FieldDef[], mark: string, orient: st
     const measures = fieldsOut.filter((o) => (seenAs.has(o.as) ? false : (seenAs.add(o.as), true)))
     const groupbyUniq = [...new Set(groupby)]
     if (measures.length || groupbyUniq.length) {
-      pipeline.push({ type: 'aggregate', groupby: groupbyUniq, ops: measures.map((o) => o.op), fields: measures.map((o) => o.field ?? null), as: measures.map((o) => o.as) })
+      // (data/aggregate.ts assemble: the parameters of the ops, `null` for an op that takes none, when one takes one)
+      const params = measures.some((o) => o.param !== undefined) ? { aggregate_params: measures.map((o) => (o.param as number | undefined) ?? null) } : {}
+      pipeline.push({ type: 'aggregate', groupby: groupbyUniq, ops: measures.map((o) => o.op), fields: measures.map((o) => o.field ?? null), as: measures.map((o) => o.as), ...params })
       if (ownSelectionId) pipeline.push(identifierTransform())
       pushAll(pipeline, channelImpute)
       if (stackAfterAggregate) pushAll(pipeline, stackTransforms(measure!))
@@ -5674,6 +5739,19 @@ function offsetPaddings(def: FieldDef, type: 'band' | 'point', defaultInner: unk
 }
 
 /**
+ * unit.ts isRangedOffset (vega-lite 6.5): a bar or an area whose position has a quantitative offset and no second position is ranged
+ * along it, from the offset scale's zero to the value, in its position's band (a position with no scale of its own counts as one).
+ */
+function rangedOffset(spec: VLSpec | undefined, fields: FieldDef[], mark: string, ch: 'x' | 'y'): boolean {
+  if (mark !== 'bar' && mark !== 'area') return false
+  if (spec !== undefined ? specEncodingOf(spec)[`${ch}2`] !== undefined : fields.some((f) => f.channel === `${ch}2`)) return false
+  const off = fields.find((f) => f.channel === `${ch}Offset`)
+  if (off === undefined || off.type !== 'quantitative' || off.bin) return false
+  const main = fields.find((f) => f.channel === ch)
+  return main === undefined || ['band', 'point'].includes(positionalScaleType(mark, main))
+}
+
+/**
  * scale/range.ts getOffsetRange: the range of an offset scale. Along a band position scale it is the band's width; with no
  * position scale it is centred on the view; along a continuous position scale with a time unit it is the (padded) duration of
  * one unit on that scale.
@@ -5689,7 +5767,9 @@ function offsetRange(ch: 'xOffset' | 'yOffset', posDef: FieldDef | undefined, sp
   if (positionalScaleType(mark, posDef) === 'point') {
     throw new VLCompileError(`encoding.${pos}.scale.type: a point scale has no band for the ${ch} channel to divide: vega-lite 6.4.3 refuses it ("Cannot use ${ch} scale if ${pos} scale is not discrete") and Vega cannot run the chart it would give; use a band scale`)
   }
-  if (positionalScaleType(mark, posDef) === 'band' || !posDef.tu) return [0, { signal: `bandwidth('${pos}')` }]
+  // (a continuous y offset along a band runs from the band's bottom up, as a y scale does: vega-lite 6.5)
+  if (positionalScaleType(mark, posDef) === 'band') return ch === 'yOffset' && continuous ? [{ signal: `bandwidth('${pos}')` }, 0] : [0, { signal: `bandwidth('${pos}')` }]
+  if (!posDef.tu) return [0, { signal: `bandwidth('${pos}')` }]
   const wrap = (e: string): string => `scale('${pos}', ${e})`
   const duration = timeUnitMinStepSignal(posDef.tu, wrap)
   if (!duration) return [0, { signal: `bandwidth('${pos}')` }]
@@ -6132,7 +6212,8 @@ function buildScalesOf(spec: VLSpec, fieldsIn: FieldDef[], mark: string, orient:
         forwardScaleProps(scales[scales.length - 1]!, offDef, ch, paddingsDone)
       } else {
         // a continuous offset spans the band (or the unit of time) of its position
-        scales.push(numericScale(ch, offDef, offsetRange(ch, dimDef, spec, mark, dc.cfg.bandWithNestedOffsetPaddingInner, true), false))
+        // (properties.ts zero, vega-lite 6.5: the offset of a ranged mark starts at zero, a baseline every mark of the band shares)
+        scales.push(numericScale(ch, offDef, offsetRange(ch, dimDef, spec, mark, dc.cfg.bandWithNestedOffsetPaddingInner, true), rangedOffset(spec, fields, mark, ch === 'xOffset' ? 'x' : 'y')))
       }
     }
   }
@@ -6487,15 +6568,14 @@ function explicitDomainOf(def: FieldDef): unknown | undefined {
 }
 
 /**
- * The emitted form of an explicit domain: an array of a temporal field (or one with a time unit) is a list of
- * `{data: datetime(...)}` signals under `fields`; any other array keeps its values, an `{expr}` becoming a signal;
- * a scalar is passed through.
+ * The emitted form of an explicit domain: an array of a temporal field (or one with a time unit) is a list of `datetime(...)`
+ * signals (vega-lite 6.5); any other array keeps its values, an `{expr}` becoming a signal; a scalar is passed through.
  */
 function explicitDomainValue(explicit: unknown, def: FieldDef): unknown {
   if (!Array.isArray(explicit)) return explicit
   const unit = def.tu?.unit
   if (def.type === 'temporal' || unit !== undefined) {
-    return { fields: explicit.map((v) => ({ signal: `{data: ${domainValueExpr(v, def.type, unit)}}` })) }
+    return explicit.map((v) => ({ signal: domainValueExpr(v, def.type, unit) }))
   }
   return explicit.map((v) => (isObject(v) && typeof v.expr === 'string' ? { signal: v.expr } : v))
 }
@@ -6638,7 +6718,7 @@ const AXIS_PROPERTIES: ReadonlySet<string> = new Set(`aria bandPosition descript
 /** axis/parse.ts propsToAlwaysIncludeConfig: the axis properties vega-lite writes from config.axis (they are not all Vega's config). */
 const ALWAYS_FROM_CONFIG: ReadonlySet<string> = new Set(['grid', 'translate', 'format', 'formatType', 'orient', 'labelExpr', 'tickCount', 'position', 'tickMinStep'])
 
-function buildAxes(fields: FieldDef[], mark: string, scales: ScaleSpec[], scaleName?: string, gridScaleOverride?: string, config?: Record<string, unknown>): Record<string, unknown>[] {
+function buildAxes(fields: FieldDef[], mark: string, scales: ScaleSpec[], scaleName?: string, gridScaleOverride?: string, config?: Record<string, unknown>, ranged: ReadonlySet<string> = NO_RANGED): Record<string, unknown>[] {
   // Vega-lite emits every grid axis before every label axis (paint order:
   // grids under the domain/labels). Emitting per-channel [grid, label] leaves a
   // later channel's grid line above an earlier channel's domain line.
@@ -6895,9 +6975,30 @@ function buildAxes(fields: FieldDef[], mark: string, scales: ScaleSpec[], scaleN
       // (vega-lite writes no `labelExpr` on the Vega axis: the encode above labels the ticks)
       delete labelAxis.labelExpr
     }
+    // (axis/properties.ts defaultBandPosition, vega-lite 6.5: the axis of a ranged offset marks its bands at the marks' baseline - the band's
+    // start along x, its end along y - and labelsPositionSpec puts the labels there too, as Vega leaves them in the middle of the band)
+    if (ranged.has(def.channel)) {
+      const bandPosition = (labelAxis.bandPosition as number | undefined) ?? (def.channel === 'x' ? 0 : 1)
+      labelAxis.bandPosition = bandPosition
+      for (const ax of [labelAxis, ...gridAxes.filter((g) => g.scale === labelAxis.scale && g.orient === labelAxis.orient)]) if (ax.bandPosition === undefined) ax.bandPosition = bandPosition
+      const enc = (labelAxis.encode ?? (labelAxis.encode = {})) as { labels?: { update?: Record<string, unknown> } }
+      const userLabels = enc.labels?.update ?? {}
+      if (bandPosition !== 0.5 && !('x' in userLabels) && !('y' in userLabels)) {
+        enc.labels = { ...(enc.labels ?? {}), update: { [def.channel]: { scale: labelAxis.scale, signal: 'datum.value', band: bandPosition }, ...userLabels } }
+      }
+    }
     labelAxes.push(labelAxis)
   }
   return [...gridAxes, ...labelAxes]
+}
+
+const NO_RANGED: ReadonlySet<string> = new Set()
+
+/** The positions along which a unit's marks are ranged by an offset (`rangedOffset`). */
+function rangedOffsets(spec: VLSpec | undefined, fields: FieldDef[], mark: string): ReadonlySet<string> {
+  const out = new Set<string>()
+  for (const ch of ['x', 'y'] as const) if (rangedOffset(spec, fields, mark, ch)) out.add(ch)
+  return out
 }
 
 /**
@@ -7335,24 +7436,10 @@ function buildMarks(spec: VLSpec, fields: FieldDef[], mark: string, orient: stri
     for (const p of ['strokeWidth', 'strokeDash', 'strokeCap', 'strokeJoin', 'fillOpacity', 'cornerRadius', 'angle', 'cursor', 'blend'] as const) {
       if (markDef?.[p] !== undefined) update[p] = { value: markDef[p] }
     }
-    // bar rounds its ends with a clip (rect's cornerRadius needs no clip);
-    // cornerRadiusEnd rounds the leading edge per orientation
+    // (cornerRadiusEnd is written once the bar's positions are: see `cornerRadiusEnd` below; a bar with no orientation has no end to
+    // round - init.ts initMarkdef drops it)
     const cornerRadiusEnd = markDef?.cornerRadiusEnd ?? cfgType?.cornerRadiusEnd ?? cfgMark?.cornerRadiusEnd
-    // (init.ts initMarkdef: only a bar with an orientation has an end to round - a bar over no measure has none, and drops it - and a
-    // bar ranged along its orientation (x2 of a horizontal one, y2 of a vertical one) rounds every corner by it)
-    const barOrient = cornerRadiusEnd != null && mark === 'bar' ? markOrient(spec, mark, spec.mark, fields) : undefined
-    // (a bar with no orientation has no end to round)
-    if (cornerRadiusEnd != null && mark === 'bar' && barOrient === undefined && isObject(cornerRadiusEnd)) ignoreUnread(cornerRadiusEnd as Record<string, unknown>, 'a bar with no orientation rounds no end')
-    if (barOrient !== undefined) {
-      const enc = specEncodingOf(spec)
-      if ((barOrient === 'horizontal' && enc.x2 != null) || (barOrient === 'vertical' && enc.y2 != null)) {
-        update.cornerRadius = { value: cornerRadiusEnd }
-      } else {
-        const [a, b] = barOrient === 'horizontal' ? ['TopRight', 'BottomRight'] : ['TopLeft', 'TopRight']
-        update[`cornerRadius${a}`] = { value: cornerRadiusEnd }
-        update[`cornerRadius${b}`] = { value: cornerRadiusEnd }
-      }
-    }
+    if (cornerRadiusEnd != null && mark === 'bar' && markOrient(spec, mark, spec.mark, fields) === undefined && isObject(cornerRadiusEnd)) ignoreUnread(cornerRadiusEnd as Record<string, unknown>, 'a bar with no orientation rounds no end')
     if (mark === 'bar') update.ariaRoleDescription = { value: 'bar' }
     const stacked = yDef && isStacked(yDef, mark, orient, fields)
     // channeldef.ts getBandSize: the `size` of the mark def (or of the bar config) is the band's size on a continuous scale too
@@ -7456,7 +7543,9 @@ function buildMarks(spec: VLSpec, fields: FieldDef[], mark: string, orient: stri
             if (xOffsetPresent) {
               update.x = { scale: 'x', field: aggFieldName(xDef), offset: { scale: 'xOffset', field: aggFieldName(fieldOn(fields, 'xOffset')!) } }
             }
-            update.width = xOffsetContinuous ? { value: C.defaultStep } : { signal: `max(0.25, bandwidth('${xOffsetPresent && !xOffsetDefM!.noScale ? 'xOffset' : 'x'}'))` }
+            // (a ranged offset spans from the offset's zero to its value: position-rect.ts rangePosition, vega-lite 6.5)
+            if (mark === 'bar' && rangedOffset(spec, fields, mark, 'x')) update.x2 = { scale: 'x', field: aggFieldName(xDef), offset: { scale: 'xOffset', value: 0 } }
+            else update.width = xOffsetContinuous ? { value: C.defaultStep } : { signal: `max(0.25, bandwidth('${xOffsetPresent && !xOffsetDefM!.noScale ? 'xOffset' : 'x'}'))` }
           }
         } else {
           if (mark === 'rect' && sc !== 'point') {
@@ -7554,7 +7643,10 @@ function buildMarks(spec: VLSpec, fields: FieldDef[], mark: string, orient: stri
               const ych = yAlignH === 'bottom' ? 'y2' : yAlignH === 'middle' ? 'yc' : 'y'
               update[ych] = { scale: 'y', field: aggFieldName(yDef), offset: { scale: 'yOffset', field: aggFieldName(fieldOn(fields, 'yOffset')!) } }
             }
-            update.height = yOffsetContinuous ? { value: C.defaultStep } : { signal: `max(0.25, bandwidth('${yOffsetPresent && !yOffsetDefM!.noScale ? 'yOffset' : 'y'}'))` }
+            if (mark === 'bar' && rangedOffset(spec, fields, mark, 'y')) {
+              update.y = { scale: 'y', field: aggFieldName(yDef), offset: { scale: 'yOffset', field: aggFieldName(fieldOn(fields, 'yOffset')!) } }
+              update.y2 = { scale: 'y', field: aggFieldName(yDef), offset: { scale: 'yOffset', value: 0 } }
+            } else update.height = yOffsetContinuous ? { value: C.defaultStep } : { signal: `max(0.25, bandwidth('${yOffsetPresent && !yOffsetDefM!.noScale ? 'yOffset' : 'y'}'))` }
           }
         } else {
           if (mark === 'rect' && sc !== 'point') {
@@ -7608,7 +7700,8 @@ function buildMarks(spec: VLSpec, fields: FieldDef[], mark: string, orient: stri
     }
     // position-rect.ts positionAndSize: the band channel of a bar with a relative band size or an offset channel
     // (a rect lays out each of its axes this way, a bar its band one)
-    for (const bandCh of mark === 'bar' ? [orient === 'vertical' ? 'x' : 'y'] as const : mark === 'rect' ? (['x', 'y'] as const).filter((ch) => { const d = ch === 'x' ? xDef : yDef; return d !== undefined && ['band', 'point'].includes(positionalScaleType(mark, d)) }) : []) {
+    // (and, since vega-lite 6.5, either axis of a bar along which the bar is ranged by its offset: rectPosition's ranged-offset case)
+    for (const bandCh of mark === 'bar' ? (['x', 'y'] as const).filter((ch) => ch === (orient === 'vertical' ? 'x' : 'y') || rangedOffset(spec, fields, mark, ch)) : mark === 'rect' ? (['x', 'y'] as const).filter((ch) => { const d = ch === 'x' ? xDef : yDef; return d !== undefined && ['band', 'point'].includes(positionalScaleType(mark, d)) }) : []) {
       const handled = positionAndSizeRefs(bandCh, bandCh === 'x' ? xDef : yDef, spec, mark, fields)
       if (handled) {
         for (const k of [bandCh, `${bandCh}c`, `${bandCh}2`, bandCh === 'x' ? 'width' : 'height']) delete update[k]
@@ -7724,6 +7817,14 @@ function buildMarks(spec: VLSpec, fields: FieldDef[], mark: string, orient: stri
         }
       }
     }
+    // (area.ts, vega-lite 6.5: an area ranged by its offset spans from the offset's zero to its value along that axis, and along that one only)
+    for (const [ch, def] of [['x', xDef], ['y', yDef]] as const) {
+      if (!def || !rangedOffset(spec, fields, mark, ch)) continue
+      // (stacked along the other axis, it is imputed there and drawn as one path: stackTransforms, pathGroupingKeys)
+      update[`${ch}2`] = { scale: ch, field: aggFieldName(def), offset: { scale: `${ch}Offset`, value: 0 } }
+      const other = ch === 'x' ? 'y' : 'x'
+      if (!rangedOffset(spec, fields, mark, other) && fieldDefOn(fields, `${other}2`) === undefined) delete update[`${other}2`]
+    }
     // (a size along the axis the area does not range on is read nowhere: position2orSize is asked for the range's axis only)
     if (isObject(spec.mark)) for (const k of ['width', 'height']) ignore(spec.mark, k, 'an area reads the size of the axis it ranges on only, and only where nothing else ends the range')
     if (areaOrient === 'vertical' && !yDef) update.y2 = { field: { group: 'height' } }
@@ -7731,7 +7832,10 @@ function buildMarks(spec: VLSpec, fields: FieldDef[], mark: string, orient: stri
     // (a position the encoding leaves out is at zero: the left edge, or the bottom)
     if (!xDef) update.x ??= givenOf('x') ?? { value: 0 }
     if (!yDef) update.y ??= givenOf('y') ?? { field: { group: 'height' } }
-    if (xDef && areaOrient === 'horizontal') {
+    // (area.ts, vega-lite 6.5: an area ranged along y by its offset is a range along y only, its x a point)
+    if (xDef && areaOrient === 'horizontal' && rangedOffset(spec, fields, mark, 'y')) {
+      if (isStacked(xDef, mark, orient, fields)) update.x = { scale: 'x', field: `${aggFieldName(xDef)}_end` }
+    } else if (xDef && areaOrient === 'horizontal') {
       // horizontal area: x is the value axis; the baseline runs to the start of
       // the x domain (vega-lite's zeroOrMin rule) unless x2 ranges it, and y2 is not emitted.
       const stackedX = isStacked(xDef, mark, orient, fields)
@@ -8401,6 +8505,24 @@ function buildMarks(spec: VLSpec, fields: FieldDef[], mark: string, orient: stri
       const w = update[k] as { signal?: string } | undefined
       if (w?.signal) w.signal = w.signal.replace(/^max\(0\.25, (.*)\)$/, '$1')
     }
+    // (position-rect.ts rectPosition, vega-lite 6.5: an image with a position but no size and no second position takes its own size, which
+    // Vega knows only once the image is loaded: it is placed at the point, in the middle of a band, by its `align` / `baseline` - the mark
+    // def's, the config's, else centred)
+    const enc = specEncodingOf(spec)
+    for (const [ch, ch2, sizeCh, alignCh, centre] of [['x', 'x2', 'width', 'align', 'center'], ['y', 'y2', 'height', 'baseline', 'middle']] as const) {
+      const hasSize = enc[sizeCh] ?? enc.size ?? getMarkPropOrConfig(spec, mark, 'size', sizeCh)
+      // (`!hasSizeDef`: a size of 0 is none)
+      if (enc[ch] === undefined || enc[ch2] !== undefined || hasSize) continue
+      const def = fieldOn(fields, ch)
+      // (a bin, or a time unit over a continuous scale, is placed over its range first: rectBinPosition)
+      if (def && (def.bin || def.tu) && !['band', 'point'].includes(positionalScaleType(mark, def))) continue
+      // (a band position is written centred, `xc`, with the band's size: the point is that centre)
+      const at = (update[ch] ?? update[`${ch}c`]) as Record<string, unknown> | undefined
+      if (at === undefined) continue
+      for (const k of [ch2, `${ch}c`, sizeCh]) delete update[k]
+      update[ch] = def && positionalScaleType(mark, def) === 'band' ? { ...at, band: 0.5 } : at
+      update[alignCh] = valueRefOf(getMarkPropOrConfig(spec, 'image', alignCh) ?? centre)
+    }
   }
   // order: an explicit order channel wins; otherwise vega-lite sorts a
   // line/area by its dimension channel NAME (Vega then sorts scene items by
@@ -8428,6 +8550,10 @@ function buildMarks(spec: VLSpec, fields: FieldDef[], mark: string, orient: stri
     for (const v of Object.values(update)) strip(v)
   }
 
+  // (bar.ts: the bar's encode, then its value ends rounded by `cornerRadiusEnd`, read off the positions written: vega-lite 6.5)
+  const radiusEnd = mark === 'bar' ? getMarkPropOrConfig(spec, mark, 'cornerRadiusEnd') : undefined
+  if (mark === 'bar') Object.assign(update, cornerRadiusEnd(spec, mark, markOrient(spec, mark, spec.mark, fields), radiusEnd, update))
+
   const out: BuiltMarks = [markSpec]
 
   // rounded stacked bars: vega-lite clips the whole stack in a group that carries the
@@ -8442,7 +8568,7 @@ function buildMarks(spec: VLSpec, fields: FieldDef[], mark: string, orient: stri
     // (mark.ts parseMarkGroups: the radius is any of the five corner properties, from the mark def, a style or the config)
     const cornerKeys = ['cornerRadius', 'cornerRadiusBottomLeft', 'cornerRadiusBottomRight', 'cornerRadiusTopLeft', 'cornerRadiusTopRight']
     // (a signal is truthy as it is; a size channel disables the group)
-    const hasRadius = cornerKeys.some((k) => {
+    const hasRadius = Boolean(radiusEnd) || cornerKeys.some((k) => {
       const e = update[k] as Record<string, unknown> | undefined
       return (isObject(e) && ('signal' in e || Boolean(e.value))) || Boolean(getMarkPropOrConfig(spec, mark, k))
     })
@@ -8484,6 +8610,14 @@ function buildMarks(spec: VLSpec, fields: FieldDef[], mark: string, orient: stri
           delete update[k]
         } else if (configValue) groupUpdate[k] = valueRefOf(configValue)
         if (configValue) update[k] = { value: 0 }
+      }
+      // (mark.ts getGroupsForStackedBarWithCornerRadius: the group's value ends rounded over the stack's outer extents, vega-lite 6.5)
+      if (radiusEnd !== undefined) {
+        const scaled = (op: string, f: string): string => `scale(${stringValue(mc)}, ${fieldRefExpr(`${op}_${f}`)!})`
+        const [maxEnd, maxStart, minEnd, minStart] = [scaled('max', end), scaled('max', start), scaled('min', end), scaled('min', start)]
+        Object.assign(groupUpdate, v
+          ? endCorners(spec, mark, radiusEnd, ['cornerRadiusTopLeft', 'cornerRadiusTopRight'], `${maxEnd} < ${maxStart}`, ['cornerRadiusBottomLeft', 'cornerRadiusBottomRight'], `${minEnd} > ${minStart}`)
+          : endCorners(spec, mark, radiusEnd, ['cornerRadiusTopRight', 'cornerRadiusBottomRight'], `${maxEnd} > ${maxStart}`, ['cornerRadiusTopLeft', 'cornerRadiusBottomLeft'], `${minEnd} < ${minStart}`))
       }
       delete update.clip
       update[v ? 'width' : 'height'] = { field: { group: v ? 'width' : 'height' } }
@@ -8599,6 +8733,12 @@ function isImputedDimension(spec: VLSpec, def: FieldDef | undefined, mark: strin
 function usesBinMid(spec: VLSpec, def: FieldDef | undefined, mark: string, fields: FieldDef[]): boolean {
   return !!def?.bin && isImputedDimension(spec, def, mark, fields)
 }
+/** A binned offset of a stacked area / line / trail: the stack is imputed and grouped by its middle (see stackTransforms). */
+function offsetUsesBinMid(spec: VLSpec, def: FieldDef, mark: string, fields: FieldDef[]): boolean {
+  if ((def.channel !== 'xOffset' && def.channel !== 'yOffset') || !def.bin || isPrebinned(def) || !(mark === 'area' || mark === 'line' || mark === 'trail')) return false
+  const main = fields.find((f) => f.channel === (def.channel === 'xOffset' ? 'x' : 'y') && !f.datumOnly)
+  return main !== undefined && isImputedDimension(spec, main, mark, fields)
+}
 
 /** vega-lite `getMarkConfig(prop, mark, config)`: config.<mark>.<prop> over config.mark.<prop>. */
 function markConfigProp(spec: VLSpec, mark: string, prop: string): unknown {
@@ -8657,6 +8797,81 @@ function endRangeOf(update: Record<string, unknown>, spec: VLSpec, mark: string,
 }
 
 /** valueref.ts signalOrValueRef: a mark def value is a constant, a signal (an expression written as one) is a signal. */
+/**
+ * bar.ts cornerRadiusEnd (vega-lite 6.5): the corners at a bar's value end rounded by `radius`. A bar ranged along its orientation (x2
+ * of a horizontal one, y2 of a vertical one) has a value at both ends, and rounds every corner (unless the mark's own `cornerRadius`
+ * beats a `cornerRadiusEnd` the config gives); any other compares its rendered ends, so that a negative value or a reversed scale
+ * rounds the right end. A bar with no orientation, or no `cornerRadiusEnd`, rounds nothing here.
+ */
+function cornerRadiusEnd(spec: VLSpec, mark: string, orient: string | undefined, radius: unknown, update: Record<string, unknown>): Record<string, unknown> {
+  if (radius === undefined || orient === undefined) return {}
+  const md = markDefOf(spec)
+  const enc = specEncodingOf(spec)
+  if (orient === 'horizontal' ? enc.x2 : enc.y2) {
+    if (md?.cornerRadiusEnd === undefined && md?.cornerRadius !== undefined) return {}
+    return { cornerRadius: valueRefOf(radius) }
+  }
+  if (orient === 'horizontal') {
+    const [x, x2] = [positionRefExpr(update.x), positionRefExpr(update.x2)]
+    return x && x2 ? endCorners(spec, mark, radius, ['cornerRadiusTopRight', 'cornerRadiusBottomRight'], `${x} > ${x2}`, ['cornerRadiusTopLeft', 'cornerRadiusBottomLeft'], `${x} < ${x2}`) : {}
+  }
+  // (a y position grows downwards: the top end is the smaller)
+  const [y, y2] = [positionRefExpr(update.y), positionRefExpr(update.y2)]
+  return y && y2 ? endCorners(spec, mark, radius, ['cornerRadiusTopLeft', 'cornerRadiusTopRight'], `${y} < ${y2}`, ['cornerRadiusBottomLeft', 'cornerRadiusBottomRight'], `${y} > ${y2}`) : {}
+}
+
+/**
+ * bar.ts conditionalCornerRadius, for the corners of one end and of the other: each corner is `radius` where its end's test holds, and
+ * its own radius (or the mark's `cornerRadius`, or 0) elsewhere. A corner the mark def rounds itself keeps that radius unless the mark def
+ * gives `cornerRadiusEnd` (a mark property beats a config one).
+ */
+function endCorners(spec: VLSpec, mark: string, radius: unknown, first: readonly string[], firstTest: string, second: readonly string[], secondTest: string): Record<string, unknown> {
+  const md = markDefOf(spec)
+  const specifiedEnd = md?.cornerRadiusEnd !== undefined
+  const out: Record<string, unknown> = {}
+  for (const [corners, test] of [[first, firstTest], [second, secondTest]] as const) {
+    for (const corner of corners) {
+      if (!specifiedEnd && (md?.[corner] !== undefined || md?.cornerRadius !== undefined)) continue
+      const fallback = getMarkPropOrConfig(spec, mark, corner) ?? getMarkPropOrConfig(spec, mark, 'cornerRadius') ?? 0
+      out[corner] = [{ test, ...valueRefOf(radius) }, valueRefOf(fallback)]
+    }
+  }
+  return out
+}
+
+/** bar.ts positionRefToExpr / valueRefToExpr: a position's Vega reference as an expression (the last of a conditional one), if it is one. */
+function positionRefExpr(ref: unknown): string | undefined {
+  const r = Array.isArray(ref) ? ref[ref.length - 1] : ref
+  return isObject(r) ? valueRefExpr(r) : undefined
+}
+
+function valueRefExpr(ref: Record<string, unknown>): string | undefined {
+  let expr: string | undefined
+  if (ref.scale) {
+    const scaled = ref.signal ? String(ref.signal) : ref.field !== undefined ? fieldRefExpr(ref.field) : ref.value !== undefined ? stringValue(ref.value) : undefined
+    if (scaled === undefined) return undefined
+    expr = `scale(${stringValue(ref.scale)}, ${scaled})`
+  } else if (ref.signal) expr = `(${String(ref.signal)})`
+  else if (ref.field !== undefined) expr = fieldRefExpr(ref.field)
+  else if (ref.value !== undefined) expr = stringValue(ref.value)
+  if (expr === undefined) return undefined
+  if (ref.mult !== undefined) expr = `${String(ref.mult)} * (${expr})`
+  if (ref.offset !== undefined) {
+    const offset = typeof ref.offset === 'number' ? stringValue(ref.offset) : isObject(ref.offset) ? valueRefExpr(ref.offset) : undefined
+    if (offset) expr = `${expr} + ${offset}`
+  }
+  return expr
+}
+
+/** A Vega field reference as an expression: the datum's (or the group's parent's) field, as the flat column its path names. */
+function fieldRefExpr(field: unknown): string | undefined {
+  const flat = (f: unknown, datum: string): string => `${datum}[${stringValue(splitAccessPath(String(f)).join('.'))}]`
+  if (typeof field === 'string') return flat(field, 'datum')
+  if (isObject(field) && field.datum) return flat(field.datum, 'datum')
+  if (isObject(field) && field.parent) return flat(field.parent, 'parent')
+  return undefined
+}
+
 function valueRefOf(v: unknown): Record<string, unknown> {
   return isObject(v) && typeof v.signal === 'string' ? { signal: v.signal } : isObject(v) && typeof v.expr === 'string' ? { signal: v.expr } : { value: v }
 }
@@ -8784,6 +8999,15 @@ function positionAndSizeRefs(ch: 'x' | 'y', def: FieldDef | undefined, spec: VLS
   const offDef = namedFieldOn(fields, offsetCh)
   const md = specMarkOf(spec)
   const sizeProp = ch === 'x' ? 'width' : 'height'
+  // (position-rect.ts rectPosition, vega-lite 6.5: a bar ranged by its offset spans from the offset's zero to its value, at the start of
+  // its position's band; with no position, from the far edge of the view to its near one, as rangePosition's zeroOrMax / zeroOrMin)
+  if (offDef !== undefined && mark === 'bar' && rangedOffset(spec, fields, mark, ch)) {
+    const at = (offset: Record<string, unknown>): Record<string, unknown> => (def ? { scale: ch, field: aggFieldName(def), offset } : { ...(ch === 'x' ? { field: { group: 'width' } } : { value: 0 }), offset })
+    return {
+      [ch]: at({ scale: offsetCh, field: aggFieldName(offDef) }),
+      [`${ch}2`]: def ? { scale: ch, field: aggFieldName(def), offset: { scale: offsetCh, value: 0 } } : ch === 'x' ? { value: 0 } : { field: { group: 'height' } },
+    }
+  }
   const sizeVal = md[sizeProp] ?? md.size ?? markConfigProp(spec, mark, sizeProp) ?? markConfigProp(spec, mark, 'size')
   const relative = isObject(sizeVal) && typeof sizeVal.band === 'number'
   if (!relative && !offDef) return null
@@ -9300,24 +9524,57 @@ function applyTextualChannels(update: Record<string, unknown>, spec: VLSpec, fie
   const titleLiteral = (d: FieldDef, text: string): string => (d.title && !NAMED_TITLES.has(d.raw) ? JSON.stringify(text).replaceAll('\u2028', '\\u2028').replaceAll('\u2029', '\\u2029') : `"${literalBody(text)}"`)
   /** tooltip.ts tooltipData: the end of a pre-binned position is shown with its start (`start – end`), not on its own. */
   const prebinnedEnd = (f: FieldDef): boolean => (f.channel === 'x2' || f.channel === 'y2') && fields.some((m) => m.channel === f.channel[0] && isPrebinned(m))
-  /** vega-lite tooltipData: one `title -> text expression` per field, the first of a title wins. */
-  const objectEntries = (defs: FieldDef[], s: VLSpec = spec): Array<{ key: string; of: (prefix: string, suffix: string) => string; value: string }> => {
+  /**
+   * vega-lite 6.5 tooltip.ts tooltipFilterExpression: the test a tooltip field's `filter` writes over the mark's datum -- its predicates
+   * on the field the mark holds (aggregated, binned or time-unit'd already) -- or none: no filter, or one vega-lite does not read (it
+   * warns and shows the field).
+   */
+  const tooltipTest = (d: FieldDef): string | undefined => {
+    const raw = d.raw as Record<string, unknown> | undefined
+    if (d.channel !== 'tooltip' || raw === undefined || !Object.hasOwn(raw, 'filter')) return undefined
+    if (d.argAgg !== undefined || (!d.field && d.aggregate !== 'count')) return undefined
+    const bound = { field: aggFieldName(d), ...(d.tu ? { timeUnit: { unit: d.tu.unit, ...(d.tu.utc ? { utc: true } : {}), binned: true } } : {}) }
+    let valid = true
+    let leaves = 0
+    const leaf = (p: unknown): unknown => {
+      if (isObject(p) && p.not !== undefined && Object.keys(p).length === 1) return { not: leaf(p.not) }
+      if (isObject(p) && Object.keys(p).length === 1 && (Array.isArray(p.and) || Array.isArray(p.or))) return Array.isArray(p.and) ? { and: (p.and as unknown[]).map(leaf) } : { or: (p.or as unknown[]).map(leaf) }
+      leaves++
+      if (isObject(p) && ['equal', 'lt', 'gt', 'lte', 'gte', 'range', 'oneOf', 'valid'].some((k) => p[k] !== undefined)) return { ...p, ...bound }
+      valid = false
+      return 'true'
+    }
+    const tree = leaf(raw.filter)
+    if (!valid || leaves === 0) return undefined
+    try { return predicateExpr(tree) } catch { return undefined }
+  }
+  /** vega-lite tooltipDataTuples: one `title -> text expression` per field, the first of a title wins; a field marked `tooltip: false` is none. */
+  const objectEntries = (defs: FieldDef[], s: VLSpec = spec): Array<{ key: string; of: (prefix: string, suffix: string) => string; value: string; test?: string }> => {
     const seen = new Set<string>()
-    const out: Array<{ key: string; of: (prefix: string, suffix: string) => string; value: string }> = []
+    const out: Array<{ key: string; of: (prefix: string, suffix: string) => string; value: string; test?: string }> = []
     for (const d of defs) {
+      if ((d.raw as Record<string, unknown> | undefined)?.tooltip === false) continue
       const key = tooltipTitle(d)
       if (seen.has(key)) continue
       seen.add(key)
       // a secondary channel's def that is given no type takes its main channel's (vega-lite tooltipData)
       const main = SECONDARY_MAIN[d.channel] !== undefined ? defs.find((m) => m.channel === SECONDARY_MAIN[d.channel]) ?? fields.find((m) => m.channel === SECONDARY_MAIN[d.channel]) : undefined
       const typed = main !== undefined && main.type !== d.type && givenType(d) === undefined ? { ...d, type: main.type } : d
-      out.push({ key, of: (prefix, suffix) => titleLiteral(d, `${prefix}${key}${suffix}`), value: fieldTextExpr(typed, { lineBreaks: true, spec: s, normalizeStack: normalizedStack(d) }) })
+      const test = tooltipTest(d)
+      out.push({ key, of: (prefix, suffix) => titleLiteral(d, `${prefix}${key}${suffix}`), value: fieldTextExpr(typed, { lineBreaks: true, spec: s, normalizeStack: normalizedStack(d) }), ...(test !== undefined ? { test } : {}) })
     }
     return out
   }
+  // (tooltipRefForEncoding: a field with a test is in the object only where its test holds -- `merge` of the parts; with every field
+  // tested, no field shown is no tooltip)
   const objectOf = (defs: FieldDef[]): string | undefined => {
-    const kv = objectEntries(defs, tipSpec).map((e) => `${e.of('', '')}: ${e.value}`)
-    return kv.length ? `{${kv.join(', ')}}` : undefined
+    const entries = objectEntries(defs, tipSpec)
+    if (!entries.length) return undefined
+    if (!entries.some((e) => e.test !== undefined)) return `{${entries.map((e) => `${e.of('', '')}: ${e.value}`).join(', ')}}`
+    const one = (e: (typeof entries)[number]): string => `{${e.of('', '')}: ${e.value}}`
+    if (entries.length === 1) return `(${entries[0]!.test}) ? ${one(entries[0]!)} : null`
+    const merged = `merge(${entries.map((e) => (e.test !== undefined ? `(${e.test}) ? ${one(e)} : {}` : one(e))).join(', ')})`
+    return entries.every((e) => e.test !== undefined) ? `(${entries.map((e) => `(${e.test})`).join(' || ')}) ? ${merged} : null` : merged
   }
   // tooltip (getMarkPropOrConfig: the mark definition, then config.<mark>, then config.mark)
   const tipCfg = specConfigOf(spec)
@@ -9364,9 +9621,12 @@ function applyTextualChannels(update: Record<string, unknown>, spec: VLSpec, fie
         const rank = (f: FieldDef): number => { const i = UNIT_CHANNEL_ORDER.indexOf(f.channel); return i < 0 ? UNIT_CHANNEL_ORDER.length : i }
         const defs = fields.filter((f) => !f.datumOnly && f.field && f.channel !== 'description' && f.channel !== 'row' && f.channel !== 'column' && f.channel !== 'facet' && !prebinnedEnd(f))
           .map((f, i) => ({ f, i })).sort((a, b) => rank(a.f) - rank(b.f) || a.i - b.i).map((x) => x.f)
-        const sig = objectEntries(defs, tipSpec).filter((e) => !e.key.startsWith('_'))
-          .map((e, i) => `${e.of(i > 0 ? '; ' : '', ': ')} + (${e.value.replaceAll('\\n', ' ')})`)
-          .join(' + ')
+        const parts = objectEntries(defs, tipSpec).filter((e) => !e.key.startsWith('_'))
+        // (aria.ts ariaDescription: with a tooltip field's test, each field is prefixed by its separator and shown where its test holds,
+        // and the first separator is cut)
+        const sig = parts.some((e) => e.test !== undefined)
+          ? `slice(${parts.map((e) => { const seg = `${e.of('; ', ': ')} + (${e.value.replaceAll('\\n', ' ')})`; return e.test !== undefined ? `((${e.test}) ? ${seg} : "")` : seg }).join(' + ')}, 2)`
+          : parts.map((e, i) => `${e.of(i > 0 ? '; ' : '', ': ')} + (${e.value.replaceAll('\\n', ' ')})`).join(' + ')
         if (sig) update.description = { signal: sig }
       }
     }
@@ -9838,7 +10098,7 @@ function definedSignal(spec: VLSpec, fields: FieldDef[], mark: string): unknown 
   const refs = new Set(
     invalidCandidates(spec, fields, mark)
       .filter((c) => c.mode.startsWith('break-paths'))
-      .map(({ def }) => `datum[${JSON.stringify(invalidFieldName(def, usesBinMid(spec, def, mark, fields)))}]`),
+      .map(({ def }) => `datum[${JSON.stringify(invalidFieldName(def, usesBinMid(spec, def, mark, fields) || offsetUsesBinMid(spec, def, mark, fields)))}]`),
   )
   return refs.size ? { signal: [...refs].map(validExprOf).join(' && ') } : undefined
 }
@@ -10245,7 +10505,7 @@ function compileUnitView(spec: VLSpec, ctx: CompileCtx): VLSpec {
   }
   if (unitContainer) sizeSignals.splice(0, 0, ...unitContainer.signals)
   if (sizeSignals.length) out.signals = sizeSignals
-  const axes = buildAxes(fields, axisMark(markRaw, mark), out.scales as ScaleSpec[], undefined, undefined, userConfig)
+  const axes = buildAxes(fields, axisMark(markRaw, mark), out.scales as ScaleSpec[], undefined, undefined, userConfig, rangedOffsets(spec, fields, mark))
   if (axes.length) out.axes = axes
   const legends = buildUnitLegends(spec, fields, mark, markRaw)
   if (unitSel) applyLegendSelectionsOf(legends, fields, unitSel.cmpts, unselectedLegendOpacity(spec))
@@ -10558,8 +10818,9 @@ function applyDomainUnion(fields: FieldDef[], scales: ScaleSpec[]): void {
     const sc = scales.find((s) => s.name === channel)
     if (!sc) continue
     const unit = f.tu?.unit
+    // (the listed values are one domain, of `datetime(...)` signals for a time: vega-lite 6.5)
     const literals: unknown[] = f.type === 'temporal' || unit !== undefined
-      ? (d.unionWith as unknown[]).map((v) => ({ signal: `{data: ${domainValueExpr(v, f.type, unit)}}` }))
+      ? [(d.unionWith as unknown[]).map((v) => ({ signal: domainValueExpr(v, f.type, unit) }))]
       : [d.unionWith]
     const current = sc.domain as Record<string, unknown> | unknown[]
     const defaults: unknown[] = Array.isArray(current)
@@ -10627,7 +10888,19 @@ function mergeDomains(domains: unknown[]): unknown {
   if (allData.length === 1 && allData[0] !== null) {
     return { data: allData[0], fields: unique.map((d) => (d as Record<string, unknown>).field), ...(sort ? { sort } : {}) }
   }
-  return { fields: unique, ...(sort ? { sort } : {}) }
+  return { fields: unique.map(unionDomainField), ...(sort ? { sort } : {}) }
+}
+
+/**
+ * One domain of a union (scale/domain.ts unionDomainField, vega-lite 6.5): a list that holds a signal is the signal of the list of
+ * its values as one-row data sets (`[{data: datetime(...)}, ...]`), each signal read; anything else is itself.
+ */
+function unionDomainField(domain: unknown): unknown {
+  const isSignalRef = (v: unknown): v is { signal: string } => isObject(v) && !!v.signal
+  if (Array.isArray(domain) && domain.some(isSignalRef)) {
+    return { signal: `[${domain.map((v) => `{data: ${isSignalRef(v) ? v.signal : canonicalJson(v)}}`).join(', ')}]` }
+  }
+  return domain
 }
 
 /** The scales that follow a selection (`bind: scales`): vega-lite's `selectionExtent` scale property. */

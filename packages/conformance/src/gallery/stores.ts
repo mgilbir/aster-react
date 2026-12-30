@@ -74,11 +74,20 @@ function tuplesFor(vg: Obj, store: string, rowsOf: (field: string) => unknown[])
   return { tuples: [{ unit, fields: fieldsSig.value, values }] }
 }
 
-const seededCopy = (vg: Obj, tuples: Record<string, Obj[]>): Obj => {
+/**
+ * The spec with its stores seeded. An animation (vega-lite 6.5) writes its frame into its store as the view starts, over any seeded
+ * rows, so its clock is seeded too (`clock`: the middle of the time scale's range, read from the oracle's first run), in both engines:
+ * the frame the seeding draws is another than the first.
+ */
+const seededCopy = (vg: Obj, tuples: Record<string, Obj[]>, clock?: number): Obj => {
   const c = structuredClone(vg)
   for (const d of c.data ?? []) if (tuples[d.name]) d.values = structuredClone(tuples[d.name])
+  if (clock !== undefined) for (const sg of (c.signals ?? []) as Obj[]) if (sg.name === ANIMATION_CLOCK) sg.init = JSON.stringify(clock)
   return c
 }
+/** The signal vega-lite 6.5 keeps an animation's clock in (animation.ts), and the extent of its time range. */
+const ANIMATION_CLOCK = 'anim_clock'
+const ANIMATION_RANGE_END = 'max_range_extent'
 
 export async function runSeeded(g: GallerySpec): Promise<Outcome> {
   const t0 = Date.now()
@@ -94,8 +103,11 @@ export async function runSeeded(g: GallerySpec): Promise<Outcome> {
     if (stores.length === 0) return done({ status: 'unverifiable', reason: 'no selection store', first: '' })
     // the rows the oracle holds, to make the tuples from
     const held: Record<string, unknown[]> = {}
+    let clock: number | undefined
+    const animated = ((oracleSpec.signals ?? []) as Obj[]).some((sg) => sg.name === ANIMATION_CLOCK)
     const empty = await withFrozenClock(() => withOracleRandom(() => vegaSvg(structuredClone(oracleSpec), (view) => {
       for (const d of oracleSpec.data as Obj[]) if (!/_store$/.test(d.name)) held[d.name] = [...(view.data(d.name) ?? [])]
+      if (animated) { const end = view.signal(ANIMATION_RANGE_END); if (typeof end === 'number' && end > 0) clock = end / 2 }
     })))
     await settle()
     if (stray.length) throw new Error(stray[0])
@@ -114,7 +126,7 @@ export async function runSeeded(g: GallerySpec): Promise<Outcome> {
       if ('problem' in made) return done({ status: 'unverifiable', reason: 'tuple-not-made', first: trunc(made.problem) })
       tuples[store] = made.tuples
     }
-    const oracleSvg = canonicalizeSvg(await withFrozenClock(() => withOracleRandom(() => vegaSvg(seededCopy(oracleSpec, tuples)))))
+    const oracleSvg = canonicalizeSvg(await withFrozenClock(() => withOracleRandom(() => vegaSvg(seededCopy(oracleSpec, tuples, clock)))))
     await settle()
     if (stray.length) throw new Error(stray[0])
     if (logged.length) return done({ status: 'unverifiable', reason: 'oracle-logged-error-seeded', first: trunc(logged[0]!.split('\n')[0]!) })
@@ -122,7 +134,7 @@ export async function runSeeded(g: GallerySpec): Promise<Outcome> {
     if (diffCanonical(canonicalizeSvg(empty), oracleSvg).length === 0) return done({ status: 'unverifiable', reason: 'seeding-inert', first: '' })
     let ourSvg: string
     try {
-      const loaded = await loadSpecData(seededCopy(ourSpec, tuples) as never, { ...TRUSTED_LOAD_OPTIONS, fetch: fileFetch, baseURL: BASE_URL })
+      const loaded = await loadSpecData(seededCopy(ourSpec, tuples, clock) as never, { ...TRUSTED_LOAD_OPTIONS, fetch: fileFetch, baseURL: BASE_URL })
       ourSvg = withFrozenClock(() => renderSpec(loaded as never, { urlPolicy: { baseURL: BASE_URL }, random: seededRandom() })) as string
       await settle()
       if (stray.length) throw new Error(stray[0])

@@ -48,8 +48,9 @@ describe('C285: the vega-interpreter-shaped entry points call only built-in meth
   it('a function held under a method name in an object literal is refused, not called', () => {
     let called = 0
     const datum = { f: () => { called++; return 'pwned' } }
+    // (an object is no sequence: refused with vega-interpreter 2.3.4's message, as it calls the array's or the string's own method only)
     for (const src of ['join({join: datum.f}, 1)', 'indexof({indexOf: datum.f}, 1)', 'lastindexof({lastIndexOf: datum.f}, 1)', 'slice({slice: datum.f}, 1)']) {
-      expect(String(thrown(() => run(src, datum))), src).toMatch(/Function argument refused/)
+      expect(String(thrown(() => run(src, datum))), src).toMatch(/Expected an array or typed array argument\./)
     }
     expect(called).toBe(0)
   })

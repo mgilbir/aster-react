@@ -1,8 +1,8 @@
 /**
  * The two groups of animation refusals of packages/vl/test/animation.test.ts, against the pinned upstream. A refusal belongs to the
  * first group (what vega-lite compiles to a chart vega cannot run, or throws on) or to the second (vega-lite compiles it and vega
- * runs it: Aster's own refusal); the titles of those groups say so, so each spec is compiled by vega-lite 6.4.3 and its output run
- * in vega 6.3.1, here, to hold the claim. The tables are read from that test's own text.
+ * runs it: Aster's own refusal); the titles of those groups say so, so each spec is compiled by vega-lite 6.5.0 and its output run
+ * in vega 6.4.4, here, to hold the claim. The tables are read from that test's own text.
  */
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
@@ -19,12 +19,15 @@ const fixtures = strip(src.slice(src.indexOf('const ROWS'), src.indexOf("describ
 const groups = [...src.matchAll(/describe\('animation: refusals of ([^']*)', \(\) => \{\n  const cases: Refusal\[\] = (\[[\s\S]*?\n  \])\n/g)]
 const tables = groups.map((g) => new Function(fixtures + 'return ' + strip(g[2]!))() as Refusal[])
 
-const logger = { level() { return logger }, warn() { return logger }, info() { return logger }, debug() { return logger }, error() { return logger } }
+const quiet = { level() { return quiet }, warn() { return quiet }, info() { return quiet }, debug() { return quiet }, error() { return quiet } }
 
-/** 'broken' when vega-lite throws or its output does not run in vega (a dataset it never defines, an unknown or duplicate signal); else 'runs'. */
+/**
+ * 'broken' when vega-lite throws or its output does not run in vega (a dataset it never defines, an unknown or duplicate signal, an error
+ * the view logs as it first runs: vega-lite 6.5's frame of a timer over the row identifier reads an event as the chart starts); else 'runs'.
+ */
 async function outcome(spec: Record<string, unknown>): Promise<'broken' | 'runs'> {
   let out: Record<string, unknown>
-  try { out = vl.compile(JSON.parse(JSON.stringify(spec)), { logger: logger as never }).spec as unknown as Record<string, unknown> } catch { return 'broken' }
+  try { out = vl.compile(JSON.parse(JSON.stringify(spec)), { logger: quiet as never }).spec as unknown as Record<string, unknown> } catch { return 'broken' }
   const names = new Set<string>()
   const refs = new Set<string>()
   const walk = (o: unknown): void => {
@@ -39,14 +42,16 @@ async function outcome(spec: Record<string, unknown>): Promise<'broken' | 'runs'
   }
   walk(out)
   if ([...refs].some((r) => !names.has(r))) return 'broken'
-  try { const view = new vega.View(vega.parse(out as never), { renderer: 'none' }); await view.runAsync(); view.finalize() } catch { return 'broken' }
-  return 'runs'
+  let logged = 0
+  const counting = { ...quiet, error() { logged++; return counting } }
+  try { const view = new vega.View(vega.parse(out as never), { renderer: 'none', logger: counting as never }); await view.runAsync(); view.finalize() } catch { return 'broken' }
+  return logged > 0 ? 'broken' : 'runs'
 }
 
 describe('the animation refusals are in the group their title says', () => {
   it('reads the group of refusals out of the test', () => {
     expect(tables).toHaveLength(1)
-    expect(tables.map((t) => t.length)).toEqual([11])
+    expect(tables.map((t) => t.length)).toEqual([12])
   })
   it.each(tables[0] ?? [])('vega-lite breaks on: %s', async (_name, spec) => {
     expect(await outcome(spec)).toBe('broken')

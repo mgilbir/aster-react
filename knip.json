@@ -80,7 +80,6 @@
     "react-dom",
     "vega-datasets",
     "vega-embed",
-    "vega-functions",
-    "vega-util"
+    "vega-functions"
   ]
 }

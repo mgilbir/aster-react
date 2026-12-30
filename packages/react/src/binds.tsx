@@ -28,6 +28,9 @@ const INPUT_TYPES = new Set(['text', 'search', 'number', 'email', 'url', 'tel', 
  */
 const INPUT_ATTRIBUTES: readonly string[] = 'placeholder autoComplete maxLength minLength size pattern min max step inputMode spellCheck'.split(' ')
 
+/** The inputs vega-view builds controls of their own for; any other is its generic form field. */
+const FIELD_INPUTS_OF_THEIR_OWN: ReadonlySet<string> = new Set(['checkbox', 'radio', 'range', 'select'])
+
 /** vega-view's equality of an option and a signal value: the same value, or the same text. */
 const valuesEqual = (a: unknown, b: unknown): boolean => a === b || String(a) === String(b)
 
@@ -175,6 +178,15 @@ export function SignalBinds({ signals, values, idPrefix, onChange, onUnsupported
   }, [elsewhere])
   // (an input with `element` and an `input` type is drawn under the chart like the others; one that binds an existing element has nothing to draw)
   const drawn = defs.filter((d) => placed.includes(d) || (d.bind as Record<string, unknown>).input != null)
+  // a generic field's `on*` keys are no attributes of it, and vega-view 6.2 says so for each (its message, as it prints it)
+  const handlerKeys = drawn.flatMap((d) => {
+    const bind = d.bind as Record<string, unknown>
+    if (typeof bind !== 'object' || bind === null || FIELD_INPUTS_OF_THEIR_OWN.has(bind.input as string)) return []
+    return Object.keys(bind).filter((key) => /^on/i.test(key)).map((key) => `Ignoring unsupported signal binding property "${key}" for signal "${String(d.name)}".`)
+  }).join('\n')
+  React.useEffect(() => {
+    if (handlerKeys) for (const message of handlerKeys.split('\n')) report.current(message)
+  }, [handlerKeys])
   if (!drawn.length) return null
   return (
     <div

@@ -174,6 +174,19 @@ function colorFactory<C extends Color>(
   return (...args) => (args.length === 1 ? convert(args[0]) : build(args[0], args[1], args[2], args[3] == null ? 1 : args[3]))
 }
 
+/**
+ * Whether a value is a colour object a colour function may be handed (vega 6.4.4): one of the engine's colours, whose own properties
+ * are all data properties holding numbers (its channels and opacity); a colour's prototype, or one that carries anything else, is not.
+ */
+export function isColorObject(v: unknown): boolean {
+  if (!(v instanceof Color) || v === Color.prototype) return false
+  for (const k of Object.getOwnPropertyNames(v)) {
+    const d = Object.getOwnPropertyDescriptor(v, k)!
+    if (!('value' in d) || typeof d.value !== 'number') return false
+  }
+  return true
+}
+
 // --- RGB --------------------------------------------------------------------------
 
 export class Rgb extends Color {

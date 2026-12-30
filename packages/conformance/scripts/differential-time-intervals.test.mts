@@ -10,8 +10,7 @@
  * and timeBin (which lives in `transform-timeunit.ts`).
  */
 import { createRequire } from 'node:module'
-import { dirname, join } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { readFileSync } from 'node:fs'
 import * as d3 from 'd3-time'
 import * as vt from 'vega-time'
 import { describe, expect, it, vi } from 'vitest'
@@ -251,9 +250,11 @@ describe('d3-time intervals vs d3-time (generated, live)', () => {
   })
 
   it('interval durations are the constants d3-time itself uses', async () => {
-    // (d3-time's duration.js is not part of its exports: read as the file next to its entry, so the constants are the oracle's own)
+    // (d3-time's duration constants are not part of its exports: read from the bundle that is its entry (3.1.1 publishes one), each
+    // `const durationX = ...;` evaluated in order, so the constants are the oracle's own)
     const entry = createRequire(import.meta.url).resolve('d3-time')
-    const d3Durations = (await import(pathToFileURL(join(dirname(entry), 'duration.js')).href)) as Record<string, number>
+    const lines = [...readFileSync(entry, 'utf8').matchAll(/^const (duration[A-Za-z]+) = ([^;\n]+);$/gm)]
+    const d3Durations = Function(`${lines.map((m) => `const ${m[1]} = ${m[2]};`).join('\n')}\nreturn { ${lines.map((m) => m[1]).join(', ')} }`)() as Record<string, number>
     expect(Object.keys(d3Durations).sort(), 'the constants d3-time defines').toEqual(['durationDay', 'durationHour', 'durationMinute', 'durationMonth', 'durationSecond', 'durationWeek', 'durationYear'])
     const mine = aster as unknown as Record<string, number>
     for (const [name, value] of Object.entries(d3Durations)) expect(mine[name], name).toBe(value)
@@ -262,7 +263,7 @@ describe('d3-time intervals vs d3-time (generated, live)', () => {
 
 // --- vega-time ---------------------------------------------------------------
 
-const UNIT_NAMES = ['year', 'quarter', 'month', 'week', 'date', 'day', 'dayofyear', 'hours', 'minutes', 'seconds', 'milliseconds']
+const UNIT_NAMES = ['year', 'quarter', 'month', 'week', 'isoweek', 'date', 'day', 'dayofyear', 'hours', 'minutes', 'seconds', 'milliseconds']
 const JUNK_UNITS: unknown[] = ['foo', '', 'Year', 'constructor', '__proto__', 'toString', 5, null, undefined, true]
 
 /** A unit list that is mostly valid: one calendar family, plus the clock units, in any order. */

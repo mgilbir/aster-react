@@ -9,7 +9,7 @@
  * values keep the meaning the grammar gives them (`null`, `''` and `NaN`, numeric strings, Dates), and field parameters accept
  * the access paths `a.b`, `a[0]` and `a\.b`.
  */
-import { accessorFields, accessorName, array, error, one, toNumber } from './util.js'
+import { accessorFields, accessorName, array, error, one, setOwn, toNumber } from './util.js'
 import { compareOf, fieldOf, fieldsOf, flattenLength, lcg, numberRange, required, SEED, sortBySpec, stableSortBy, type Row } from './row-keys.js'
 import { quantile } from './arr.js'
 import { allotUpTo, copiedRows, meterTick, writableRow } from './limits.js'
@@ -280,6 +280,12 @@ interface ImputeGroup {
  * mean/median/min/max, computed once per group (again for each row while it comes out as NaN). An imputed row reads
  * `{_impute: true, <group fields>, <key>: key value, <field>: imputed}`.
  */
+/** `row[name] = value`, but a field named `__proto__` is an own property of the row rather than its prototype. */
+function writeField(row: Row, name: string, value: unknown): void {
+  if (name === '__proto__') setOwn(row, name, value)
+  else row[name] = value
+}
+
 export function imputeRows(rows: Row[], p: Params): Row[] {
   required('impute', p, 'field', 'key')
   const fieldRead = fieldOf(p.field)
@@ -322,10 +328,11 @@ export function imputeRows(rows: Row[], p: Params): Row[] {
     for (let slot = 0; slot < domain.length; ++slot) {
       if (group.slots[slot] != null) continue
       const row: Row = { _impute: true }
+      // (each field an own property of the new row, `__proto__` included: vega-transforms 5.2.5)
       // bounded: the spec's groupby values
-      for (let i = 0; i < group.by.length; i++) row[byNames[i]!] = group.by[i]
-      row[keyName] = domain[slot]
-      row[fieldName] = Number.isNaN(value) ? (value = imputed(group.slots, read)) : value
+      for (let i = 0; i < group.by.length; i++) writeField(row, byNames[i]!, group.by[i])
+      writeField(row, keyName, domain[slot])
+      writeField(row, fieldName, Number.isNaN(value) ? (value = imputed(group.slots, read)) : value)
       added.push(row)
     }
     meterTick('impute', domain.length)
@@ -559,6 +566,9 @@ export function binRows(rows: Row[], p: Params, publish?: (grid: BinGrid) => voi
   const startName = as[0] as string
   const endName = as[1] as string
   const lastStart = stop - step
+  // (start + n * step can land a few ulps below the extent's maximum: a value within that much past the stop is still in the last bin,
+  // vega-transforms 5.2.4)
+  const overshoot = EDGE_BIAS * Math.max(Math.abs(start), Math.abs(stop))
   return rows.map((row) => {
     const out = writableRow(row, owned, 'bin')
     const raw = read(row)
@@ -566,7 +576,7 @@ export function binRows(rows: Row[], p: Params, publish?: (grid: BinGrid) => voi
     // the start of the bin: ±Infinity outside the extent, the first or last bin at its ends, null for no value
     const binStart = v == null ? null
       : v < start ? -Infinity
-        : v > stop ? +Infinity
+        : v > stop + overshoot ? +Infinity
           : start + step * Math.floor(EDGE_BIAS + (Math.max(start, Math.min(v, lastStart)) - start) / step)
     out[startName] = binStart
     // (written as start + step * (1 + (binStart - start) / step), which is what laying the edges out one step at a time gives in floating point)

@@ -82,7 +82,7 @@ describe('a value the schema forbids is refused by its path; one Aster lets thro
           if (error !== undefined) {
             expect(error, `${at} = ${JSON.stringify(w)}`).toBeInstanceOf(VLCompileError)
             const msg = (error as Error).message
-            if (msg.endsWith('(Vega-Lite 6.4.3 schema)')) {
+            if (msg.endsWith('(Vega-Lite 6.5.0 schema)')) {
               refusedBySchema++
               expect(valid, `${at} = ${JSON.stringify(w)}: the schema allows it, yet: ${msg}`).toBe(false)
               const named = msg.slice('[aster/vl] '.length, msg.indexOf(': '))

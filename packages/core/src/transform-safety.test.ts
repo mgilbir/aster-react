@@ -63,7 +63,7 @@ const SPREAD_ALLOWED: AllowedSpread[] = [
   { file: 'packages/core/src/raster-image.ts', call: /fromCharCode\(\.\.\.png\.subarray\(i, i \+ 0x8000\)\)/, why: 'a 32 KiB slice' },
   { file: 'packages/core/src/expr-interpreter.ts', call: /direct\(\.\.\.values\(f(, guardArgs)?\)\)|vega\[f\]!\(\.\.\.args\)|m\.apply\(obj, args\.slice\(1\)\)/, why: 'the arguments of one expression call: as many as the expression text writes' },
   { file: 'packages/core/src/runtime.ts', call: /texts\.push\(\.\.\.\[u\.expr, u\.signal\]/, why: 'two elements' },
-  { file: 'packages/core/src/expression.ts', call: /arr\.join\(\.\.\.rest\)|str\.split as \(\.\.\.a: unknown\[\]\) => string\[\]\)\(\.\.\.rest\)/, why: 'the remaining arguments of one expression call (the separator, the limit)' },
+  { file: 'packages/core/src/expression.ts', call: /str\.split as \(\.\.\.a: unknown\[\]\) => string\[\]\)\(\.\.\.rest\)/, why: 'the separator and the limit of one split call' },
   { file: 'packages/core/src/regex-screen.ts', call: /String\.fromCodePoint\(\.\.\.candidates\)/, why: 'the code points that have a case: a fixed set of Unicode, a few thousand, built once per process' },
   { file: 'packages/react/src/worker-impl.ts', call: /fn\.apply\(logger, out\)/, why: 'the arguments of one logged message a worker forwarded' },
   { file: 'packages/core/src/runtime.ts', call: /ctx\.logger\.warn\(\.\.\.message\)/, why: 'the arguments of one warning message (vega logs a warning as several values)' },

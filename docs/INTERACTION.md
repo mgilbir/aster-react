@@ -118,7 +118,10 @@ where Vega-Lite puts it, in the compiled Vega spec, and the chart exposes it the
   `ChartHandle.setSignal` (a write runs the dependent updates as an event would);
 - the selection's **store**, the dataset `<name>_store` (`view.data("brush_store")` in Vega): the event loop's
   `modify(...)` edits it, and the chart keeps the edited rows and hands them back to the evaluation as an input, so
-  the scene after an interaction is the one a fresh chart with those rows computes. The ref has no `view.data()`
+  the scene after an interaction is the one a fresh chart with those rows computes. A signal whose `update` calls `modify(...)`
+  edits the dataset as the view is built, before any event, as vega's first pulse does: a Vega-Lite 6.5 animation's frame is
+  written so, and its first frame is in the store when the chart is first drawn (by every entry, `renderSpec` included). A dataset
+  whose rows the host gives (the edited store handed back, among them) is the host's: that first edit is behind them. The ref has no `view.data()`
   equivalent: read the selection through its signals (`<name>` resolves the store), or, outside React, through
   `bindSceneSignals`' `onData` hook ([API.md](API.md)).
 

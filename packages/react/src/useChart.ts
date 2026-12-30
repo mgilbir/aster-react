@@ -2,6 +2,7 @@ import * as React from 'react'
 import type { RuntimeInput, SceneRoot, VgSpec } from '@aster-charts/core'
 import type { ChartSession } from '@aster-charts/core/dom'
 import { checkChartRows, checkSvgLength, createChartSession, renderSceneToSvg } from '@aster-charts/core/internal'
+import { useSizelessImages } from './scene-images.js'
 import { useStableContent, useStableSpec, toError } from './spec.js'
 import { useDataInput, useStableLogger, useStablePolicy } from './inputs.js'
 import { compileSpec, useAddons, useVegaLiteCheck } from './addons.js'
@@ -83,7 +84,7 @@ export function useChart(spec: VgSpec, options: UseChartOptions = {}): UseChartR
     if (typeof process !== 'undefined') throw e
   }
   const dataError = dataInput.error
-  return React.useMemo(() => {
+  const result = React.useMemo(() => {
     if (specError) return { scene: null, svg: null, error: specError, session }
     if (dataError) return { scene: null, svg: null, error: dataError, session }
     if (addonError) return { scene: null, svg: null, error: addonError, session }
@@ -98,6 +99,16 @@ export function useChart(spec: VgSpec, options: UseChartOptions = {}): UseChartR
     }
     // (`deps` names every RuntimeInput field: its values are the dependencies)
   }, [normalized, specError, dataError, addonError, ...Object.values(deps), serialize, session])
+  // (an image mark with no size of its own is drawn at the size it loads at, as vega's SVG renderer draws it: scene-images.ts)
+  const scene = useSizelessImages(result.scene, true, input.logger as { warn(message: string): void } | undefined)
+  return React.useMemo(() => {
+    if (scene === result.scene || scene === null) return result
+    try {
+      return { ...result, scene, svg: serialize ? renderSceneToSvg(scene) : null }
+    } catch (e) {
+      return { scene: null, svg: null, error: toError(e), session }
+    }
+  }, [result, scene, serialize, session])
 }
 
 /** The fields of `input` that are given (an absent field stays absent for the engine, as the caller wrote it). */

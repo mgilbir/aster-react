@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, it, expect } from 'vitest'
-import { compileChart, evaluateChart, renderSceneToSvg } from './index.js'
+import { compileChart, datasetsOfScene, evaluateChart, renderSceneToSvg } from './index.js'
 import { bindSceneSignals as bindRaw, type SignalBinding } from './signals.js'
 import type { VgSpec } from './types.js'
 
@@ -154,9 +154,34 @@ describe('modify in the signal event loop', () => {
     })
   }
 
-  it('outside the event loop modify is inert (a dataset transform cannot write a store)', () => {
-    const spec = { width: 10, height: 10, signals: [{ name: 'r', update: 'modify("store", {"a": 1})' }], data: [{ name: 'store' }], marks: [] } as unknown as VgSpec
+  it('outside the event loop a signal\'s modify edits its dataset as the view is built, as vega\'s first pulse does; a transform\'s is inert', () => {
+    // (vega 6.4.4: `r` is 1, the store holds the row and what reads the store sees it; vega-lite 6.5's animation frame is written so.
+    // A formula's modify edits the store in vega too; Aster's transforms write no dataset: that one stays inert)
+    const spec = {
+      width: 10, height: 10,
+      signals: [{ name: 'r', update: 'modify("store", {"a": 1})' }, { name: 'n', update: 'length(data("store"))' }],
+      data: [{ name: 'store' }, { name: 'other', values: [{ a: 0 }], transform: [{ type: 'formula', as: 'w', expr: 'modify("store", {"b": 2})' }] }],
+      marks: [],
+    } as unknown as VgSpec
     const scene = evaluateChart(compileChart(spec)) as unknown as { signalParams: Record<string, unknown> }
-    expect(scene.signalParams.r).toBe(0)
+    expect(scene.signalParams.r).toBe(1)
+    expect(scene.signalParams.n).toBe(1)
+    expect(datasetsOfScene(scene as never).get('store')).toEqual([{ a: 1 }])
+    expect((datasetsOfScene(scene as never).get('other') as Array<{ w: unknown }>)[0]!.w).toBe(0)
+  })
+
+  it('over the rows a host gives, no edit is made again (they are the dataset, as vega\'s view.data makes them); modify answers as vega does', () => {
+    const spec = (update: string): VgSpec => ({ width: 10, height: 10, signals: [{ name: 't', value: { a: 2 } }, { name: 'r', update }], data: [{ name: 'store' }], marks: [] }) as unknown as VgSpec
+    const rows = (s: unknown): unknown => datasetsOfScene(s as never).get('store')
+    // (rows the host set: they stay, whatever the signal's edit would make)
+    const replaced = evaluateChart(compileChart(spec('modify("store", t, true)')), { data: { store: [{ a: 3 }] } }) as unknown as { signalParams: Record<string, unknown> }
+    expect(rows(replaced)).toEqual([{ a: 3 }])
+    expect(replaced.signalParams.r).toBe(1)
+    // (a toggle the loop made is not made twice: the host's rows stay as they are)
+    const toggled = evaluateChart(compileChart(spec('modify("store", null, null, t)')), { data: { store: [{ a: 2 }] } }) as unknown as { signalParams: Record<string, unknown> }
+    expect(rows(toggled)).toEqual([{ a: 2 }])
+    expect(toggled.signalParams.r).toBe(1)
+    // (with no rows of the host's, the toggle is made: the row is in)
+    expect(rows(evaluateChart(compileChart(spec('modify("store", null, null, t)'))))).toEqual([{ a: 2 }])
   })
 })

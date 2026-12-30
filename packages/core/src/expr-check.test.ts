@@ -45,7 +45,10 @@ describe('what vega refuses in an expression it has read', () => {
     expect(refusal('clamp(1)')).toBe('Missing arguments to clamp function.')
     expect(refusal('if(1, 2, 3, 4)')).toBe('Too many arguments to if function.')
     expect(refusal('{__proto__: 1}')).toBe('Illegal property: __proto__')
-    expect(refusal("{'__proto__': 1}")).toBeNull()
+    // (a quoted key is refused as a name is, since vega-expression 6.2.2)
+    expect(refusal("{'__proto__': 1}")).toBe('Illegal property: __proto__')
+    expect(refusal("{'then': 1}")).toBe('Illegal property: then')
+    expect(refusal('{toJSON: 1}')).toBe('Illegal property: toJSON')
   })
 
   it('a call reads only the arguments the code generator reads', () => {

@@ -1,7 +1,7 @@
 {
   "suites": {
     "dsvParse": {
-      "oracle": "d3-dsv@3.0.1",
+      "oracle": "d3-dsv@3.0.2",
       "kind": "fn",
       "tz": "UTC",
       "cases": [
@@ -152,7 +152,7 @@
       ]
     },
     "dsvParseRowsSemi": {
-      "oracle": "d3-dsv@3.0.1",
+      "oracle": "d3-dsv@3.0.2",
       "kind": "fn",
       "tz": "UTC",
       "cases": [
@@ -174,7 +174,7 @@
       ]
     },
     "dsvParseRowsTab": {
-      "oracle": "d3-dsv@3.0.1",
+      "oracle": "d3-dsv@3.0.2",
       "kind": "fn",
       "tz": "UTC",
       "cases": [
@@ -196,7 +196,7 @@
       ]
     },
     "dsvParseSemi": {
-      "oracle": "d3-dsv@3.0.1",
+      "oracle": "d3-dsv@3.0.2",
       "kind": "fn",
       "tz": "UTC",
       "cases": [
@@ -240,7 +240,7 @@
       ]
     },
     "dsvParseTab": {
-      "oracle": "d3-dsv@3.0.1",
+      "oracle": "d3-dsv@3.0.2",
       "kind": "fn",
       "tz": "UTC",
       "cases": [
@@ -283,7 +283,7 @@
       ]
     },
     "dsvParseRows": {
-      "oracle": "d3-dsv@3.0.1",
+      "oracle": "d3-dsv@3.0.2",
       "kind": "fn",
       "tz": "UTC",
       "cases": [
@@ -520,7 +520,7 @@
       ]
     },
     "dsvParseCustom": {
-      "oracle": "d3-dsv@3.0.1",
+      "oracle": "d3-dsv@3.0.2",
       "kind": "dsvcustom",
       "tz": "UTC",
       "cases": [
@@ -602,7 +602,7 @@
       ]
     },
     "dsvFormat": {
-      "oracle": "d3-dsv@3.0.1",
+      "oracle": "d3-dsv@3.0.2",
       "kind": "fn",
       "tz": "UTC",
       "cases": [
@@ -669,7 +669,7 @@
       ]
     },
     "dsvFormatRow": {
-      "oracle": "d3-dsv@3.0.1",
+      "oracle": "d3-dsv@3.0.2",
       "kind": "fn",
       "tz": "UTC",
       "cases": [

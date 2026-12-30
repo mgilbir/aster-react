@@ -1,7 +1,7 @@
 {
   "suites": {
     "parse": {
-      "oracle": "d3-color@3.1.0",
+      "oracle": "d3-color@3.1.1",
       "kind": "color",
       "cases": [
         {
@@ -4315,7 +4315,7 @@
       ]
     },
     "rgb": {
-      "oracle": "d3-color@3.1.0",
+      "oracle": "d3-color@3.1.1",
       "kind": "color",
       "cases": [
         {
@@ -11306,7 +11306,7 @@
       ]
     },
     "hsl": {
-      "oracle": "d3-color@3.1.0",
+      "oracle": "d3-color@3.1.1",
       "kind": "color",
       "cases": [
         {
@@ -18316,7 +18316,7 @@
       ]
     },
     "lab": {
-      "oracle": "d3-color@3.1.0",
+      "oracle": "d3-color@3.1.1",
       "kind": "color",
       "cases": [
         {
@@ -24256,7 +24256,7 @@
       ]
     },
     "hcl": {
-      "oracle": "d3-color@3.1.0",
+      "oracle": "d3-color@3.1.1",
       "kind": "color",
       "cases": [
         {
@@ -30478,7 +30478,7 @@
       ]
     },
     "gray": {
-      "oracle": "d3-color@3.1.0",
+      "oracle": "d3-color@3.1.1",
       "kind": "color",
       "cases": [
         {
@@ -30822,7 +30822,7 @@
       ]
     },
     "lch": {
-      "oracle": "d3-color@3.1.0",
+      "oracle": "d3-color@3.1.1",
       "kind": "color",
       "cases": [
         {

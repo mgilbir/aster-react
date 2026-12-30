@@ -221,6 +221,8 @@ export function densityLogNormal(value: number, mean?: number, stdev?: number): 
 }
 
 export function cumulativeLogNormal(value: number, mean?: number, stdev?: number): number {
+  // (no mass at or below zero: vega-statistics 2.0.1)
+  if (value <= 0) return 0
   return cumulativeNormal(Math.log(value), mean, stdev)
 }
 

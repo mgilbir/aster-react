@@ -858,6 +858,10 @@ export interface EvalContext {
   failedFrom?: number
   /** the first of the view's projections that could not be made (see abortAtThrowingProjection) */
   projectionError?: unknown
+  /** The projection whose operator threw (see buildProjections). */
+  projectionErrorName?: string
+  /** The projections whose operator threw after the marks were made: see abortAtThrowingProjection. */
+  failedProjections?: Set<string>
   /** a signal ranked last threw: the pass's post-run work (the layout that grows the padding) did not happen */
   postRunLost?: boolean
   /** a dataset re-ranked past the view's operators threw this round: the failure it recorded and what it replaced (see buildDatasetsOf) */
@@ -1057,6 +1061,7 @@ function prepareChartCtx(
     ...(chart.locale ? { locale: () => chartLocale(chart.locale) } : {}),
     unitIndexed: (name) => chart.unitIndexed?.includes(name) === true,
     setdata: makeSetdata(chart, setData),
+    modify: makeStaticModify(chart, setData, input),
     containerSize: () => {
       const c = input.containerSize ?? input.measuredSize
       return c ? [c.width, c.height] : [undefined, undefined]
@@ -1363,6 +1368,72 @@ interface SetDataState {
   changed: boolean
   /** the signal whose update expression is being evaluated: `setdata` asks who calls it */
   caller: string | undefined
+  /** what each signal's `modify(...)` last edited, by the content of its arguments, and what it answered (see makeStaticModify) */
+  modified?: Map<string, { key: string; ret: number }>
+}
+
+/**
+ * Whether `now` is `was` as it was made, before a selection store's test turned its dates into their numbers in place (vega-selections
+ * testPoint rewrites the values of a stored tuple, which is the signal's own tuple): vega's signal holds that tuple, tested, and makes
+ * it again only when what it reads changes, so the one the evaluation makes again of the same content is it.
+ */
+function asTested(now: unknown, was: unknown, depth = 0): boolean {
+  if (now instanceof Date) return typeof was === 'number' && +now === was
+  if (now === was) return true
+  if (depth > 8 || now === null || was === null || typeof now !== 'object' || typeof was !== 'object' || Array.isArray(now) !== Array.isArray(was)) return false
+  const kn = Object.keys(now), kw = Object.keys(was)
+  if (kn.length !== kw.length) return false
+  let tested = false
+  for (const k of kn) {
+    const x = (now as Record<string, unknown>)[k], y = (was as Record<string, unknown>)[k]
+    if (x === y || (typeof x !== 'object' && Object.is(x, y))) continue
+    if (x instanceof Date || (x !== null && typeof x === 'object')) { if (!asTested(x, y, depth + 1)) return false; tested = true; continue }
+    if (!valuesEqual(x, y)) return false
+  }
+  return tested || depth > 0
+}
+
+/**
+ * `ExpressionRuntime.modify` for one evaluation, outside the event loop: a signal's `update` (or `init`) that calls `modify(...)`
+ * edits the dataset's input as the view is built, as vega's does on its first pulse (vega-lite 6.5 writes an animation's frame into
+ * its selection store so: the first frame is in the store before any tick). The edit is made once per content of its arguments --
+ * the fixed point evaluates a signal again when what it reads changes -- and the datasets are built again with it. A dataset whose rows
+ * the host gives (`input.data`, the event loop's edits among them) is the host's: the first pulse's edit is behind them. Only a dataset
+ * with no source, no url and no format of its own is edited here; `modify` of any other, or from anywhere but a signal, changes nothing.
+ */
+function makeStaticModify(chart: CompiledChart, state: SetDataState, input: RuntimeInput): NonNullable<ExpressionRuntime['modify']> {
+  return (name, insert, remove, toggle, modifyTuple, values) => {
+    const caller = state.caller
+    if (caller === undefined) return 0
+    const d = chart.data.find((x) => x.name === name)
+    if (d === undefined || sourceNames(d).length > 0 || (d as { url?: unknown }).url != null || d.format != null) return 0
+    const { checkModifyArgs, planModify, newChangeset, applyChangeset } = part('modify')
+    checkModifyArgs(insert, remove, toggle, modifyTuple, values)
+    // (a session hands a dataset its spec's own inline rows as its input: those are not the host's)
+    const given = ownGet(input.data, name)
+    const hosts = given != null && given !== d.values
+    // The host's rows (the event loop's edits handed back, or rows the host set as vega's `view.data(name, rows)` sets them) are what the
+    // dataset holds: the edit of the first pulse is behind them, as vega's is. What `modify` answers is vega's (1 when there is anything
+    // to do).
+    if (hosts) return (Array.isArray(given) && given.length) || insert || toggle ? 1 : 0
+    const values0 = Array.isArray(d.values) ? d.values : d.values == null ? [] : null
+    if (values0 === null) return 0
+    const key = contentKey([name, insert, remove, toggle, modifyTuple, values])
+    const done = (state.modified ??= new Map())
+    const last = done.get(caller)
+    if (last !== undefined && last.key === key) return last.ret
+    const base = state.rows.get(name) ?? copiedRows(ingestRows(values0 as Row[], 0, undefined, { dataset: name, source: 'values' }), 'modify')
+    let cs: ReturnType<typeof newChangeset> | undefined
+    const ret = planModify(base as never, () => (cs ??= newChangeset()), insert, remove, toggle, modifyTuple, values)
+    done.set(caller, { key, ret })
+    if (cs === undefined) return ret
+    const rows = copiedRows(ingestRows(applyChangeset(base as never, cs, (t) => t) as Row[], 0, undefined, { dataset: name, source: 'setdata' }), 'modify')
+    if (contentKey(base) !== contentKey(rows) || !state.rows.has(name)) {
+      state.rows.set(name, rows)
+      state.changed = true
+    }
+    return ret
+  }
 }
 
 /**
@@ -1535,10 +1606,21 @@ function buildProjections(ctx: EvalContext, last = false): void {
       // (vega's Projection transform throws; see abortAtThrowingProjection)
       if (e instanceof Error && e.message.startsWith('[aster]')) throw e
       ctx.projectionError = e
+      ctx.projectionErrorName = p.name
       return
     }
     ctx.projectionStamp.set(p.name, projectionStampOf(ctx))
   }
+}
+
+/** Whether a projection's parameters read a dataset (`data('...')`, a `fit` over one, through a signal or not). */
+function projectionReadsData(p: CompiledProjection): boolean {
+  let reads = false
+  walkStrings(p, (str, owner) => {
+    if (reads || owner === null) return
+    if (owner.signal === str && (datasetsReadIn(str) ?? []).length > 0) reads = true
+  })
+  return reads
 }
 
 /**
@@ -1548,6 +1630,20 @@ function buildProjections(ctx: EvalContext, last = false): void {
  */
 function abortAtThrowingProjection(ctx: EvalContext): void {
   if (ctx.projectionError === undefined || ctx.datasetAborted) return
+  // A projection with a parameter that reads a dataset is ranked after that dataset, and after the marks: when it throws, they and
+  // their encodes ran, with no projection; the geo transforms through it did not (a shape mark's items hold no shape: vega-scenegraph
+  // 5.3.3 draws none of them, and fails on none); the pass stops there, before the layout of the view. Logged once, as a late
+  // signal's throw is.
+  const failed = ctx.chart.projections?.find((p) => p.name === ctx.projectionErrorName)
+  if (failed !== undefined && projectionReadsData(failed)) {
+    refuseUnrecoverable(ctx.projectionError)
+    ctx.failed = true
+    ;(ctx.failedProjections ??= new Set()).add(failed.name)
+    // (what an earlier round built, while a dataset it reads was not there yet, is not the projection)
+    ctx.projections.delete(failed.name)
+    ctx.abort.failures.push({ path: [], axis: Infinity, lateSignal: true, error: ctx.projectionError })
+    return
+  }
   reportEvalError(ctx, ctx.projectionError)
   for (const d of ctx.chart.data) {
     ;(ctx.failedDatasets ??= new Set()).add(d.name)
@@ -2017,7 +2113,7 @@ function resolveSignalUpdates(ctx: EvalContext, staticOnly = false, changedNames
       ctx.setData.caller = undefined
       ctx.signalErrors?.delete(def.name)
       if (reads !== null) (ctx.signalRuns ??= new Map()).set(def.name, reads)
-      if (value !== undefined && !valuesEqual(value, ctx.signalParams[def.name])) {
+      if (value !== undefined && !valuesEqual(value, ctx.signalParams[def.name]) && !asTested(value, ctx.signalParams[def.name])) {
         ctx.signalParams[def.name] = value
         ctx.fpMemo = undefined
         ctx.readsMemo = undefined
@@ -5106,6 +5202,7 @@ function buildDatasetsOf(ctx: EvalContext, inputData: Record<string, unknown[]>)
         },
         hierarchies: ctx.hierarchies,
         projections: ctx.projections,
+        ...(ctx.failedProjections ? { failedProjections: ctx.failedProjections } : {}),
         affectedDatasets: ctx.affected,
         ids: ctx.ids,
       }
@@ -7060,7 +7157,7 @@ function markItemsOf(
   // bound pass; stable. A sort that throws stops the pass there: the items stay in data order.
   const rowOrder = items
   if (mark.sort && source && !stoppedAfterEncode && transformed && sortRuns(mark, ctx)) {
-    try { items = sortMarkItems(items, mark.sort) } catch (e) {
+    try { items = sortMarkItems(items, markSortOf(mark, ctx)) } catch (e) {
       failPass(ctx, { axis: Infinity, mark: ctx.scope.mark ?? 0, afterEncode: true }, e)
       stoppedAfterEncode = true
     }
@@ -7077,15 +7174,12 @@ function markItemsOf(
     // value on every item: the first item is judged for all; see boundFailure)
     const judged = mark.type === 'path' ? 'path' : 'shape'
     const uniform = !(mark.transform?.length) && !Object.values(mark.encode ?? {}).some((set) => set != null && Object.prototype.hasOwnProperty.call(set, judged))
-    const failure = layoutContainerFailure(mark, items, ctx) ?? boundFailure(mark.type, items, markClipPath(mark, ctx), mark.type === 'shape' && !shapeIsLiteral(mark), uniform)
+    const failure = layoutContainerFailure(mark, items, ctx) ?? boundFailure(mark.type, items, markClipPath(mark, ctx), uniform)
     if (failure !== undefined) {
       failPass(ctx, { axis: Infinity, mark: ctx.scope.mark ?? 0, afterEncode: true, ...('late' in failure && failure.late ? { lateScale: true as const } : {}) }, failure.error)
       if ('late' in failure && failure.late) ctx.lateStop = true
       stoppedAfterEncode = true
       unmeasuredFrom = failure.from
-      // (a shape mark's item holds no shape of vega's to write: its SVG renderers fail on it, where the others' fail drawing their
-      // geometry themselves)
-      if (mark.type === 'shape' && failure.from !== undefined && items[failure.from] !== undefined) (items[failure.from] as unknown as Record<string, unknown>)._drawError = failure.error
     }
   }
   // (the marks after it are never made)
@@ -7096,18 +7190,13 @@ function markItemsOf(
   // none, C396)
 
   // A shape mark draws the shape its items hold (`shape`: a mark geoshape transform's, or the encode's), as vega's does; an item
-  // with none is vega's renderer failing on it, reported once. (Neither the datum's `shape` / `path` nor a `geoshape` mark type is a
-  // shape: vega draws neither.)
-  if (mark.type === 'shape') {
-    let missing = false
+  // with none, or with a literal of the encode (never a shape: vega's are functions), draws nothing and fails nothing
+  // (vega-scenegraph 5.3.3). (Neither the datum's `shape` / `path` nor a `geoshape` mark type is a shape: vega draws neither.)
+  if (mark.type === 'shape' && !shapeIsLiteral(mark)) {
     for (const it of items) {
       const own = (it as { shape?: unknown }).shape
       if (typeof own === 'string') it.path = own
-      else missing = true
     }
-    // (a mark whose geoshape transform failed has its own error, reported where the transform failed)
-    const shapes = mark.transform?.some((t) => (t as { type?: unknown }).type === 'geoshape') === true
-    if (missing && !shapes) reportEvalError(ctx, new TypeError("Cannot read properties of undefined (reading 'context')"))
   }
 
   // (the URLs of the items went through the URL policy as each was encoded: `resolveEncodeSet`; the renderers vet again what
@@ -7480,6 +7569,25 @@ function sortMarkItems(items: SceneItem[], sort: NonNullable<CompiledMark['sort'
   return order.map((i) => items[i]!)
 }
 
+/**
+ * A mark's `sort` as its items are compared: a field that is an expression (`{expr}`, vega-parser `compareRef`) is that expression
+ * over the item (`datum` is the item: a facet cell's `datum.datum` is its group's tuple), read through the evaluation's signals and
+ * datasets. vega-lite 6.5 sorts a crossed facet's cells so, by a lookup in the header's domain.
+ */
+function markSortOf(mark: CompiledMark, ctx: EvalContext): NonNullable<CompiledMark['sort']> {
+  const sort = mark.sort!
+  const fields = (sort as { field?: unknown }).field
+  const list = Array.isArray(fields) ? fields : [fields]
+  const isExpr = (f: unknown): f is { expr: string } => f !== null && typeof f === 'object' && typeof (f as { expr?: unknown }).expr === 'string'
+  if (!list.some(isExpr)) return sort
+  const field = list.map((f) => {
+    if (!isExpr(f)) return f
+    const code = ctx.runtime.expr(f.expr)
+    return (item: unknown) => code(item, ctx.signalParams)
+  })
+  return { ...(sort as object), field } as NonNullable<CompiledMark['sort']>
+}
+
 // ===========================================================================
 // Group marks: vega's Mark + Encode + SortItems + ViewLayout, one group item at a time
 // ===========================================================================
@@ -7746,7 +7854,7 @@ function buildGroupMark(mark: CompiledMark, ctx: EvalContext): SceneGroup[] | nu
   // SortItems: the group items are ordered by their own properties (`datum["g"]`, `x`, ...)
   if (sorts && groups.length > 1) {
     try {
-      const sorted = sortMarkItems(groups as SceneItem[], mark.sort!) as SceneGroup[]
+      const sorted = sortMarkItems(groups as SceneItem[], markSortOf(mark, ctx)) as SceneGroup[]
       GROUP_ROW_ITEMS.set(sorted, groups)
       return sorted
     } catch (e) {
@@ -7806,6 +7914,7 @@ function transformMarkItems(mark: CompiledMark, items: readonly SceneItem[], ctx
   for (const it of own) it[ITEM_OF] = it
   const tctx: TransformContext = {
     runtime: ctx.runtime, signals: engineParams(ctx.signalParams), hierarchies: ctx.hierarchies, projections: ctx.projections, ids: ctx.ids,
+    ...(ctx.failedProjections ? { failedProjections: ctx.failedProjections } : {}),
     // (`lookup` `from` is a dataset, or the name of a mark: its items; `label` avoids the marks it names)
     datasets: (n) => ctx.datasets.get(n) ?? (ctx.markItems.get(n) as unknown as Row[] | undefined),
     marks: (n) => ctx.markContainers.get(n),
@@ -7985,10 +8094,10 @@ function groupItems(geo: SceneItem, w: number, h: number, content: SceneItem[]):
 }
 
 /**
- * A mark's `clip` (vega-parser marks/clip.js): a boolean; a `{signal}` (a truthy value clips, and a SHAPE -- what `geoShape()` or
- * `pathShape()` return -- clips to the path it draws); `{path}`, the clip to an SVG path (`pathShape(path)`); `{sphere}`, the clip to
- * a projection's sphere (`geoShape(projection, {type: "Sphere"})`, in pixels). A shape's path replaces the frame of the group the
- * mark sits in as the region the mark is clipped to.
+ * A mark's `clip` (vega-parser marks/clip.js): a boolean; a `{signal}`, read as a boolean (`!!(signal)`, vega-parser 7.1.5: a truthy
+ * value clips to the frame, a shape a signal holds included); `{path}`, the clip to an SVG path (`pathShape(path)`); `{sphere}`, the
+ * clip to a projection's sphere (`geoShape(projection, {type: "Sphere"})`, in pixels). A shape's path replaces the frame of the group
+ * the mark sits in as the region the mark is clipped to.
  */
 function markClipOf(mark: CompiledMark, ctx: EvalContext): { clip: boolean; clipPathD?: string } {
   const c = (mark as { clip?: unknown }).clip
@@ -7999,13 +8108,11 @@ function markClipOf(mark: CompiledMark, ctx: EvalContext): { clip: boolean; clip
   let shape: string | undefined
   let truthy = true
   if (o.signal) {
-    const v = evalCode(ctx, String(o.signal))
-    // (a shape is drawn into the clip: given no context it is its path string)
-    if (typeof v === 'function') shape = String((v as (context: null) => unknown)(null) ?? '')
-    else truthy = !!v
+    truthy = !!evalCode(ctx, `!!(${String(o.signal)})`)
   } else if (o.path) {
-    // (an empty path is no shape: the clip is the frame)
-    shape = String(param(o.path)) || undefined
+    // (an empty path is no shape: the clip is the frame; a value that is no text is the empty path, vega-functions 6.2.4)
+    const path = param(o.path)
+    shape = (typeof path === 'string' ? path : '') || undefined
     if (shape === undefined) return { clip: true }
   } else if (o.sphere) {
     // (a sphere through a projection that is not there, or that draws nothing, is a shape that draws nothing: it clips everything away)
@@ -8015,7 +8122,7 @@ function markClipOf(mark: CompiledMark, ctx: EvalContext): { clip: boolean; clip
   return shape !== undefined ? { clip: true, clipPathD: shape } : { clip: truthy }
 }
 
-/** A mark's clip when it is an SVG path (`{path}`, or a `{signal}` that holds a path shape): what vega's bounds draw it with. */
+/** A mark's clip when it is an SVG path (`{path}`): what vega's bounds draw it with. */
 function markClipPath(mark: CompiledMark, ctx: EvalContext): string | undefined {
   const c = (mark as { clip?: unknown }).clip
   if (c === null || typeof c !== 'object' || (c as { sphere?: unknown }).sphere) return undefined
@@ -8024,8 +8131,8 @@ function markClipPath(mark: CompiledMark, ctx: EvalContext): string | undefined 
 
 /**
  * Whether a shape mark's items take their `shape` from a literal of the encode: a literal is never a shape (vega's are functions, a
- * geoshape transform's or a data field's), so vega's bounds cannot draw it. (What a field or a transform gives, the engine holds as
- * path text of its own: it is not judged here.)
+ * geoshape transform's or a data field's), so vega draws nothing of it. (What a field or a transform gives, the engine holds as
+ * path text of its own.)
  */
 function shapeIsLiteral(mark: CompiledMark): boolean {
   if (mark.transform?.some((t) => (t as { type?: unknown }).type === 'geoshape')) return false
@@ -9225,7 +9332,7 @@ export function compareInstances(a: readonly number[], b: readonly number[]): nu
 /** The functions of an expression that read a data set or a scale: their operators are made after the signals. */
 const DATAFLOW_FUNCTIONS = new Set([
   'data', 'indata', 'scale', 'bandwidth', 'bandspace', 'invert', 'copy', 'domain', 'range', 'gradient',
-  'treePath', 'treeAncestors', 'geoArea', 'geoBounds', 'geoCentroid', 'geoScale', 'vlSelectionTest', 'vlSelectionResolve',
+  'treePath', 'treeAncestors', 'geoArea', 'geoBounds', 'geoCentroid', 'geoScale', 'geoTranslate', 'vlSelectionTest', 'vlSelectionResolve',
 ])
 const VIEW_SIGNALS = new Set(['width', 'height', 'padding', 'autosize', 'background', 'cursor', 'origin', 'parent', 'datum', 'event', 'item'])
 

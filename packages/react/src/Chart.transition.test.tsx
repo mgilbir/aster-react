@@ -9,6 +9,7 @@ import type { ChartHandle, ChartProps } from './Chart'
 import { loadTransitions } from './transition'
 import { forEachVariant, type ChartComponent } from './testing/variants'
 import { chartTooltip } from './testing/tooltip'
+import { datasetsOfScene } from '@aster-charts/core'
 
 type Row = { k: string; x: number; v: number }
 
@@ -289,8 +290,9 @@ forEachVariant(['svg'], (Chart, variant) => {
       const { container } = mount(<Chart ref={ref} spec={vl} width={200} height={100} transition={{ duration: 300, easing: 'linear' }} />)
       // the same animation without `transition`, on the same clock: the frames as they are drawn when they step
       const plain = mount(<Chart spec={vl} width={200} height={100} />).container
-      advance(100) // the first frame (1990): the other years leave
-      const year = (): unknown => (ref.current!.getSignals().anim_tuple as { values: unknown[] }).values[0]
+      advance(100) // the first frame (1990), drawn from the first pulse (vega-lite 6.5)
+      // (the frame in the selection store: the chart draws its rows)
+      const year = (): unknown => (datasetsOfScene(ref.current!.getScene()!).get('anim_store') as Array<{ values: unknown[] }>)[0]?.values[0]
       expect(year()).toBe(1990)
       advance(300) // done
       const at1990 = xs(container)

@@ -20,7 +20,7 @@
 import { transformParams, type TransformParam } from './transform-params.js'
 import type { CompiledTransform } from './types.js'
 import { evalSignal, type ExpressionRuntime } from './expression.js'
-import { accessor, array, dict, field, isRecord, splitAccessPath, type Accessor } from './util.js'
+import { accessor, array, dict, DisallowedObjectProperties, field, isRecord, splitAccessPath, type Accessor } from './util.js'
 import { parseExpressionCached, type AstNode } from './expr-parser.js'
 
 type Rec = Record<string, unknown>
@@ -94,8 +94,17 @@ function resolveParam(p: TransformParam, v: unknown, ctx: ParamContext): unknown
     return p.list && Array.isArray(v) ? v.map((x) => resolveSub(p, x, ctx)) : resolveSub(p, v, ctx)
   }
   if (p.kind === 'expression') return v
-  if (p.list && !isSignal(v) && Array.isArray(v)) return v.map((x) => resolveValue(p, x, ctx))
-  return resolveValue(p, v, ctx)
+  const out = p.list && !isSignal(v) && Array.isArray(v) ? v.map((x) => resolveValue(p, x, ctx)) : resolveValue(p, v, ctx)
+  // (vega-dataflow 6.1.6 checks the output names a signal gives as it sets them, as the parser checks the written ones)
+  if (p.name === 'as') for (const name of Array.isArray(out) ? out : [out]) outputName(name)
+  return out
+}
+
+/** An output name a signal gave (see spec-expressions.ts `checkOutputName`), refused as vega's dataflow refuses it when it runs. */
+function outputName(name: unknown): void {
+  if (name == null) return
+  if (typeof name !== 'string') throw new Error('Illegal property name.')
+  if (name !== 'constructor' && DisallowedObjectProperties.has(name)) throw new Error('Illegal property: ' + name)
 }
 
 function resolveSub(p: TransformParam, item: unknown, ctx: ParamContext): unknown {

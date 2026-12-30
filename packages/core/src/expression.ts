@@ -11,12 +11,13 @@
  * and the format layer (`./locale.js`).
  */
 import { currentLocale, type Locale } from './locale.js'
-import { activeMeter, allot, HARD_CAPS, metering, meterTick, checkRegexObject, checkRegexRun, regExpOf } from './limits.js'
+import { activeMeter, allot, HARD_CAPS, metering, meterTick } from './limits.js'
 import { bandSpace, scaleGradient, type Scale } from './scale.js'
-import { part } from './engine-parts.js'
+import { EASE_NAMES, part } from './engine-parts.js'
 import { parseExpressionCached } from './expr-parser.js'
 import { PRIMITIVE_TUPLE, tupleDatum } from './util.js'
 import { ADDON_FUNCTIONS } from './addon-functions.js'
+import { arrayMethods, regexpOf, replacePattern, sequenceMethods, splitSeparator, testOf } from './expr-interpreter.js'
 import { compileExpression, DefaultFunctions, ExpressionConstants, EventFunctions, FIRST_ARGUMENT_ONLY, builtinTableOf, markBuiltinTable, markInspectors, SIGNAL_CONTEXT } from './expr-interpreter.js'
 
 /**
@@ -177,10 +178,12 @@ const D = (value: unknown): Date => new Date(value as number)
 
 const quarterFn = (v: unknown): number => 1 + ~~(D(v).getMonth() / 3)
 const weekFn = (v: unknown): number => part('time').week(v)
+const isoweekFn = (v: unknown): number => part('time').isoweek(v)
 const dayofyearFn = (v: unknown): number => part('time').dayofyear(v)
 
 const utcQuarterFn = (v: unknown): number => 1 + ~~(D(v).getUTCMonth() / 3)
 const utcWeekFn = (v: unknown): number => part('time').utcweek(v)
+const utcIsoweekFn = (v: unknown): number => part('time').utcisoweek(v)
 const utcDayofyearFn = (v: unknown): number => part('time').utcdayofyear(v)
 
 // `datetime` is `new Date(...)` with the arguments as given; `utc` is `Date.UTC(...)`.
@@ -196,13 +199,17 @@ const utcOffsetFn = (unit: unknown, date: unknown, step?: unknown): Date | undef
 // sequence function reads only an array, a typed array or a string (anything else fails as reading a member of null), and every
 // argument after the ones a function names reaches the method it calls.
 
-/** The array a sequence function reads (an array or a typed array), or null: a member read off it then fails. */
-function asArray(value: unknown): { slice(...a: unknown[]): unknown[]; join(...a: unknown[]): string } {
-  return (Array.isArray(value) || ArrayBuffer.isView(value) ? value : null) as never
-}
-/** The sequence a search or slice reads: an array, a typed array or a string, or null. */
-function asSequence(value: unknown): { indexOf(...a: unknown[]): number; lastIndexOf(...a: unknown[]): number; slice(...a: unknown[]): unknown } {
-  return (Array.isArray(value) || ArrayBuffer.isView(value) || typeof value === 'string' ? value : null) as never
+/**
+ * The arguments of a colour function, as vega 6.4.4 holds them: one argument is a colour text, a colour object (one of the engine's,
+ * whose own properties are all numbers) or null / undefined; several are channels, each a number, a text or null / undefined.
+ */
+function checkColorArgs(args: unknown[]): void {
+  if (args.length === 1) {
+    const v = args[0]
+    if (v != null && typeof v !== 'string' && !part('color').isColorObject(v)) throw new Error('Color argument must be a string or color object.')
+  } else {
+    for (const v of args) if (v != null && typeof v !== 'number' && typeof v !== 'string') throw new Error('Color channel argument must be a number or string.')
+  }
 }
 function truncate(value: unknown, count: unknown, align?: unknown, ellipsis?: unknown): string {
   return built(truncateText(value, count, align, ellipsis), 'truncate')
@@ -248,8 +255,9 @@ function built<T>(v: T, what: string): T {
 }
 /** `join`: the length is the elements' text and the separators', summed before anything is built. */
 function joinBounded(seq: unknown, rest: unknown[]): string {
-  const arr = asArray(seq)
-  if (!metering || arr === null) return arr.join(...rest)
+  // (a sequence built-in calls the array's or typed array's own method, as vega 6.4.4 does, else refuses: arrayMethods)
+  if (!metering) return arrayMethods(seq).join!.call(seq, rest[0]) as string
+  const arr = arrayMethods(seq) && seq
   const sep = rest[0] === undefined ? ',' : String(rest[0])
   const n = (arr as unknown as ArrayLike<unknown>).length
   const parts: string[] = new Array(n)
@@ -351,15 +359,6 @@ function mergeObj(...objs: unknown[]): unknown {
   // Like vega's merge (extend into {}), but an own `__proto__` key (JSON data)
   // must not leave the result with a foreign prototype: restore it.
   return Object.setPrototypeOf(Object.assign({}, ...objs), Object.prototype)
-}
-/** `test(pattern, text)`: `RegExp(pattern).test(text)`, the text made a string as `test` makes it. */
-function testRe(pattern: unknown, text: unknown): boolean {
-  // Regex guard (safety deviation): pattern and input lengths are capped under
-  // limits. This does NOT stop catastrophic backtracking (docs/LIMITS.md).
-  const re = regExpOf(pattern)
-  const input = String(text)
-  checkRegexRun(re, input)
-  return re.test(input)
 }
 
 // -----------------------------------------------------------------------------
@@ -614,7 +613,7 @@ function builtinTable(runtime: ExpressionRuntime): Record<string, unknown> {
     toString: (value: unknown) => toString(value),
     // control flow
     if: (t: unknown, a: unknown, b: unknown) => (t ? a : b),
-    test: testRe,
+    test: (pattern: unknown, text: unknown) => testOf(pattern, text),
     // math
     hypot: Math.hypot,
     // vega-functions: the view's container / the window. Headless vega has
@@ -632,13 +631,13 @@ function builtinTable(runtime: ExpressionRuntime): Record<string, unknown> {
     join: (seq: unknown, ...rest: unknown[]) => joinBounded(seq, rest),
     lerp: (arr: unknown, t: unknown) => lerpOf(arr as number[], t),
     length: (value: unknown) => (value as { length: unknown }).length,
-    indexof: (seq: unknown, ...rest: unknown[]) => asSequence(seq).indexOf(...rest),
-    lastindexof: (seq: unknown, ...rest: unknown[]) => asSequence(seq).lastIndexOf(...rest),
+    indexof: (seq: unknown, ...rest: unknown[]) => sequenceMethods(seq).indexOf!.apply(seq, rest),
+    lastindexof: (seq: unknown, ...rest: unknown[]) => sequenceMethods(seq).lastIndexOf!.apply(seq, rest),
     peek: (arr: unknown) => (arr as unknown[])[(arr as unknown[]).length - 1],
-    reverse: (seq: unknown) => asArray(seq).slice().reverse(),
+    reverse: (seq: unknown) => { const m = arrayMethods(seq); return m.reverse!.call(m.slice!.call(seq)) },
     sequence: (...args: unknown[]) => numericSequence(args),
-    slice: (seq: unknown, ...rest: unknown[]) => built(asSequence(seq).slice(...rest), 'slice'),
-    sort: (seq: unknown) => sortSlice(asArray(seq), (a, b) => ascending(a as never, b as never)),
+    slice: (seq: unknown, ...rest: unknown[]) => built(sequenceMethods(seq).slice!.apply(seq, rest), 'slice'),
+    sort: (seq: unknown) => sortSlice(arrayMethods(seq).slice!.call(seq) as unknown[], (a, b) => ascending(a as never, b as never)),
     merge: mergeObj,
     // dataset edits happen inside the signal event loop, which supplies runtime.modify; elsewhere there is nothing to edit
     modify: (name: unknown, insert?: unknown, remove?: unknown, toggle?: unknown, modifyTuple?: unknown, values?: unknown) =>
@@ -688,17 +687,16 @@ function builtinTable(runtime: ExpressionRuntime): Record<string, unknown> {
     parseFloat: (value: unknown) => parseFloat(String(value)),
     parseInt: (value: unknown, radix?: unknown) => parseInt(String(value), radix == null ? undefined : Number(radix)),
     replace: (value: unknown, pattern: unknown, repl: unknown) => {
-      // (vega-functions replace: the pattern must be a string or a regular expression; the replacement is passed as given)
-      if (!isString(pattern) && !isRegExp(pattern)) throw new Error('Please pass a string or RegExp argument to replace.')
+      // (vega-functions replace: the pattern must be a string or a real RegExp, which is copied; the replacement is passed as given)
       const str = String(value)
-      if (isRegExp(pattern)) { checkRegexObject(pattern as RegExp); checkRegexRun(pattern as RegExp, str) }
-      return metering ? replaceBounded(str, pattern as string | RegExp, repl) : str.replace(pattern as string | RegExp, repl as string)
+      const p = replacePattern(pattern, str)
+      return metering ? replaceBounded(str, p, repl) : str.replace(p, repl as string)
     },
-    // `split` and `substring` are the string methods called on `String(value)` with the remaining arguments as given
-    split: (value: unknown, ...rest: unknown[]) => {
+    // `split` is the string method called on `String(value)` with a separator that is undefined, a string or a real RegExp (copied),
+    // and the limit; `substring` the string method with the remaining arguments as given
+    split: (value: unknown, sep: unknown, limit: unknown) => {
       const str = String(value)
-      if (isRegExp(rest[0])) { checkRegexObject(rest[0] as RegExp); checkRegexRun(rest[0] as RegExp, str) }
-      return splitBounded(str, rest)
+      return splitBounded(str, [splitSeparator(sep, str), limit])
     },
     substring: (value: unknown, ...rest: unknown[]) => built((String(value).substring as (...a: unknown[]) => string)(...rest), 'substring'),
     upper: (value: unknown) => built(String(value).toUpperCase(), 'upper'),
@@ -706,7 +704,7 @@ function builtinTable(runtime: ExpressionRuntime): Record<string, unknown> {
     trim: (value: unknown) => built(String(value).trim(), 'trim'),
     truncate,
     encodeURIComponent: (value: unknown) => encodeURIComponent(String(value)),
-    regexp: (...args: unknown[]) => regExpOf(...args),
+    regexp: (pattern: unknown, flags: unknown) => regexpOf(pattern, flags),
     // date-time
     // (read when called, not when this module loaded: a host or a test that replaces `Date.now` -- the deterministic clock -- is heard)
     now: () => Date.now(),
@@ -720,8 +718,8 @@ function builtinTable(runtime: ExpressionRuntime): Record<string, unknown> {
       part('time').timeSequence(unit as string, start, stop, step as number),
     utcSequence: (unit: unknown, start: unknown, stop: unknown, step?: unknown) =>
       part('time').utcSequence(unit as string, start, stop, step as number),
-    quarter: quarterFn, week: weekFn, dayofyear: dayofyearFn,
-    utcquarter: utcQuarterFn, utcweek: utcWeekFn, utcdayofyear: utcDayofyearFn,
+    quarter: quarterFn, week: weekFn, isoweek: isoweekFn, dayofyear: dayofyearFn,
+    utcquarter: utcQuarterFn, utcweek: utcWeekFn, utcisoweek: utcIsoweekFn, utcdayofyear: utcDayofyearFn,
     // formatting
     format: formatting('format', runtime),
     timeFormat: formatting('timeFormat', runtime),
@@ -735,12 +733,16 @@ function builtinTable(runtime: ExpressionRuntime): Record<string, unknown> {
     dayAbbrevFormat: (day: unknown) => nameFormat(localeOf(runtime), 0, 2 + (day as number), '%a'),
     // colors
     // (the colour spaces are the engine's colour part: engine-parts.ts)
-    rgb: (...args: number[] | [string]) => (part('color').rgb as unknown as (...a: unknown[]) => unknown)(...args),
-    hsl: (...args: number[] | [string]) => (part('color').hsl as unknown as (...a: unknown[]) => unknown)(...args),
-    lab: (...args: number[] | [string]) => (part('color').lab as unknown as (...a: unknown[]) => unknown)(...args),
-    hcl: (...args: number[] | [string]) => (part('color').hcl as unknown as (...a: unknown[]) => unknown)(...args),
-    luminance: (spec: unknown) => part('color').luminance(spec),
-    contrast: (c1: unknown, c2: unknown) => part('color').contrastRatio(c1, c2),
+    rgb: (...args: unknown[]) => { checkColorArgs(args); return (part('color').rgb as unknown as (...a: unknown[]) => unknown)(...args) },
+    hsl: (...args: unknown[]) => { checkColorArgs(args); return (part('color').hsl as unknown as (...a: unknown[]) => unknown)(...args) },
+    lab: (...args: unknown[]) => { checkColorArgs(args); return (part('color').lab as unknown as (...a: unknown[]) => unknown)(...args) },
+    hcl: (...args: unknown[]) => { checkColorArgs(args); return (part('color').hcl as unknown as (...a: unknown[]) => unknown)(...args) },
+    // easing (vega 6.4: d3-ease's curves at their default parameters, and a piecewise-linear curve through an array's values)
+    ...Object.fromEntries(EASE_NAMES.map((name) => [name, (t: unknown) => part('ease').easings[name]!(t)])),
+    interpolateLinear: (values: unknown, frac: unknown) => part('ease').interpolateLinear(values, frac),
+    // (vega 6.4.4 reads each colour through `rgb`, which checks it first)
+    luminance: (spec: unknown) => { checkColorArgs([spec]); return part('color').luminance(spec) },
+    contrast: (c1: unknown, c2: unknown) => { checkColorArgs([c1]); checkColorArgs([c2]); return part('color').contrastRatio(c1, c2) },
     // data & scale functions
     data: (name: string) => tupleData(runtime.data(name) ?? []),
     indata: (name: string, field: string, value: unknown) => {

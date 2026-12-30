@@ -136,7 +136,7 @@
       }
     }
   ],
-  "mark": "point",
+  "mark": "circle",
   "encoding": {
     "x": {
       "field": "life",

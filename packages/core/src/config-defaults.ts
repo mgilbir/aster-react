@@ -134,7 +134,8 @@ function writeConfig(out: Cfg, key: string, value: unknown, recurse?: boolean | 
   if (isObj(value)) {
     const o = (isObj(out[key]) ? out[key] : (out[key] = {})) as Cfg
     for (const k of Object.keys(value)) {
-      if (recurse && (recurse === true || (recurse as Record<string, unknown>)[k])) writeConfig(o, k, value[k])
+      // (a key to recurse into is one the table names itself: vega-util 2.1.5)
+      if (recurse && (recurse === true || (isObj(recurse) && Object.hasOwn(recurse, k) && recurse[k]))) writeConfig(o, k, value[k])
       else if (legalKey(k)) o[k] = value[k]
     }
   } else {

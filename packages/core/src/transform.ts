@@ -46,6 +46,11 @@ export interface TransformContext {
   /** Cartographic projections, for the `geoshape` transform's `projection` param. */
   projections?: Map<string, unknown>
   /**
+   * The projections whose operator threw after the marks were made (a parameter that reads a dataset): a geo transform through one
+   * never ran, and leaves its rows as they are (see `abortAtThrowingProjection`).
+   */
+  failedProjections?: ReadonlySet<string>
+  /**
    * The rows are the caller's own to change (a mark's encoded items): a layout that vega runs in place (`force`)
    * does not copy them first.
    */
@@ -277,6 +282,7 @@ function applyTransform(rows: Row[], t0: CompiledTransform, ctx: TransformContex
       const projName = (t as { projection?: unknown }).projection
       if (!geoRegistry.projectedShape) requireGeo() // throws: the add-on is not loaded
       const projection = projName != null ? ctx.projections?.get(String(projName)) : null
+      if (projection === undefined && ctx.failedProjections?.has(String(projName))) return rows
       if (projection === undefined) throw new Error(`Unrecognized scale name: ${JSON.stringify(String(projName))}`)
       const pointRadius = geoPointRadius((t as { pointRadius?: unknown }).pointRadius)
       // The field is read off the item that draws the shape, as vega's shape generator reads it when drawing (`datum` by default). A

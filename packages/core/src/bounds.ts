@@ -194,12 +194,27 @@ function lineArray(v: unknown): unknown {
   return Array.isArray(v) ? (v.length > 1 ? v : v[0]) : v
 }
 
+const REGEXP_SOURCE = Object.getOwnPropertyDescriptor(RegExp.prototype, 'source')!.get!
+/** A copy of a value that really is a RegExp (it has the internal slot), or null (vega-scenegraph 5.3.3 `toRegExp`). */
+function copiedRegExp(v: unknown): RegExp | null {
+  if (!v || typeof v !== 'object' || v === RegExp.prototype) return null
+  try {
+    REGEXP_SOURCE.call(v)
+    return new RegExp(v as RegExp)
+  } catch {
+    return null
+  }
+}
+
+/** The lines of a text item: a text that is a non-empty string is split at its `lineBreak` (a string, or a real RegExp); else it is as it is. */
 export function textLines(item: SceneItem): string | string[] {
-  return lineArray(
-    item.lineBreak && item.text != null && !Array.isArray(item.text)
-      ? String(item.text).split(item.lineBreak)
-      : item.text,
-  ) as string | string[]
+  const text = item.text as unknown
+  const lb = item.lineBreak as unknown
+  if (text && typeof text === 'string' && lb) {
+    const sep = typeof lb === 'string' ? lb : copiedRegExp(lb)
+    if (sep) return lineArray(text.split(sep)) as string | string[]
+  }
+  return lineArray(text) as string | string[]
 }
 
 export function multiLineOffset(item: SceneItem): number {
@@ -207,9 +222,25 @@ export function multiLineOffset(item: SceneItem): number {
   return (Array.isArray(tl) ? tl.length - 1 : 0) * lineHeight(item)
 }
 
+/**
+ * The text of one line, as vega-scenegraph 5.3.3 reads it: a string, trimmed; a number or a boolean as its text; a Date as its
+ * `toString()`; anything else (an object, a list, null) no text.
+ */
+export function lineText(line: unknown): string {
+  if (typeof line === 'string') return line.trim()
+  if (typeof line === 'number' || typeof line === 'boolean') return String(line).trim()
+  if (Object.prototype.toString.call(line) === '[object Date]') {
+    try {
+      return Date.prototype.toString.call(line).trim()
+    } catch {
+      return ''
+    }
+  }
+  return ''
+}
+
 export function textValue(item: SceneItem, line: unknown): string {
-  const text = line == null ? '' : (line + '').trim()
-  return truncateToLimit(item, text)
+  return truncateToLimit(item, lineText(line))
 }
 
 export function textWidth(item: SceneItem, line: unknown): number {
@@ -701,8 +732,10 @@ export function itemBounds(bounds: Bounds, type: string, it: SceneItem): Bounds 
     case 'arc': return boundArcItem(bounds, it)
     case 'symbol': return boundSymbol(bounds, it)
     case 'path':
-    case 'shape':
       return boundPathItem(bounds, it, true)
+    // (a shape mark's item with no shape draws nothing into its bounds, where a path's with no path is its origin: vega-scenegraph 5.3.3)
+    case 'shape':
+      return boundPathItem(bounds, it, true, false)
     case 'group': return boundGroupItem(bounds, it as unknown as SceneGroup)
     default: return bounds.union(boundIsolated(it))
   }
@@ -749,26 +782,54 @@ export function boundAxisGroup(axis: SceneGroup): Bounds {
 }
 
 /**
- * The bounds of a symbol item: its shape (`shape || "circle"`) at its size (`size`, 64 when there is none, read as a number: a
- * negative or non-numeric size draws nothing and measures nothing), turned by its angle, stroked with miter joins, moved to
- * `x || 0`, `y || 0` -- vega's symbol bound (d3-symbol through the bound context), operation for operation.
+ * The bounds of a symbol item, vega's symbol bound (vega-scenegraph 5.3.1), operation for operation: its shape (`shape || "circle"`;
+ * one that is no text is a circle) at its size (`size`, 64 when there is none), stroked with miter joins, moved to `x || 0`, `y || 0`.
+ * A shape other than a circle that is turned (a truthy angle) is measured through its drawing turned; any other is its box at size 4
+ * (radius 1), measured once per shape, scaled by the radius `sqrt(size) / 2` -- and a radius that is not a number at least 0 (a negative
+ * or non-numeric size) measures nothing.
  */
 function boundSymbol(bounds: Bounds, it: SceneItem): Bounds {
   const rec = it as Record<string, unknown>
   const r = Math.sqrt(+((it.size != null ? it.size : SYMBOL_DEFAULT_SIZE) as number)) / 2
-  const shape = (rec.shape || 'circle') as string
-  const angle = rec.angle as number | undefined
-  if (shape === 'circle') {
-    if (!angle) bounds.add(-r, -r).add(r, r)
+  boundSymbolShape(bounds, rec.shape || 'circle', r, rec.angle as number | undefined)
+  boundStroke(bounds, it, true)
+  return bounds.translate(it.x || 0, it.y || 0)
+}
+
+/** The box of a symbol shape at radius r (see `boundSymbol`), written into an empty `bounds`. */
+function boundSymbolShape(bounds: Bounds, shape: unknown, r: number, angle: number | undefined): void {
+  if (angle && shape !== 'circle') {
+    if (typeof shape === 'string') addShapeExtent(bounds, shape, r, angle)
     else {
-      // (turned: what the bound context's arc does with the turn, which a NaN or a non-numeric angle makes NaN)
+      // (a shape that is no text is drawn as a circle, turned: what the bound context's arc does with the turn)
       const pen = new BoundsPen(bounds, angle)
       pen.moveTo(r, 0)
       pen.arc(0, 0, r, 0, 2 * Math.PI)
     }
-  } else addShapeExtent(bounds, shape, r, angle)
-  boundStroke(bounds, it, true)
-  return bounds.translate(it.x || 0, it.y || 0)
+    return
+  }
+  const u = unitBox(typeof shape === 'string' ? shape : 'circle')
+  if (r >= 0) bounds.set(u[0] * r, u[1] * r, u[2] * r, u[3] * r)
+  else bounds.clear()
+}
+
+/** The box of each symbol shape at radius 1 (size 4), measured once: what a symbol's box is scaled from. */
+const UNIT_BOXES = new Map<string, readonly [number, number, number, number]>()
+function unitBox(shape: string): readonly [number, number, number, number] {
+  let box = UNIT_BOXES.get(shape)
+  if (box === undefined) {
+    const b = new Bounds()
+    if (shape === 'circle') {
+      const pen = new BoundsPen(b, 0)
+      pen.moveTo(1, 0)
+      pen.arc(0, 0, 1, 0, 2 * Math.PI)
+    } else addShapeExtent(b, shape, 1)
+    box = [b.x1, b.y1, b.x2, b.y2]
+    // (built-in shapes and the custom shapes a spec draws: bounded like the shape extents)
+    if (UNIT_BOXES.size > 256) UNIT_BOXES.clear()
+    UNIT_BOXES.set(shape, box)
+  }
+  return box
 }
 
 /**
@@ -782,7 +843,8 @@ function boundSymbol(bounds: Bounds, it: SceneItem): Bounds {
 export function symbolInkBox(it: SceneItem, out: number[]): boolean {
   const rec = it as Record<string, unknown>
   const r = Math.sqrt(+((it.size != null ? it.size : SYMBOL_DEFAULT_SIZE) as number)) / 2
-  const shape = (rec.shape || 'circle') as string
+  // (a shape that is no text is a circle)
+  const shape = (typeof rec.shape === 'string' && rec.shape) || 'circle'
   const angle = rec.angle as number | undefined
   let x1 = -r, y1 = -r, x2 = r, y2 = r
   if (shape !== 'circle' || angle) {
@@ -870,10 +932,9 @@ function boundIsolated(it: SceneItem, miterPaths = false): Bounds {
   }
   if (it.shape != null && it.radius != null) {
     // a legend's symbol: its shape at its radius
-    const r = it.radius
-    const angle = (it as Record<string, unknown>).angle as number | undefined
-    if (it.shape === 'circle') bounds.add(-r, -r).add(r, r)
-    else addShapeExtent(bounds, String(it.shape), r, angle)
+    const b = new Bounds()
+    boundSymbolShape(b, it.shape || 'circle', it.radius, (it as Record<string, unknown>).angle as number | undefined)
+    if (!b.empty()) bounds.union(b)
     boundStroke(bounds, it, true)
     return bounds.translate(it.x || 0, it.y || 0)
   }

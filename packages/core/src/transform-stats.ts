@@ -153,7 +153,7 @@ function lognormalDist(): Dist {
       const z = (Math.log(value) - m) / sd
       return Math.exp(-0.5 * z * z) / (sd * SQRT2PI * value)
     },
-    cdf: (value) => cumulativeNormal(Math.log(value), mu, sigma),
+    cdf: (value) => (value <= 0 ? 0 : cumulativeNormal(Math.log(value), mu, sigma)),
   }
   return dist
 }

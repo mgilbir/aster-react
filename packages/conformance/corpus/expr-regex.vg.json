@@ -1,0 +1,32 @@
+{
+  "$schema": "https://vega.github.io/schema/vega/v6.json",
+  "description": "The regular-expression functions as vega 6.4 calls them: a string pattern, a RegExp with flags, replace and split with a RegExp.",
+  "width": 300,
+  "height": 120,
+  "padding": 5,
+  "autosize": "none",
+  "data": [
+    {
+      "name": "table",
+      "values": [ { "a": "Alpha", "s": "x, y,z" }, { "a": "beta", "s": "p,q" }, { "a": "Gamma", "s": "m" } ],
+      "transform": [
+        { "type": "formula", "as": "starts", "expr": "test('^[AB]', datum.a)" },
+        { "type": "formula", "as": "folded", "expr": "test(regexp('^b', 'i'), datum.a)" },
+        { "type": "formula", "as": "swapped", "expr": "replace(datum.a, regexp('a', 'gi'), '_')" },
+        { "type": "formula", "as": "parts", "expr": "length(split(datum.s, regexp(',\\\\s*')))" }
+      ]
+    }
+  ],
+  "marks": [
+    {
+      "type": "text", "from": { "data": "table" }, "encode": {
+        "update": {
+          "x": { "value": 10 },
+          "y": { "signal": "20 + 30 * indexof(['Alpha', 'beta', 'Gamma'], datum.a)" },
+          "text": { "signal": "datum.swapped + ' ' + datum.parts + ' ' + (datum.starts ? 'S' : '-') + (datum.folded ? 'F' : '-')" },
+          "fill": { "signal": "test('a$', datum.a) ? 'steelblue' : 'black'" }
+        }
+      }
+    }
+  ]
+}

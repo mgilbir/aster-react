@@ -137,13 +137,12 @@ export function fontFontSize(item: FontProps): number {
  * family the item's `font`, else `sans-serif`. The one font text is measured with and drawn with (canvas.ts, label-draw.ts).
  */
 export function fontString(item: FontProps): string {
-  return (
-    (item.fontStyle ? item.fontStyle + ' ' : '') +
-    (item.fontVariant ? item.fontVariant + ' ' : '') +
-    (item.fontWeight ? item.fontWeight + ' ' : '') +
-    fontFontSize(item) + 'px ' +
-    ((item.font as string | undefined) || 'sans-serif')
-  )
+  // (only a style, a variant and a family that are text, and a weight that is text or a number, are part of it: vega-scenegraph 5.3.3)
+  const style = typeof item.fontStyle === 'string' && item.fontStyle
+  const variant = typeof item.fontVariant === 'string' && item.fontVariant
+  const weight = (typeof item.fontWeight === 'string' || typeof item.fontWeight === 'number') && item.fontWeight
+  const family = typeof item.font === 'string' && item.font
+  return (style ? style + ' ' : '') + (variant ? variant + ' ' : '') + (weight ? weight + ' ' : '') + fontFontSize(item) + 'px ' + (family || 'sans-serif')
 }
 
 /** vega-scenegraph `_measureWidth`: provider/canvas measurement, cached by font+text. */
@@ -221,7 +220,7 @@ export function truncateToLimit(item: TruncateProps, text: string): string {
   if (!(limit > 0) || !text.length) return text
   const widthOf = (s: string): number => itemTextWidth(item, s)
   if (widthOf(text) < limit) return text
-  const ellipsis = (item.ellipsis as string | undefined) || '\u2026'
+  const ellipsis = (typeof item.ellipsis === 'string' && item.ellipsis) || '\u2026'
   const room = limit - widthOf(ellipsis)
   let lo = 0
   let hi = text.length

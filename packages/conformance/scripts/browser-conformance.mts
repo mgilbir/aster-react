@@ -59,7 +59,8 @@ const CONTAINER_H = 300
 // Page entry: vega-embed (oracle) + aster, and the canonicalizer, all in-page.
 const entrySrc = `
 import embed from 'vega-embed'
-import { renderSpec, compileChart, evaluateChart } from '@aster-charts/core'
+import { renderSpec, compileChart, evaluateChart, renderSceneToSvg } from '@aster-charts/core'
+import { loadImages, sceneImageUrls, withSceneImages } from '@aster-charts/core/canvas'
 import { loadSpecData, TRUSTED_LOAD_OPTIONS } from '@aster-charts/core/load'
 import { compile } from '@aster-charts/vl'
 import '@aster-charts/core/geo'
@@ -89,7 +90,11 @@ window.__runEntry = async (entry, plant) => {
     // aster: own VL compiler for VL entries, then load URL data + renderSpec
     const compiled = isVl ? compile(spec) : spec
     const loaded = await loadSpecData(compiled as never, TRUSTED_LOAD_OPTIONS)
-    const ourSvg = renderSpec(loaded as never, { containerSize: { width: ${CONTAINER_W}, height: ${CONTAINER_H} } })
+    // (vega's toSVG in a browser draws its images as they loaded -- an image with no size at the size it loads at: Aster's counterpart
+    // is the scene drawn with its images loaded, as the SVG shells draw it)
+    const scene = evaluateChart(compileChart(loaded as never), { containerSize: { width: ${CONTAINER_W}, height: ${CONTAINER_H} } })
+    const urls = sceneImageUrls(scene)
+    const ourSvg = urls.length ? renderSceneToSvg(withSceneImages(scene, await loadImages(urls, { timeoutMs: 10000 }))) : renderSpec(loaded as never, { containerSize: { width: ${CONTAINER_W}, height: ${CONTAINER_H} } })
     const diffs = diffCanonical(canonicalizeSvg(oracleSvg), canonicalizeSvg(plant ? plantSvg(ourSvg) : ourSvg))
     return { pass: diffs.length === 0, diffs: diffs.slice(0, 8), error: null }
   } catch (err) {

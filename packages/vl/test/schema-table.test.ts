@@ -38,7 +38,7 @@ const corpus: Array<[string, Spec]> = readdirSync(CORPUS).filter((f) => f.endsWi
 
 describe('the generated schema table', () => {
   it(`is what scripts/schema-table.mjs makes of vega-lite ${version}'s schema`, () => {
-    expect(version).toBe('6.4.3')
+    expect(version).toBe('6.5.0')
     expect(readFileSync(join(__dirname, '..', 'src', 'schema-table.ts'), 'utf8')).toBe(generate(full, version))
   })
 

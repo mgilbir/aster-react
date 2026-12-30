@@ -223,14 +223,8 @@ const STRICTER_THAN_VEGA: ReadonlyArray<readonly [string, string, string, string
    "{\"r\":{\"$\":\"throw\",\"name\":\"Error\",\"message\":\"Function argument refused: indexof\"},\"logs\":[]}"],
   ["handler", "indexof(\"abc\", datum.list.map)", "{\"r\":-1,\"logs\":[]}",
    "{\"r\":{\"$\":\"throw\",\"name\":\"Error\",\"message\":\"Function argument refused: indexof\"},\"logs\":[]}"],
-  ["param", "test(datum.list.map, \"x\")", "{\"r\":false,\"logs\":[]}",
-   "{\"r\":{\"$\":\"throw\",\"name\":\"Error\",\"message\":\"Function argument refused: test\"},\"logs\":[]}"],
-  ["handler", "test(datum.list.map, \"x\")", "{\"r\":false,\"logs\":[]}",
-   "{\"r\":{\"$\":\"throw\",\"name\":\"Error\",\"message\":\"Function argument refused: test\"},\"logs\":[]}"],
-  ["param", "replace(\"a\", \"a\", datum.list.map)", "{\"r\":{\"$\":\"throw\",\"name\":\"TypeError\",\"message\":\"Array.prototype.map called on null or undefined\"},\"logs\":[]}",
-   "{\"r\":{\"$\":\"throw\",\"name\":\"Error\",\"message\":\"Function argument refused: replace\"},\"logs\":[]}"],
-  ["handler", "replace(\"a\", \"a\", datum.list.map)", "{\"r\":{\"$\":\"throw\",\"name\":\"TypeError\",\"message\":\"Array.prototype.map called on null or undefined\"},\"logs\":[]}",
-   "{\"r\":{\"$\":\"throw\",\"name\":\"Error\",\"message\":\"Function argument refused: replace\"},\"logs\":[]}"],
+  // (`test(datum.list.map, "x")` and `replace("a", "a", datum.list.map)` agree since vega 6.4.4: its own check of the argument refuses
+  // the function, with the message Aster's refusal takes from it)
   ["param", "constructor", "{\"r\":{\"$\":\"fn\"},\"logs\":[]}",
    "{\"r\":{\"$\":\"undef\"},\"logs\":[]}"],
   ["handler", "constructor", "{\"r\":{\"$\":\"fn\"},\"logs\":[]}",
