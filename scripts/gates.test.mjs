@@ -86,11 +86,11 @@ describe('nothing keeps a second copy of the list', () => {
     /^pnpm --filter @aster-charts\/conformance exec playwright install /,
     /^pnpm check$/,
   ]
-  // The `unit` job (Node matrix) builds, then runs vitest directly under the matrix Node
-  // (pnpm 11 cannot itself run on Node 20). It adds no gate: it is `pnpm test` on other engines.
+  // The `unit` job (Node matrix) builds under the toolchain's Node, then runs vitest directly under the matrix Node. It adds no
+  // gate: it is `pnpm test` on other engines.
   const allowedUnit = [
     /^pnpm build$/,
-    /^node node_modules\/vitest\/vitest\.mjs run( scripts\/differential- oracle-vectors\.test dist-node-smoke\.test)?$/,
+    /^node node_modules\/vitest\/vitest\.mjs run$/,
   ]
 
   it('ci.yml only sets up the toolchain, runs `pnpm check`, and the unit-test Node matrix', () => {
@@ -101,12 +101,12 @@ describe('nothing keeps a second copy of the list', () => {
     }
   })
 
-  it('the main ci job stays on Node 22; the unit job covers 20, 22 and the newest major', () => {
+  it('the main ci job stays on Node 22; the unit job covers 22 and the newest major', () => {
     const ci = read('.github/workflows/ci.yml')
     const [main, unit] = ci.split(/^  unit:$/m)
     expect(unit, 'ci.yml has a `unit` job').toBeDefined()
     expect(main).toMatch(/node-version: 22\b/)
-    expect(unit).toMatch(/node:\s*\[20, 22, node\]/)
+    expect(unit).toMatch(/node:\s*\[22, node\]/)
     // the matrix job runs what `pnpm test` runs, so it cannot drift from the root script
     expect(rootPkg.scripts.test).toBe('vitest run')
     expect(runLines('.github/workflows/ci.yml')).toContain('node node_modules/vitest/vitest.mjs run')
@@ -350,7 +350,7 @@ describe('ci.yml: CI runs on main only (C305)', () => {
   })
   it('CONTRIBUTING names the Node matrix job that a local `pnpm check` does not reproduce', () => {
     const doc = read('CONTRIBUTING.md')
-    expect(doc).toMatch(/unit.{0,40}job|Node matrix|Node 20/)
+    expect(doc).toMatch(/unit.{0,40}job|Node matrix/)
     expect(doc).toMatch(/main/)
   })
 })

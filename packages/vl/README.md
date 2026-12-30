@@ -3,7 +3,7 @@
 A from-scratch Vega-Lite → Vega compiler verified against the vega-lite oracle by
 rendering parity.
 
-Install. Node 20 or newer;
+Install. Node 22.12 or newer;
 no runtime dependencies and no peer dependencies (render the compiled spec with `@aster-charts/core`, or let `@aster-charts/react` compile it):
 
 ```bash

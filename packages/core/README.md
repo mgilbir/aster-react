@@ -4,7 +4,7 @@ A TypeScript Vega rendering engine with no `vega-*`, `d3-*` or `topojson-*` depe
 evaluates data, scales and encodes into a renderer-neutral scene, and renders it to SVG (or to a canvas, or to a live DOM,
 through the add-ons). The real Vega packages are used only as the test oracle.
 
-Install. Node 20 or newer; TypeScript needs `"moduleResolution": "bundler"`, `"node16"` or `"nodenext"`: the packages declare their types through `exports` only (no `typesVersions`), so the older `"node"` (node10) resolution cannot find a subpath such as `@aster-charts/react/vl` or `@aster-charts/core/dom`, and loses the types the root entry takes from them (`ChartSession`, `PngOptions`, `EnginePart` become `any`) without an error under `skipLibCheck`. no runtime dependencies and no peer dependencies:
+Install. Node 22.12 or newer; TypeScript needs `"moduleResolution": "bundler"`, `"node16"` or `"nodenext"`: the packages declare their types through `exports` only (no `typesVersions`), so the older `"node"` (node10) resolution cannot find a subpath such as `@aster-charts/react/vl` or `@aster-charts/core/dom`, and loses the types the root entry takes from them (`ChartSession`, `PngOptions`, `EnginePart` become `any`) without an error under `skipLibCheck`. no runtime dependencies and no peer dependencies:
 
 ```bash
 npm i @aster-charts/core

@@ -290,7 +290,7 @@ function untilAborted<T>(p: T | PromiseLike<T>, signal: AbortSignal): Promise<T>
   })
 }
 
-/** A signal that aborts when either does (AbortSignal.any where the runtime has it; Node 20.0-20.2 does not). */
+/** A signal that aborts when either does (AbortSignal.any where the runtime has it; browsers before Chrome 116, Firefox 124 and Safari 17.4 do not). */
 function eitherSignal(a: AbortSignal, b: AbortSignal): AbortSignal {
   if (typeof AbortSignal.any === 'function') return AbortSignal.any([a, b])
   const both = new AbortController()

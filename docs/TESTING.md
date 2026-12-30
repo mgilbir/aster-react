@@ -7,7 +7,7 @@ Aster is tested against the real Vega and Vega-Lite packages, which are the orac
 | When | What runs | Defined in |
 |---|---|---|
 | Before you push | `pnpm check`: every gate, including the ones that need Chromium (`pnpm check -- --skip browser` leaves them out) | `scripts/gates.mjs` |
-| Every pull request and push to `main` | the `ci` job runs `pnpm check` and nothing else; the `unit` job runs the unit tests on Node 20, 22 and the newest major (Node 20 runs only the engine-sensitive differentials and the oracle vectors) | `.github/workflows/ci.yml` |
+| Every pull request and push to `main` | the `ci` job runs `pnpm check` and nothing else; the `unit` job runs the unit tests on Node 22 and the newest major | `.github/workflows/ci.yml` |
 | Nightly, 03:17 UTC | `pnpm check`, then what is too slow for a PR: the official galleries ([how they are compared](../packages/conformance/gallery/README.md), [the current result and how to triage a failure](../packages/conformance/gallery/TRIAGE.md)), Firefox and WebKit canvas parity, the large incremental and browser benchmarks, the Vega and Vega-Lite schema sweeps, the value sweep and 3000 fuzz seeds; a last step fails the run on any failed or skipped step | `.github/workflows/nightly.yml`, `scripts/nightly-summary.mjs` |
 | A release tag | check the tag against the package versions, require the commit to be on `main`, `pnpm check`, pack, then publish; the nightly-only checks do not run here, so look at the tagged commit's nightly first ([RELEASE.md](RELEASE.md)) | `.github/workflows/release.yml` |
 | By hand | `pnpm probe`, `pnpm fuzz`, the sweeps with other flags, the benchmarks | the sections below |
@@ -15,7 +15,7 @@ Aster is tested against the real Vega and Vega-Lite packages, which are the orac
 ```mermaid
 flowchart TB
   PR["pull request / push to main"] --> CI["ci.yml, job ci: pnpm check (every gate in scripts/gates.mjs, Chromium)"]
-  PR --> UNIT["ci.yml, job unit: Node 22 and newest run the full vitest suite, Node 20 runs the differentials and oracle vectors only"]
+  PR --> UNIT["ci.yml, job unit: Node 22 and newest run the full vitest suite"]
   CRON["nightly 03:17 UTC"] --> NCHK["pnpm check"]
   CRON --> NX["nightly-only: sweep-vega, sweep-vl, sweep-values, conformance:gallery, fuzz 3000 seeds, Firefox and WebKit canvas, browser and incremental benchmarks"]
   NCHK & NX --> SUM["nightly-summary.mjs: fails on any failed or skipped step"]
@@ -325,8 +325,7 @@ output rows). `differential-transforms.test.mts` runs every case through the pin
 thrown errors), then re-runs every case over deep-frozen inputs (no transform may mutate its input). `timeunit` cases
 carry the non-UTC zone they run under. Nothing is recorded: `Math.pow/exp/log` differ in the last bit between V8
 versions, so numbers recorded under one Node cannot gate another; running the oracle in the same engine needs no
-tolerance. CI's `unit` job runs `pnpm test` on Node 22 and the current major, and on Node 20 only the engine-sensitive, jsdom-free suites (the
-`packages/conformance/scripts/differential-*` tests and the oracle vectors), because the jsdom dev dependency does not load on Node 20; the `ci` job (`pnpm check`) runs on Node 22.
+tolerance. CI's `unit` job runs `pnpm test` on Node 22 and the current major; the `ci` job (`pnpm check`) runs on Node 22.
 
 Bootstrap (ci0/ci1) and `sample` use vega-statistics' seeded LCG (seed 42) on both sides.
 The deliberate deviations (seeded randomness instead of `Math.random`, `bin` without `extent`, prototype-less lookup tables, upstream
