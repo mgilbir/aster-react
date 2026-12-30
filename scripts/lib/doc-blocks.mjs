@@ -9,7 +9,7 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import ts from 'typescript'
+import ts from '@typescript/typescript6'
 
 export const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
 const pkg = (name) => join(root, 'packages', name)
@@ -94,7 +94,7 @@ export function typeCheckBlocks(label, blocks, dir) {
     jsx: ts.JsxEmit.ReactJSX,
     lib: ['lib.es2022.d.ts', 'lib.dom.d.ts'],
     types: [],
-    baseUrl: '/',
+    // (every target of PATHS is absolute: no `baseUrl`, which TypeScript 6 deprecates and 7 removes)
     paths: PATHS,
   })
   return ts.getPreEmitDiagnostics(program).filter((d) => d.file && files.includes(d.file.fileName)).map((d) => {

@@ -9,7 +9,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import ts from 'typescript'
+import ts from '@typescript/typescript6'
 import { afterAll, describe, expect, it } from 'vitest'
 
 import { PATHS, codeBlocks, missingBuilds, root, typeCheckBlocks } from './lib/doc-blocks.mjs'
@@ -39,7 +39,7 @@ describe('the paths the README blocks are checked against', () => {
       writeFileSync(file, `import { createChartSession, chartSkeleton } from '@aster-charts/core/dom'\nexport const x = [createChartSession, chartSkeleton]\n`)
       const program = ts.createProgram({
         rootNames: [file],
-        options: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler, strict: true, noEmit: true, skipLibCheck: true, baseUrl: root, paths: PATHS },
+        options: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler, strict: true, noEmit: true, skipLibCheck: true, paths: PATHS },
       })
       expect(ts.getPreEmitDiagnostics(program).map((d) => ts.flattenDiagnosticMessageText(d.messageText, '\n'))).toEqual([])
     } finally { removeTempDir(dir) }

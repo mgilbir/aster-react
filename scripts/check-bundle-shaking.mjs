@@ -14,9 +14,9 @@
  *                                                          free (what `"sideEffects": false` would do); the gate
  *                                                          must then FAIL (scripts/bundle-shaking.test.mjs asserts it)
  *   node scripts/check-bundle-shaking.mjs --only react-vl,core-geo   run the named patterns only
- *   node scripts/check-bundle-shaking.mjs --bundler vite   second opinion: the same patterns through Vite/Rollup
+ *   node scripts/check-bundle-shaking.mjs --bundler vite   second opinion: the same patterns through Vite (Rolldown, Oxc minifier)
  *                                                          (not a gate: Vite is only present as a vitest dependency;
- *                                                          it is resolved from the pnpm store and the run fails if absent)
+ *                                                          it is resolved through vitest and the run fails if absent)
  *   node scripts/check-bundle-shaking.mjs --verbose        print each pattern's result object (first 600 characters)
  *   node scripts/check-bundle-shaking.mjs --outputs        print, per pattern with module assertions, each output file (ENTRY marks the app entry) and the add-on inputs it carries
  *
@@ -31,6 +31,7 @@ import { createServer } from 'node:http'
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { createRequire } from 'node:module'
 import { cli } from './lib/cli.mjs'
 
 cli({ url: import.meta.url, flags: { 'blanket-false': 'bool', bundler: 'value', only: 'value', verbose: 'bool', outputs: 'bool' } })
@@ -1052,10 +1053,9 @@ const outputsWith = (m, pkg, name) => m.outputs.filter((o) => hasModule(o.inputs
 
 async function viteBuild(p, entry, out) {  // (no module report: the metafile is esbuild's)
   if (BLANKET_FALSE) throw new Error('--blanket-false is an esbuild plugin; for vite edit the manifests instead')
-  const store = join(ROOT, 'node_modules', '.pnpm')
-  const dir = readdirSync(store).filter((d) => /^vite@/.test(d)).sort().pop()
-  if (!dir) throw new Error('vite is not installed (it is a vitest dependency in the pnpm store)')
-  const vite = await import(pathToFileURL(join(store, dir, 'node_modules', 'vite', 'dist', 'node', 'index.js')).href)
+  // the Vite of the repo's toolchain (vitest's own), as scripts/dev-warning-bundlers.test.mjs takes it: not whichever `vite@*` the
+  // pnpm store happens to list last (a store can hold several, and a name sort is not a version sort)
+  const vite = await import(pathToFileURL(createRequire(createRequire(join(ROOT, 'package.json')).resolve('vitest/package.json')).resolve('vite')).href)
   await vite.build({
     root: dirname(entry),
     configFile: false,
@@ -1066,9 +1066,9 @@ async function viteBuild(p, entry, out) {  // (no module report: the metafile is
       ssr: entry,
       outDir: out,
       emptyOutDir: true,
-      minify: 'esbuild',
+      minify: 'oxc',
       target: 'esnext',
-      rollupOptions: { output: { format: 'es', entryFileNames: 'app.js' }, external: [/^react($|\/)/, /^react-dom($|\/)/] },
+      rolldownOptions: { output: { format: 'es', entryFileNames: 'app.js' }, external: [/^react($|\/)/, /^react-dom($|\/)/] },
     },
   })
 }

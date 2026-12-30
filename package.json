@@ -53,13 +53,14 @@
     "verify:publish": "node scripts/verify-publish.mjs"
   },
   "devDependencies": {
-    "@vitest/coverage-v8": "~3.2.7",
-    "esbuild": "~0.25.12",
-    "jsdom": "^30.0.1",
-    "knip": "~6.44.1",
-    "react-dom": "^19.2.8",
-    "typescript": "^5.8.0",
-    "vitest": "^3.0.0",
+    "@typescript/typescript6": "^6.0.2",
+    "@vitest/coverage-v8": "~5.1.2",
+    "esbuild": "~0.28.2",
+    "jsdom": "^31.3.0",
+    "knip": "~6.58.0",
+    "react-dom": "^19.3.1",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2",
     "yaml": "^2.9.1"
   }
 }

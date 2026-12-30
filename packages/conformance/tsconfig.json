@@ -2,8 +2,10 @@
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
     "outDir": "./dist",
+    "rootDir": "../..",
     "allowImportingTsExtensions": true,
-    "allowJs": true
+    "allowJs": true,
+    "types": ["node", "react", "react-dom"]
   },
   "include": ["src", "corpus", "scripts", "test", "test-fixtures/**/*.ts"]
 }

@@ -27,7 +27,7 @@
  * absolute path that leaves the package directory (into the oracle's node_modules).
  */
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path'
-import ts from 'typescript'
+import ts from '@typescript/typescript6'
 
 const SCRIPT_KINDS = {
   '.ts': ts.ScriptKind.TS, '.mts': ts.ScriptKind.TS, '.cts': ts.ScriptKind.TS,

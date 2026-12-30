@@ -391,7 +391,7 @@ describe('the contributor Node range is the one the toolchain supports (C369)', 
 describe('the typecheck gate covers every TypeScript file (C303)', () => {
   // Every workspace that has a tsconfig.json is typechecked by `pnpm typecheck` (`pnpm -r typecheck`); the tests and runner scripts must be
   // inside one of their `include`s, or vitest/tsx (which strip types) are the only things that ever read them.
-  const ts = createRequire(import.meta.url)('typescript')
+  const ts = createRequire(import.meta.url)('@typescript/typescript6')
   const tracked = () => execFileSync('git', ['ls-files', '-z', 'packages', 'apps'], { cwd: root, encoding: 'utf8' }).split('\0').filter((f) => /\.(ts|mts|cts|tsx)$/.test(f))
   const projects = () => ['packages', 'apps'].flatMap((d) => readdirSync(join(root, d)).map((n) => `${d}/${n}`)).filter((p) => existsSync(join(root, p, 'tsconfig.json')))
   /** Files each project's typecheck reads, from its real tsconfig. */

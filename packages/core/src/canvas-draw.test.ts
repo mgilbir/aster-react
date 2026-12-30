@@ -17,13 +17,25 @@ function spy(): { ctx: CanvasLike; log: Ev[] } {
     fillStyle: '#000', strokeStyle: '#000', globalAlpha: 1, lineWidth: 1, lineCap: 'butt', lineJoin: 'miter',
     miterLimit: 10, lineDashOffset: 0, font: '', textAlign: 'start', textBaseline: 'alphabetic', globalCompositeOperation: 'source-over',
     imageSmoothingEnabled: true, dash: [],
+    // (the current transform, [a, b, c, d, e, f]: saved and restored with the rest of the state)
+    m: [1, 0, 0, 1, 0, 0],
   }
   const stack: Array<Record<string, unknown>> = []
   const record = (op: string) => (...args: unknown[]): void => { log.push({ op, args, state: { ...state } }) }
   const methods: Record<string, unknown> = {}
-  for (const m of ['beginPath', 'moveTo', 'lineTo', 'bezierCurveTo', 'quadraticCurveTo', 'arc', 'closePath', 'rect', 'clip', 'fill', 'stroke', 'fillRect', 'fillText', 'strokeText', 'drawImage', 'translate', 'rotate', 'scale']) {
+  for (const m of ['beginPath', 'moveTo', 'lineTo', 'bezierCurveTo', 'quadraticCurveTo', 'arc', 'closePath', 'rect', 'clip', 'fill', 'stroke', 'fillRect', 'fillText', 'strokeText', 'drawImage']) {
     methods[m] = record(m)
   }
+  // (a transform call is logged with the transform before it, then applied: m * [ta tb tc td te tf])
+  const transform = (op: string, t: (...args: number[]) => number[]) => (...args: number[]): void => {
+    record(op)(...args)
+    const [a, b, c, d, e, f] = state.m as number[]
+    const [ta, tb, tc, td, te, tf] = t(...args) as [number, number, number, number, number, number]
+    state.m = [a! * ta + c! * tb, b! * ta + d! * tb, a! * tc + c! * td, b! * tc + d! * td, a! * te + c! * tf + e!, b! * te + d! * tf + f!]
+  }
+  methods.translate = transform('translate', (x, y) => [1, 0, 0, 1, x!, y!])
+  methods.rotate = transform('rotate', (r) => [Math.cos(r!), Math.sin(r!), -Math.sin(r!), Math.cos(r!), 0, 0])
+  methods.scale = transform('scale', (x, y) => [x!, 0, 0, y!, 0, 0])
   methods.save = (): void => { stack.push({ ...state }); log.push({ op: 'save', args: [], state: { ...state } }) }
   methods.restore = (): void => { Object.assign(state, stack.pop()); log.push({ op: 'restore', args: [], state: { ...state } }) }
   methods.setLineDash = (d: number[]): void => { state.dash = d }
@@ -39,6 +51,10 @@ const scene = (items: unknown[], extra: Record<string, unknown> = {}): SceneRoot
   ({ width: 200, height: 120, padding: { top: 0, right: 0, bottom: 0, left: 0 }, items, ...extra }) as unknown as SceneRoot
 
 const mark = (marktype: string, ...items: unknown[]): unknown => ({ marktype, items })
+/** Two transforms (`state.m`) are the same, to rounding (an inverse rotation is not exact). */
+const expectSameTransform = (got: unknown, want: unknown): void => {
+  ;(want as number[]).forEach((v, i) => expect((got as number[])[i]).toBeCloseTo(v, 12))
+}
 const paints = (log: Ev[]): Ev[] => log.filter((e) => e.op === 'fill' || e.op === 'stroke')
 
 describe('canvas painter follows vega draw/fill/stroke', () => {
@@ -155,7 +171,32 @@ describe('shapes follow vega markItemPath / path / image', () => {
     expect(log.some((e) => e.op === 'rotate' && Math.abs((e.args[0] as number) - Math.PI / 4) < 1e-9)).toBe(true)
     const rotIdx = log.findIndex((e) => e.op === 'rotate')
     const fillIdx = log.findIndex((e) => e.op === 'fill')
-    expect(log.slice(rotIdx, fillIdx).some((e) => e.op === 'restore')).toBe(true)
+    // built in the turned frame; filled once the frame's transform is undone (the transform before the item's translate)
+    const turned = log.slice(rotIdx, fillIdx).find((e) => e.op === 'lineTo')!
+    expect((turned.state.m as number[])[1]).toBeCloseTo(Math.SQRT1_2, 12)
+    expect(log[rotIdx - 1]!.op).toBe('translate')
+    expectSameTransform(log[fillIdx]!.state.m, log[rotIdx - 1]!.state.m)
+  })
+
+  it('a gradient-painted symbol is built as vega builds it: its frame goes by its inverse before the paint, not by a restore (WebKit rasterizes the two apart); the exact transform is back after it', () => {
+    const ring = { gradient: 'radial', stops: [{ offset: 0, color: 'navy' }, { offset: 0.5, color: 'navy' }, { offset: 0.5, color: 'white' }, { offset: 1, color: 'white' }] }
+    for (const [shape, angle] of [['circle', 0], ['square', 0], ['circle', 30], ['diamond', 30]] as const) {
+      const { ctx, log } = spy()
+      ;(ctx as unknown as Record<string, unknown>).createRadialGradient = (): unknown => ({ addColorStop(): void {} })
+      renderSceneToCanvas(scene([mark('symbol', { x: 30.3, y: 20.7, size: 100, shape, angle, fill: ring })]), ctx)
+      const ops = log.map((e) => e.op)
+      const fillIdx = ops.indexOf('fill')
+      const at = ops.lastIndexOf('translate', ops.indexOf('beginPath', ops.lastIndexOf('save', fillIdx)))
+      expect(log[at]!.args, shape).toEqual([30.3, 20.7])
+      const a = (angle * Math.PI) / 180
+      const frame = log.slice(at, fillIdx).filter((e) => ['translate', 'rotate', 'save', 'restore'].includes(e.op)).map((e) => [e.op, ...e.args])
+      expect(frame, shape).toEqual(angle ? [['translate', 30.3, 20.7], ['rotate', a], ['rotate', -a], ['translate', -30.3, -20.7]] : [['translate', 30.3, 20.7], ['translate', -30.3, -20.7]])
+      // (the save before the frame is restored after the paint: the transform is exactly the one before it)
+      const save = ops.lastIndexOf('save', at)
+      const restore = ops.indexOf('restore', fillIdx)
+      expect(restore, shape).toBeGreaterThan(fillIdx)
+      expect(log[restore]!.state.m, shape).toEqual(log[save]!.state.m)
+    }
   })
 
   it('a path mark rotates in its frame and is scaled in its numbers (vega\'s path mark: pathRender(context, path, 0, 0, sx, sy))', () => {
@@ -165,9 +206,11 @@ describe('shapes follow vega markItemPath / path / image', () => {
     expect(log.some((e) => e.op === 'scale')).toBe(false)
     const rotIdx = log.findIndex((e) => e.op === 'rotate')
     expect(Math.abs((log[rotIdx]!.args[0] as number) - Math.PI / 2)).toBeLessThan(1e-12)
-    const restoreIdx = log.findIndex((e, i) => i > rotIdx && e.op === 'restore')
-    expect(log.slice(rotIdx, restoreIdx).filter((e) => e.op === 'moveTo' || e.op === 'lineTo').map((e) => [e.op, ...e.args])).toEqual([['moveTo', 0, 0], ['lineTo', 20, 0], ['lineTo', 20, 30]])
-    expect(restoreIdx).toBeLessThan(log.findIndex((e, i) => i > rotIdx && e.op === 'fill'))
+    const fillIdx = log.findIndex((e, i) => i > rotIdx && e.op === 'fill')
+    expect(log.slice(rotIdx, fillIdx).filter((e) => e.op === 'moveTo' || e.op === 'lineTo').map((e) => [e.op, ...e.args])).toEqual([['moveTo', 0, 0], ['lineTo', 20, 0], ['lineTo', 20, 30]])
+    // (the transform is undone before the fill: the one before the item's translate)
+    expect(log[rotIdx - 1]!.op).toBe('translate')
+    expectSameTransform(log[fillIdx]!.state.m, log[rotIdx - 1]!.state.m)
   })
 
   it('an image draws from a host-supplied bitmap, letterboxed to its aspect ratio', () => {

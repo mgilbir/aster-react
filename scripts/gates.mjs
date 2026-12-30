@@ -202,9 +202,10 @@ export function runGate(g, { stdio = 'inherit', env = process.env } = {}) {
  * @returns {Promise<{ r: Awaited<ReturnType<typeof runGate>>, leaked: string[] }>}
  */
 async function runInTempSandbox(g, run) {
-  // tsx keeps one fixed-name directory per user (`tsx-<uid>`: its IPC sockets and transform cache) in the OS temp dir, and offers no
-  // way to move it. It is one directory, reused by every run, so it cannot pile up: the only entry a gate may leave.
-  const toolState = new Set(typeof process.getuid === 'function' ? [`tsx-${process.getuid()}`] : [])
+  // tsx keeps fixed-name directories per user in the OS temp dir (`tsx-<uid>`: its IPC sockets; `tsx-cache-<uid>`: its transform
+  // cache, a directory of its own in tsx 4.23.16, which 4.23.4 did not have), and offers no way to move them. Each is one
+  // directory, reused by every run, so it cannot pile up: the only entries a gate may leave.
+  const toolState = new Set(typeof process.getuid === 'function' ? [`tsx-${process.getuid()}`, `tsx-cache-${process.getuid()}`] : [])
   // (a short name: tsx listens on a unix socket in `<TMPDIR>/tsx-<uid>/<pid>.pipe`, and a socket path is limited to ~107 characters)
   const sandbox = makeTempDir('ag-')
   try {
