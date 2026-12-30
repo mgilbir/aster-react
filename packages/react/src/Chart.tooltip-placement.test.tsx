@@ -123,6 +123,8 @@ forEachVariant(['svg', 'interaction'], (Chart: ChartComponent) => {
     })
 
     it('is measured hidden at the origin of its containing block, then shown where it goes (before paint: one commit later)', () => {
+      // (jsdom has no ResizeObserver: the box is read after a commit that gives it other content; with one, it is read when the
+      // observer reports it laid out -- Chart.tooltip-layout.test.tsx)
       const { measured } = stubTooltipBox({ width: 120, height: 40 })
       const { host } = mount(<Chart spec={spec} width={400} height={300} tooltip />)
       placeAt(host, 0, 0)
@@ -130,9 +132,12 @@ forEachVariant(['svg', 'interaction'], (Chart: ChartComponent) => {
       expect(measured).toEqual([{ left: '0px', top: '0px', visibility: 'hidden' }])
       expect(tip()!.style.visibility).toBe('')
       expect([tip()!.style.left, tip()!.style.top]).toEqual([`${A.x + 10}px`, `${A.y + 10}px`])
-      // one measurement per move, none while it does not move
+      // a move over the same item reads nothing; one with other content reads it once, where it shows
+      move(host, A.x + 2, A.y + 1)
+      expect(measured.length).toBe(1)
+      expect([tip()!.style.left, tip()!.style.top]).toEqual([`${A.x + 12}px`, `${A.y + 11}px`])
       move(host, C.x, C.y)
-      expect(measured.length).toBe(2)
+      expect(measured).toEqual([{ left: '0px', top: '0px', visibility: 'hidden' }, { left: `${C.x + 10}px`, top: `${C.y + 10}px`, visibility: '' }])
       move(host, C.x, C.y)
       expect(measured.length).toBe(2)
     })

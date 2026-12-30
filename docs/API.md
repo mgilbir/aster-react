@@ -597,7 +597,7 @@ entry, the axis or legend datum for a guide's own group, domain and title.
 
 #### `@aster-charts/core/signals`
 
-`bindSceneSignals(svg, scene, values, hooks?, { pick?, data?, owner?, containerSize?, events?, eventSources? })`, `stampDatumAttrs`, `setTimerClock`,
+`bindSceneSignals(svg, scene, values, hooks?, { pick?, data?, owner?, containerSize?, events?, eventSources?, point? })` (`point`: the host's map of a client point into the element, e.g. a `createPointMapper`'s `map`; without it the element's CTM is read at every event), `stampDatumAttrs`, `setTimerClock`,
 `DEFAULT_EVENT_SOURCES`, `EVENT_FACADE_FIELDS`.
 Binds every `signal.on` entry with vega's event-stream semantics: selector strings (`[mousedown, mouseup] > mousemove`,
 `@name:click`, `symbol:click`, `window:keydown`, `click[event.shiftKey]{100}`, `mousedown!`), object-form `events`, arrays,

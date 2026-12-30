@@ -1018,6 +1018,123 @@ async function tooltipPlacementSuite(page: Page, renderer: Renderer): Promise<vo
 }
 
 /**
+ * What a pointer move costs (chart-bench, 2026-12-01: the tooltip forced a layout of the page and a second commit on every move): a
+ * move that only moves the tooltip, over items whose tooltips keep their size, reads no layout while the move's events are dispatched
+ * (`getBoundingClientRect`, `getScreenCTM`, a client size). Layout is read after the browser lays the page out (a ResizeObserver) --
+ * and the tooltip is still right on the first frame it shows: a box whose content has another size, at the viewport's edges, is beside
+ * the pointer and inside the viewport by the time its ResizeObserver reports it (an observer created after the chart's runs after it,
+ * in the same frame, before the browser paints).
+ */
+async function hoverCostSuite(page: Page, renderer: Renderer): Promise<void> {
+  const R: Record<string, unknown> = renderer === 'canvas' ? { renderer } : {}
+  const tag = renderer === 'canvas' ? ' (canvas)' : ''
+  // 20 bars, 20px a row, each reaching the right of the plot; row i's tooltip lists a number of values of its own (another size)
+  const rows = Array.from({ length: 20 }, (_, i) => ({ k: `row${i}`, v: 96, list: Array.from({ length: 1 + ((i * 7) % 23) }, (_, j) => `value${j}`).join(' ') }))
+  const spec = {
+    $schema: 'https://vega.github.io/schema/vega/v6.json',
+    width: 360, height: 400, padding: 5, autosize: 'none',
+    data: [{ name: 't', values: rows }],
+    scales: [
+      { name: 'y', type: 'band', domain: { data: 't', field: 'k' }, range: 'height', padding: 0.1 },
+      { name: 'x', type: 'linear', domain: [0, 100], range: 'width' },
+    ],
+    marks: [{ type: 'rect', from: { data: 't' }, encode: { update: {
+      y: { scale: 'y', field: 'k' }, height: { scale: 'y', band: 1 }, x: { value: 0 }, x2: { scale: 'x', field: 'v' }, fill: { value: 'steelblue' },
+      tooltip: { signal: '{title: datum.k, list: datum.list}' },
+    } } }],
+  }
+  await page.mouse.move(1, 1)
+  // (at the viewport's bottom-right corner: the boxes flip, by their own size)
+  await page.evaluate(([sp, pr]) => {
+    document.getElementById('root')!.style.cssText = 'position:fixed;right:0;bottom:0;width:370px;height:410px'
+    ;(window as never as { __mount: (...a: unknown[]) => void }).__mount(sp, pr, [], [], 'position:relative;width:370px;height:410px')
+  }, [spec, { width: 370, height: 410, tooltip: true, ...R }] as const)
+  await page.waitForSelector(renderer === 'canvas' ? '#chart-host canvas' : '#chart-host svg .mark-rect path')
+  // (a script, not a function: the counters wrap the page's own methods, and a bundled function would carry the bundler's helpers)
+  await page.evaluate(`(() => {
+    const cost = window.__cost = { reads: 0, inMove: 0, seen: 0, bad: [], pt: { x: 0, y: 0 } }
+    const gbcr = window.__costGbcr ?? Element.prototype.getBoundingClientRect
+    if (!window.__costGbcr) {
+      window.__costGbcr = gbcr
+      const wrap = [[Element.prototype, 'getBoundingClientRect'], [SVGGraphicsElement.prototype, 'getScreenCTM'], [Element.prototype, 'clientWidth'],
+        [Element.prototype, 'clientHeight'], [Element.prototype, 'clientLeft'], [Element.prototype, 'clientTop'], [HTMLElement.prototype, 'offsetWidth'],
+        [HTMLElement.prototype, 'offsetHeight']]
+      for (const [proto, name] of wrap) {
+        const d = Object.getOwnPropertyDescriptor(proto, name)
+        const tick = () => { const c = window.__cost; if (c && c.inMove > 0) c.reads++ }
+        if (d.value) Object.defineProperty(proto, name, { ...d, value: function (...a) { tick(); return d.value.apply(this, a) } })
+        else Object.defineProperty(proto, name, { ...d, get: function () { tick(); return d.get.call(this) } })
+      }
+      // (a move's events are dispatched between the window's capture and bubble listeners: every listener of the chart and React's
+      // render of the tooltip, effects included, run in between. Only the events that bubble: an enter event never reaches the
+      // window's bubble listener, and a listener of one that reads layout is seen at the next move's read of the map)
+      for (const type of ['pointerover', 'pointerout', 'pointermove', 'mouseover', 'mouseout', 'mousemove']) {
+        window.addEventListener(type, (e) => { const c = window.__cost; if (c) { c.inMove++; if (type === 'mousemove') c.pt = { x: e.clientX, y: e.clientY } } }, { capture: true })
+        window.addEventListener(type, () => { const c = window.__cost; if (c) c.inMove = Math.max(0, c.inMove - 1) })
+      }
+    }
+    // Each tooltip box, when its ResizeObserver reports it (after the chart's observer, in the same frame): shown where it goes, at the
+    // size it has with all the room there is (a box placed near an edge is not narrowed by the room left there, or it would be placed
+    // by one size and shown at another).
+    new MutationObserver((records) => {
+      for (const r of records) for (const n of r.addedNodes) {
+        if (!(n instanceof HTMLElement) || n.dataset.testid !== 'chart-tooltip') continue
+        new ResizeObserver(() => {
+          if (n.style.visibility === 'hidden' || !n.isConnected || window.__cost !== cost) return
+          cost.seen++
+          const b = gbcr.call(n)
+          const vw = document.documentElement.clientWidth
+          const vh = document.documentElement.clientHeight
+          const inside = b.left >= -0.5 && b.top >= -0.5 && b.right <= vw + 0.5 && b.bottom <= vh + 0.5
+          const p = cost.pt
+          const beside = (Math.abs(b.left - (p.x + 10)) < 1 || Math.abs(b.right - (p.x - 10)) < 1) && (Math.abs(b.top - (p.y + 10)) < 1 || Math.abs(b.bottom - (p.y - 10)) < 1)
+          const clone = n.cloneNode(true)
+          clone.style.left = '0px'
+          clone.style.top = '0px'
+          clone.style.visibility = 'hidden'
+          clone.removeAttribute('data-testid')
+          n.parentElement.appendChild(clone)
+          const free = gbcr.call(clone)
+          clone.remove()
+          const at = n.textContent.slice(0, 6)
+          if (Math.abs(free.width - b.width) > 0.5 || Math.abs(free.height - b.height) > 0.5) cost.bad.push(at + ' is ' + b.width.toFixed(1) + ' x ' + b.height.toFixed(1) + ', ' + free.width.toFixed(1) + ' x ' + free.height.toFixed(1) + ' with all the room')
+          if (!inside || !beside) cost.bad.push(at + ' [' + [b.left, b.top, b.right, b.bottom].map((v) => v.toFixed(0)).join(', ') + '] pointer (' + p.x.toFixed(0) + ', ' + p.y.toFixed(0) + ') in ' + vw + ' x ' + vh)
+        }).observe(n)
+      }
+    }).observe(document.body, { childList: true, subtree: true })
+  })()`)
+  const barPoint = (i: number, fromRight: number): Promise<Pt> => page.evaluate(([i, fr]) => {
+    const w = window as never as { __ref: { current: { getScene(): { items: Array<{ marktype: string; items: Array<{ x: number; y: number; width: number; height: number }> }>; padding: { left: number; top: number } } } }; __toClient(x: number, y: number): Pt }
+    const scene = w.__ref.current.getScene()
+    const it = scene.items.find((n) => n.marktype === 'rect')!.items[i]!
+    return w.__toClient(scene.padding.left + it.x + it.width - fr, scene.padding.top + it.y + it.height / 2)
+  }, [i, fromRight] as const)
+  const shown = (row: number): Promise<unknown> => page.waitForFunction((k) => {
+    const t = document.querySelector('[data-testid="chart-tooltip"]') as HTMLElement | null
+    return t != null && t.style.visibility !== 'hidden' && (t.textContent ?? '').startsWith(k + 'list')
+  }, `row${row}`, { timeout: 1000 }).catch(() => null)
+  // the points first (reading them reads layout), then the moves
+  const points: Array<[Pt, number]> = []
+  for (let i = 0; i < 20; i++) for (const fr of [4, 60, 9]) points.push([await barPoint(i, fr), i])
+  console.log(`[hover cost] moves over 20 bars at the viewport's corner, each tooltip of another size${tag}`)
+  await page.mouse.move(points[0]![0].x, points[0]![0].y)
+  await shown(0)
+  await page.evaluate(() => { (window as never as { __cost: { reads: number } }).__cost.reads = 0 })
+  let missing = 0
+  for (const [pt, row] of points.slice(1)) {
+    await page.mouse.move(pt.x, pt.y)
+    if (await shown(row) == null) missing++
+  }
+  const cost = await page.evaluate(() => (window as never as { __cost: { reads: number; seen: number; bad: string[] } }).__cost)
+  check(missing === 0, `hover cost${tag}: each bar shows its tooltip (${missing} of ${points.length - 1} moves did not)`)
+  check(cost.reads === 0, `hover cost${tag}: ${points.length - 1} moves read no layout while their events are dispatched (${cost.reads} reads)`)
+  check(cost.seen >= 10 && cost.bad.length === 0,
+    `hover cost${tag}: each tooltip is beside the pointer and in the viewport when the browser lays it out, before it paints (${cost.seen} seen${cost.bad.length ? `; wrong: ${cost.bad.slice(0, 3).join('; ')}` : ''})`)
+  await page.mouse.move(1, 1)
+  await page.evaluate(() => { delete (window as never as { __cost?: unknown }).__cost; document.getElementById('root')!.style.cssText = '' })
+}
+
+/**
  * `transition`: new data is drawn as real frames (requestAnimationFrame in Chromium), and the last one is exactly the svg a
  * chart without `transition` draws for that data.
  */
@@ -1378,6 +1495,7 @@ await runGate({
             await suite(page, renderer)
             await scaleTypeSuite(page, renderer)
             await tooltipPlacementSuite(page, renderer)
+            await hoverCostSuite(page, renderer)
             await tabStopSuite(page, renderer)
           }
           await cursorSuite(page, variant === 'Chart' ? ['svg', 'canvas'] : ['svg'])
