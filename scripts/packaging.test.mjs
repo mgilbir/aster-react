@@ -21,10 +21,10 @@ describe.each(PUBLIC)('@aster-charts/%s manifest', (name) => {
     for (const [sub, target] of Object.entries(pkg.exports)) {
       if (sub === './package.json') continue
       if (/^\.\/internal(\/|$)/.test(sub)) {
-        // (@aster-charts/core/internal*: plumbing for the sibling packages and this repo's tests, not public API. A consumer's `types` is a
-        // module that declares nothing; this repo's tsconfig names the `aster-internal` condition, which finds the real declaration;
-        // `browser` is the engine without its on-demand parts: ADR 0011)
-        expect(name, `${sub}: only core has internal entries`).toBe('core')
+        // (@aster-charts/core/internal* and @aster-charts/vl/internal*: plumbing for the sibling packages and this repo's tests, not public
+        // API. A consumer's `types` is a module that declares nothing; this repo's tsconfig names the `aster-internal` condition, which
+        // finds the real declaration; `browser` is the engine without its on-demand parts, or the compiler without its check: ADR 0011)
+        expect(['core', 'vl'], `${sub}: only core and vl have internal entries`).toContain(name)
         expect(Object.keys(target), sub).toEqual('browser' in target ? ['aster-internal', 'types', 'browser', 'default'] : ['aster-internal', 'types', 'default'])
         expect(target.types, sub).toBe('./dist/not-public.d.ts')
         expect(target['aster-internal'], sub).toMatch(/^\.\/dist\/.+\.d\.ts$/)

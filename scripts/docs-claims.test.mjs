@@ -149,12 +149,12 @@ describe('the side-effects table lists every module a manifest marks (C448)', ()
   const entries = (pkg) => (Array.isArray(manifest(pkg).sideEffects) ? manifest(pkg).sideEffects : []).map((f) => f.replace('./dist/', ''))
   const covered = (name) => tokens.has(name) || (name.startsWith('part-') && tokens.has('part-*.js'))
 
-  it.each(['core', 'react'])('every %s entry of `sideEffects` is named', (pkg) => {
+  it.each(['core', 'react', 'vl'])('every %s entry of `sideEffects` is named', (pkg) => {
     expect(entries(pkg).filter((n) => !covered(n))).toEqual([])
   })
 
   it('every module the table names is marked by a manifest (no row for a module that left the list)', () => {
-    const marked = new Set([...entries('core'), ...entries('react')])
+    const marked = new Set([...entries('core'), ...entries('react'), ...entries('vl')])
     expect([...tokens].filter((t) => t !== 'part-*.js' && !marked.has(t))).toEqual([])
   })
 

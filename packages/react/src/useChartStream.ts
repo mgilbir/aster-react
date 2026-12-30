@@ -21,8 +21,8 @@ import type {
 } from '@aster-charts/core'
 import { renderSceneToSvg } from '@aster-charts/core/internal'
 import { createChartStream, getStreamFlushFailure } from '@aster-charts/core/internal/stream'
-import { normalizeSpecResult, useStableContent, useStableSpec, toError } from './spec.js'
-import { useAddons } from './addons.js'
+import { useStableContent, useStableSpec, toError, type NormalizedSpec } from './spec.js'
+import { compileSpec, useAddons, useVegaLiteCheck } from './addons.js'
 
 export interface UseChartStreamOptions extends StreamOptions {
   /** Serialize the scene to SVG on every flush (default true). */
@@ -109,11 +109,13 @@ export function useChartStream(spec: VgSpec, options: UseChartStreamOptions = {}
   // Normalized inside the guard: a value that is not a spec, a Vega-Lite spec without the compiler or one it refuses is the
   // result's `error` (and `<ChartStream>`'s `onStreamError`), never a throw from render. Such a stream is made over an empty
   // spec (a new one per failure, so another failure makes another stream) and stays in that error.
-  const normalizedResult = React.useMemo(() => normalizeSpecResult(stableSpec), [stableSpec])
-  const specError = normalizedResult.error
-  const normalized = React.useMemo(() => normalizedResult.spec ?? ({} as VgSpec), [normalizedResult])
   // `initial.urlData` decides whether the spec is refused, so unlike the rest of `initial` it is part of the stream's key
   const urlData = initial?.urlData
+  // (a Vega-Lite spec waits for the compiler's check first, in a browser build, with the parts its compiled spec needs: useVegaLiteCheck)
+  const checkError = useVegaLiteCheck(stableSpec, urlData, { limits: limits != null, random: initial?.random != null })
+  const normalizedResult = React.useMemo((): NormalizedSpec => (checkError !== null ? { spec: null, error: checkError } : compileSpec(stableSpec)), [stableSpec, checkError])
+  const specError = normalizedResult.error
+  const normalized = React.useMemo(() => normalizedResult.spec ?? ({} as VgSpec), [normalizedResult])
   // The add-ons the spec needs load before the stream is created (and primed): suspends meanwhile; a failed import is `error`.
   // With `urlData: 'refuse'` a spec with a url dataset is refused first, before any import.
   const addonError = useAddons(normalizedResult.spec, urlData, { limits: limits != null, random: initial?.random != null })

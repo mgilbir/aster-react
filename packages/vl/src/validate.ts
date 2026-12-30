@@ -16,26 +16,45 @@
  * compile.ts implements it and the conformance corpus pins it against
  * vega-lite 6.4.3.
  */
-import { VLCompileError, isObj, splitAccessPath } from './names.js'
-import { markChannelCompatible, spansAChannel } from './channels.js'
-import { isTimerSelect, validateTimerSelection } from './animation.js'
-import { parseEventSelectorString } from './event-selector.js'
-import { dateTimePartProblem } from './predicate.js'
-import { CALENDAR_PARTS } from './calendar.js'
-import { ignoredMarkProps } from './mark-props.js'
-import { suggest } from './suggest.js'
 import { checkSchema, schemaProperties } from './schema.js'
-import { ignore } from './consume.js'
+import type { Shared } from './check-shared.js'
+
+// What this module uses of the compiler's modules, bound when the check is installed (check-shared.ts: imported, they would make a
+// chunk of their own in a browser build). Nothing at the top level of this module reads them.
+let VLCompileError: Shared[0]
+let isObj: Shared[1]
+let splitAccessPath: Shared[2]
+let markChannelCompatible: Shared[3]
+let spansAChannel: Shared[4]
+let isTimerSelect: Shared[5]
+let validateTimerSelection: Shared[6]
+let parseEventSelectorString: Shared[7]
+let dateTimePartProblem: Shared[8]
+let CALENDAR_PARTS: Shared[9]
+let ignoredMarkProps: Shared[10]
+let suggest: Shared[11]
+let fail: Shared[12]
+let keysOf: Shared[13]
+let mustBe: Shared[14]
+let normalizeTimeUnit: Shared[15]
+let unknown: Shared[16]
+let ignore: Shared[17]
+
+/** Bind what this module uses of the compiler's modules (check-impl.ts, once per install). */
+export function bindValidate(s: Shared): void {
+  ;[
+    VLCompileError, isObj, splitAccessPath, markChannelCompatible, spansAChannel, isTimerSelect, validateTimerSelection, parseEventSelectorString,
+    dateTimePartProblem, CALENDAR_PARTS, ignoredMarkProps, suggest, fail, keysOf, mustBe, normalizeTimeUnit, unknown, ignore,
+  ] = s
+}
+
+const set = (s: string): ReadonlySet<string> => new Set(s.split(/\s+/).filter(Boolean))
 
 type Obj = Record<string, unknown>
 
 /** Does `mark` draw `channel`? A composite mark (boxplot, errorbar, errorband) is its parts: they decide, once it unfolds. */
 const draws = (enc: Record<string, unknown>, channel: string, mark: string): boolean =>
   ['boxplot', 'errorbar', 'errorband'].includes(mark) || markChannelCompatible(enc, channel, mark, false)
-
-function fail(path: string, msg: string): never {
-  throw new VLCompileError(`${path || '<spec>'}: ${msg}`)
-}
 
 /** splitAccessPath of a field the spec gives at `at`: a malformed path is refused with that path. */
 function accessPath(f: string, at: string): string[] {
@@ -47,24 +66,7 @@ function accessPath(f: string, at: string): string[] {
   }
 }
 
-/** `path: must be <what>` (the message most checks share). */
-function mustBe(path: string, what: string): never {
-  return fail(path, `must be ${what}`)
-}
 const OBJECT = 'an object'
-
-function keysOf(o: Obj, allowed: ReadonlySet<string>, path: string, what: string): void {
-  for (const k of Object.keys(o)) {
-    if (!allowed.has(k)) fail(path, `unknown ${what} property "${k}"${suggest(k, allowed)}`)
-  }
-}
-
-/** `<path>: unknown <what> <value>`, with the nearest of `candidates` as a suggestion. */
-function unknown(path: string, what: string, value: unknown, candidates: Iterable<string>): never {
-  return fail(path, `unknown ${what} ${JSON.stringify(value)}${suggest(value, candidates)}`)
-}
-
-const set = (s: string): ReadonlySet<string> => new Set(s.split(/\s+/).filter(Boolean))
 
 // --- vocabularies (from the vega-lite 6.4.3 JSON schema) ---------------------
 
@@ -88,62 +90,6 @@ const WINDOW_OPS: ReadonlySet<string> = new Set([
   ...set('row_number rank dense_rank percent_rank cume_dist ntile lag lead first_value last_value nth_value'),
   ...[...AGG_OPS].filter((o) => o !== 'exponential' && o !== 'exponentialb'),
 ])
-
-const SINGLE_TIME_UNITS: readonly string[] = CALENDAR_PARTS
-const MULTI_TIME_UNITS = set(
-  'yearquarter yearquartermonth yearmonth yearmonthdate yearmonthdatehours yearmonthdatehoursminutes yearmonthdatehoursminutesseconds ' +
-    'yearweek yearweekday yearweekdayhours yearweekdayhoursminutes yearweekdayhoursminutesseconds yeardayofyear quartermonth ' +
-    'monthdate monthdatehours monthdatehoursminutes monthdatehoursminutesseconds weekday weekdayhours weekdayhoursminutes weekdayhoursminutesseconds ' +
-    'dayhours dayhoursminutes dayhoursminutesseconds hoursminutes hoursminutesseconds minutesseconds secondsmilliseconds',
-)
-
-export interface NormalTimeUnit {
-  /** unit string without the `utc` prefix, e.g. "yearmonth" */
-  unit: string
-  utc: boolean
-  step?: number
-  /** the field already holds the start of the unit (`binnedyearmonth`): no timeunit transform runs on it */
-  binned?: boolean
-}
-
-/**
- * Validate and normalize a Vega-Lite timeUnit (string, utc-prefixed string, or
- * {unit, utc, step, binned} object). Throws for unknown units and `maxbins`; a `binned` prefix or flag is
- * accepted and reported as `binned` (the field already holds the start of the unit).
- */
-export function normalizeTimeUnit(tu: unknown, path = 'timeUnit'): NormalTimeUnit {
-  let unit: unknown = tu
-  let utc = false
-  let binned = false
-  let step: number | undefined
-  if (isObj(tu)) {
-    keysOf(tu, set('unit utc step maxbins binned'), path, 'timeUnit')
-    if (tu.maxbins !== undefined) fail(path, 'timeUnit.maxbins (adaptive time-unit binning) is not supported')
-    if (tu.binned !== undefined && typeof tu.binned !== 'boolean') mustBe(`${path}.binned`, 'a boolean')
-    binned = tu.binned === true
-    unit = tu.unit
-    utc = tu.utc === true
-    if (tu.step !== undefined) {
-      if (typeof tu.step !== 'number' || !(tu.step > 0)) fail(path, 'timeUnit.step must be a positive number')
-      step = tu.step
-    }
-  }
-  if (typeof unit !== 'string') fail(path, `timeUnit must be a unit string or {unit}, got ${JSON.stringify(tu)}`)
-  let u: string = unit
-  // (timeunit.ts normalizeTimeUnit: "binnedutcyearmonth" is the binned, UTC year-month)
-  if (u.startsWith('binned')) {
-    binned = true
-    u = u.slice(6)
-  }
-  if (u.startsWith('utc')) {
-    utc = true
-    u = u.slice(3)
-  }
-  if (!SINGLE_TIME_UNITS.includes(u) && !MULTI_TIME_UNITS.has(u)) {
-    unknown(path, 'timeUnit', tu, [...SINGLE_TIME_UNITS, ...MULTI_TIME_UNITS])
-  }
-  return { unit: u, utc, ...(step !== undefined ? { step } : {}), ...(binned ? { binned } : {}) }
-}
 
 // --- entry -------------------------------------------------------------------
 

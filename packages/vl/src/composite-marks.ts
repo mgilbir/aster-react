@@ -8,7 +8,7 @@
  */
 import { VLCompileError, dict, genName, guardedPathRef, isObj as isPlain, splitAccessPath } from './names.js'
 import { getTimeUnitParts } from './timeunit.js'
-import { normalizeTimeUnit } from './validate.js'
+import { normalizeTimeUnit } from './validate-base.js'
 import { derive, deriveWithout } from './consume.js'
 
 type Obj = Record<string, any>
